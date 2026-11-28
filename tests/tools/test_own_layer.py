@@ -61,3 +61,20 @@ def test_own_layer_requires_the_podman_suites_on_the_host() -> None:
     assert check["forbidSkipReason"] == "podman is not installed"
     zero_touch = next(r for r in ir["reviews"] if r["id"] == "zero-touch")
     assert "test-podman" in zero_touch["requireChecks"]
+
+
+def test_own_layer_runs_the_dashboard_suite_on_parallel_workers() -> None:
+    """Both dashboard checks of al's own layer run the suite on six workers, whole files per worker
+    (a file's browser and module fixtures stay on one worker). The proof command keeps its
+    screenshots, Playwright and timeout; the no-browser command stays without Playwright."""
+    layer = json.loads((LAYER / "agentic-layer.json").read_text())
+    commands = {c["name"]: c for c in layer["codebase"]["commands"]}
+    for name in ("test-dashboard", "test-dashboard-proof"):
+        run = commands[name]["run"]
+        assert "--with pytest-xdist" in run, (name, run)
+        assert run.endswith("pytest -q tests -n 6 --dist loadfile)"), (name, run)
+    proof = commands["test-dashboard-proof"]
+    assert proof["run"].startswith("(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots "
+                                   "uv run --with pytest --with playwright")
+    assert proof["timeout"] == 2400
+    assert "playwright" not in commands["test-dashboard"]["run"]
