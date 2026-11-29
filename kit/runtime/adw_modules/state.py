@@ -63,14 +63,15 @@ class ADWState:
     overrides: dict[str, Any] = field(default_factory=dict)
     # {tier: {model, source}} of the ADW's agent, decided when the run started (local settings read then)
     models: dict[str, Any] = field(default_factory=dict)
-    # every agent call: {step, owner, agent, agent_kind, tier, tier_from, model, model_from, effort, status, cost, billing}
+    # every agent call: {step, owner, agent, agent_kind, tier, tier_from, model, model_from, effort, status, cost, billing,
+    # ranOnFallback: {from, to, reason} when it ran on the fallback model after a usage limit (see agents.run_prompt)}
     agent_calls: list[dict[str, Any]] = field(default_factory=list)
     # what the agent calls cost: {total, calls, unreported: ["id (kind)" of agents that report no cost],
     # billing: subscription | api-key | mixed (when a transcript said so), api_equivalent: dollars of subscription calls}
     cost: dict[str, Any] = field(default_factory=dict)
     # spending limits of this run: {limits: {run, step, day, run_from}, stopped: {limit, spent, of, step, reason}}
     budget: dict[str, Any] = field(default_factory=dict)
-    # subscription usage seen by this run: {billing, windows: {name: {window, status, used, resets_at, at, step}}, stopped: {window, cause, status, used, percent, resets_at, step, reason}, waits: [{step, window, seconds, until}]}
+    # subscription usage seen by this run: {billing, windows: {name: {window, status, used, resets_at, at, step}}, stopped: {window, cause, status, used, percent, resets_at, step, reason, model}, waits: [{step, window, seconds, until}]}
     usage: dict[str, Any] = field(default_factory=dict)
     # notifications already attempted by this run: {notifier id: [event, …]}; at most one attempt per notifier and event, also over --resume
     notified: dict[str, list[str]] = field(default_factory=dict)
