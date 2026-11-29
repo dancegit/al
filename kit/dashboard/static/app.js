@@ -903,6 +903,7 @@
     el.appendChild(h("div", { class: "standin-row limits" },
       h("span", { class: "limits-text", text: `at most ${v.per_run} actions per run · ${v.per_hour} per hour` }), pause,
       h("span", { class: "counts", text: `handled today ${counts.today || 0} · waiting on you ${counts.waiting || 0}` })));
+    el.appendChild(delegationBlock(v, can, send));
     if (v.error) el.appendChild(h("div", { class: "why error", text: v.error }));
     if (!can && v.why) el.appendChild(h("div", { class: "why", text: v.why }));
     if (v.loop && v.loop !== "on") el.appendChild(h("div", { class: "why faint", text: `its loop does not run in this dashboard (${v.loop})` }));
@@ -952,6 +953,46 @@
     el.appendChild(h("div", { class: "faint foot",
       text: "A local setting of this machine (the file `al decider` writes). It never overrides a rejected review, never lands a protected-path change or a failing check, and never approves its own work." }));
     return el;
+  }
+
+  /** The standing delegation of one layer's Stand-in panel: the line "Delegation: on · sweep every N min"
+   * with its switch (POST /api/decider {layer, delegate}), the reserved classes, and a table of what
+   * the stand-in decided, escalated and failed per day. */
+  function delegationBlock(v, can, send) {
+    const on = !!v.delegate;
+    const toggle = h("input", { type: "checkbox", class: "delegate-switch", checked: on, disabled: !can,
+      "aria-label": "standing delegation" });
+    toggle.addEventListener("change", () => send("/api/decider", { delegate: toggle.checked },
+      () => (toggle.checked ? "delegation on: in auto mode it decides what waits, and asks you only for the reserved classes"
+        : "delegation off")));
+    const classes = Object.keys(v.reserved_classes || {});
+    const metrics = (v.metrics || []).slice(0, 14);
+    const table = metrics.length
+      ? h("table", { class: "delegation-metrics" },
+        h("thead", {}, h("tr", {}, ["day", "Decided", "Escalated", "Failed"].map((label) => h("th", { text: label })))),
+        h("tbody", {}, metrics.map((row) => h("tr", { dataset: { day: row.day || "" } },
+          h("td", { class: "num", text: row.day || "" }), h("td", { class: "num decided", text: String(row.decided || 0) }),
+          h("td", { class: "num escalated", text: String(row.escalated || 0) }), h("td", { class: "num failed", text: String(row.failed || 0) })))))
+      : h("div", { class: "empty faint", text: "no decisions yet" });
+    return h("div", { class: "standin-delegation", dataset: { delegate: on ? "on" : "off" } },
+      h("label", { class: "delegation-line" }, toggle,
+        h("span", { class: "delegation-text", text: `Delegation: ${on ? "on" : "off"}${on ? ` · sweep every ${v.sweep_minutes || 30} min` : ""}` })),
+      classes.length ? h("div", { class: "reserved-classes faint", text: `reserved for you: ${classes.join(", ")}` }) : null,
+      h("div", { class: "label faint", text: "Decided · Escalated · Failed" }), table);
+  }
+
+  /** The reason cell of a Needs you row: the class and question of a reserved item, else what the
+   * stand-in did last (its action, status and the start of its rationale). Text only, never markup. */
+  function standinNote(run) {
+    if (run.reserved) {
+      return h("div", { class: "standin-reserved" }, h("span", { class: "badge warn reserved", text: `reserved: ${run.reserved}` }),
+        h("span", { class: "question", text: ` ${run.reserved_question || ""}` }));
+    }
+    const last = run.standin_last;
+    if (!last || !last.action) return null;
+    return h("div", { class: "standin-last faint" }, h("b", { text: `stand-in: ${last.action}` }),
+      last.status ? h("span", { class: `badge st-${last.status}`, text: last.status }) : null,
+      last.why ? h("span", { class: "standin-why", text: ` ${String(last.why).slice(0, 200)}` }) : null);
   }
 
   /** "proposes: resume from build — the check looks flaky" for a run that waits on a suggestion. */
@@ -1033,13 +1074,17 @@
       h("td", { class: "num faint", title: e.at || "", text: e.at ? fmt.time(Date.parse(e.at) / 1000) : "" }),
       h("td", {}, h("span", { class: `who ${e.who === "person" ? "person" : "standin"}`, text: e.who || "" }),
         e.auto ? h("span", { class: "badge auto", text: "automatic" }) : null,
-        e.via ? h("span", { class: "faint", text: ` via ${e.via}` }) : null),
+        e.via ? h("span", { class: "faint", text: ` via ${e.via}` }) : null,
+        e.tier || e.model ? h("div", { class: "tier faint", text: [e.tier, e.model].filter(Boolean).join(" · ") }) : null),
       h("td", {}, h("b", { text: e.type === "answer" ? `answer: ${e.answer || ""}` : actionText(e) || e.type }),
-        e.status ? h("span", { class: `badge st-${e.status}`, text: e.status }) : null),
-      h("td", { class: "why-cell" }, e.summary ? h("div", { text: e.summary }) : null, e.why ? h("div", { class: "faint", text: e.why }) : null,
+        e.status ? h("span", { class: `badge st-${e.status}`, text: e.status }) : null,
+        e.reserved ? h("span", { class: "badge warn reserved", text: `reserved: ${e.reserved}` }) : null),
+      h("td", { class: "why-cell" }, e.question ? h("div", { class: "question", text: e.question }) : null,
+        e.summary ? h("div", { text: e.summary }) : null, e.why ? h("div", { class: "faint", text: e.why }) : null,
         e.reason ? h("div", { class: "reason", text: e.reason }) : null,
         (e.read || []).length ? h("div", { class: "faint", text: `it read: ${e.read.join(", ")}` }) : null),
-      h("td", { class: "outcome", text: e.outcome || "" })));
+      h("td", { class: "outcome" }, e.outcome || "",
+        /^[0-9a-f]{8}$/.test(e.started || "") ? h("div", {}, h("a", { class: "mono started", href: `#/run/${enc(detail.summary.layer)}/${enc(e.started)}`, text: `run ${e.started}` })) : null)));
     return h("div", { class: "card decisions-card" },
       h("div", { class: "card-head" }, h("h2", { text: "Decisions" }), h("span", { class: "spacer" }),
         h("span", { class: "faint", text: "who decided what, why, and what happened next" })),
@@ -2525,8 +2570,8 @@
       if (needs) {
         return h("tr", { "data-key": run.key, class: `${run.key === selectedKey ? "selected" : ""}${run.group ? " group-member" : ""}`, onclick: open },
           ...base, h("td", { class: "title-cell", title: run.prompt, text: run.title || run.problem || "" }),
-          h("td", { class: "reason" }, limitBadge(run) || budgetBadge(run), run.reason || "",
-            run.suggestion ? h("div", { class: "proposal", text: proposalText(run) }) : null),
+          h("td", { class: "reason" }, limitBadge(run) || budgetBadge(run), run.reserved ? "" : run.reason || "",
+            run.suggestion ? h("div", { class: "proposal", text: proposalText(run) }) : null, standinNote(run)),
           h("td", { class: "next mono" }, run.next || "", approveCell(run), run.assign && run.assign.script
             ? h("button", { type: "button", class: "btn integrate assign-open", text: "Give to an agent",
               title: "an agent takes this run from where it stopped; you see the plan first, and nothing ships without the checks, the review and the gate",

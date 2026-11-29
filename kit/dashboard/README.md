@@ -432,6 +432,19 @@ the stand-in has no such script: its panel says "run `al gen`" and the three end
   worker also carry out the **Automatic** switch of the Needs-you view, whatever the stand-in's mode:
   per look and layer, the oldest run it has not tried is given to an agent with `adws/assign.py give
   RUN --by decider --detach --json` (also off with `--no-start`), before the stand-in is asked.
+- **The standing delegation.** With `"delegate": true` in the stand-in's local setting (the switch
+  under the limits, or `al decider LAYER --delegate on`) the panel shows `Delegation: on · sweep every
+  N min` with its switch (POST `/api/decider {layer, delegate: true|false}`, or `{layer,
+  sweep_minutes: N}`; the guards of the other settings), the reserved classes as a faint list, and a
+  table `Decided · Escalated · Failed` with one row per day of the last 14 (`standin.metrics` of
+  `adws/standin.py status`; "no decisions yet" when empty). For such a layer in mode auto the loop
+  also queues the verb `sweep` (key `LAYER/sweep`) at most once a minute (`SWEEP_EVERY`): the worker
+  runs `adws/standin.py sweep --limit 1 --json`, which offers the oldest stuck run again once it waited
+  N minutes, then reads each run it looked at again. The Needs you row of a reserved item shows the
+  badge `reserved: CLASS` and its question as the reason; otherwise, after the stand-in looked, its
+  action, status and the start of its rationale. The Decisions card shows `reserved: CLASS` with the
+  question, `tier · model` under who, and a link to the run it started (a restart, an integration, a
+  bug run). Every text is text, never markup.
 - **What a person did** on the page (settled, undid, started again, retried a job) is noted in the
   same record for a layer that uses the stand-in, so the stand-in never acts on a run a person
   touched since it stopped.

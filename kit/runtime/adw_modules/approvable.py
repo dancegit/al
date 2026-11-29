@@ -89,6 +89,7 @@ KINDS = ("proof", "protected-paths", "gate", "proposal", "decision", "integratio
 REASONS = ("unknown-run", "not-waiting", "running", "stale", "bad-item", "bad-who", "bad-note", "resume-failed",
            *shipapproval.REASONS)
 VIAS = ("cli", "dashboard")
+STAND_IN_VIA = "stand-in"     # an `approve` under a standing delegation (delegation.py): only with stand_in=True
 MAX_WHO = 80
 NOTE_MAX = 500
 TEXT_MAX = 300
@@ -265,7 +266,7 @@ def derive(layer: Any, run_id: str) -> dict[str, Any]:
     if (str(decision.get("status") or "") in decide.ANSWERABLE and not decision.get("approvals")
             and action and action not in _NO_APPROVAL):
         step = str(decision.get("from_step") or "")
-        resumes = standin.KIND_OF.get(action) == "resume"
+        resumes = standin.kind_of(action) == "resume"
         return yes("proposal", [item("proposal", "proposal", f"the stand-in proposes {action}"
                                      + (f" from {step}" if step else "") + f": {decision.get('summary') or ''}")],
                    step, f"resume from {step or decision.get('stopped_at') or '?'}" if resumes else
@@ -287,7 +288,8 @@ def derive(layer: Any, run_id: str) -> dict[str, Any]:
                    _ship_step(layer, state), "the ship step runs again: the gate ships it")
 
     # 6. a gate stop that only needs a person's yes (shipapproval.py)
-    if status == "handed-over" and state.get("adw") != integrate.ADW_NAME and shipapproval.claims(reasons):
+    if status == "handed-over" and state.get("adw") != integrate.ADW_NAME and (
+            shipapproval.claims(reasons) or shipapproval.claims_with_baseline(layer, state, reasons)):
         found = shipapproval.facts(layer, state)
         if not found["approvable"]:
             record["ship_refused"] = found["reason"] or "not-waiting"
@@ -372,7 +374,8 @@ def lines(record: Mapping[str, Any]) -> list[str]:
         facts = [f"  target:    {ship.get('target')}" + (f" ({url})" if url else ""),
                  f"  diff:      {ship.get('diff_lines')} lines, {ship.get('files_total')} file(s)",
                  *[f"    {path}" for path in files], *([f"    and {more} more"] if more > 0 else []),
-                 "  checks:    " + (", ".join(shipapproval.check_text(check) for check in ship.get("checks") or [])
+                 "  checks:    " + (", ".join(shipapproval.check_text({**check, "target": ship.get("target")})
+                                              for check in ship.get("checks") or [])
                                     or "none")]
     return [f"run {record.get('run')} waits for your approval of {len(items)} item(s):",
             *[f"  {item.get('text')}" for item in items], *facts, f"after:     {record.get('after')}"]
@@ -474,10 +477,11 @@ def _integration(layer: Any, run_id: str, who: str, spawn: Any) -> dict[str, Any
                     waiting or run_id)
 
 
-def _checked(layer: Any, run_id: Any, who: Any, via: str, note: Any) -> tuple[dict[str, Any] | None, Any, str, str, str]:
+def _checked(layer: Any, run_id: Any, who: Any, via: str, note: Any,
+             stand_in: bool = False) -> tuple[dict[str, Any] | None, Any, str, str, str]:
     """What every approval checks before it derives anything: (a refusal or None, the layer, the run
-    id, who, the note). A `via` that is not one of VIAS is a caller's error."""
-    if via not in VIAS:
+    id, who, the note). A `via` that is not one of VIAS (or STAND_IN_VIA with `stand_in`) is a caller's error."""
+    if via not in VIAS and not (stand_in and via == STAND_IN_VIA):
         raise ValueError(f"via: one of {', '.join(VIAS)}")
     run_id = str(run_id or "")
     who = " ".join(str(who or "").split())
@@ -508,13 +512,13 @@ def _checked(layer: Any, run_id: Any, who: Any, via: str, note: Any) -> tuple[di
 
 
 def approve_resume(layer: Any, run_id: str, items: Any, who: str, via: str, *, note: str = "", token: str = "",
-                   spawn: Any = None) -> dict[str, Any]:
+                   spawn: Any = None, stand_in: bool = False) -> dict[str, Any]:
     """A person approves what `run_id` waits for and the run resumes: {status: resumed | refused,
     reason, message, run_id: the run to watch} (a ship approval answers what `approve_ship` answers). `items` are the ids of the items approved, or None
     for all of them; `token` is the one of the derivation that was shown ("" skips that check). A
     refusal records nothing; `spawn` replaces the process start of a "decision" or "integration"
-    resume (tests)."""
-    refusal, layer, run_id, who, note = _checked(layer, run_id, who, via, note)
+    resume (tests). `stand_in` lets the stand-in of a standing delegation approve as via `stand-in`."""
+    refusal, layer, run_id, who, note = _checked(layer, run_id, who, via, note, stand_in)
     if refusal is not None:
         return refusal
     record = derive(layer, run_id)
@@ -535,7 +539,7 @@ def approve_resume(layer: Any, run_id: str, items: Any, who: str, via: str, *, n
                                          f"({', '.join(open_ids)}): look again", run_id)
         kind = record["kind"]
         if kind == "ship":
-            return approve_ship(layer, run_id, who, via, note=note, token=token)
+            return approve_ship(layer, run_id, who, via, note=note, token=token, stand_in=stand_in)
         if kind in ("proof", "protected-paths"):
             whats = [what for item in record["items"] for what in item["what"]]
             result = {**approvals.grant_and_resume(layer, run_id, whats, who, via, note=note,
@@ -561,12 +565,13 @@ def approve_resume(layer: Any, run_id: str, items: Any, who: str, via: str, *, n
             write(layer, run_id)
 
 
-def approve_ship(layer: Any, run_id: str, who: str, via: str, *, note: str = "", token: str = "") -> dict[str, Any]:
+def approve_ship(layer: Any, run_id: str, who: str, via: str, *, note: str = "", token: str = "",
+                 stand_in: bool = False) -> dict[str, Any]:
     """A person approves a gate stop that only needs a yes (kind ship) and the runtime acts
     (shipapproval.perform): {status: merged | shipped | refused, reason, message, run_id, settled}.
     `token` is the one of the derivation that was shown ("" skips that check). A refusal before the
     action records nothing; a failing action (`ship-failed`) keeps the approval and settles nothing."""
-    refusal, layer, run_id, who, note = _checked(layer, run_id, who, via, note)
+    refusal, layer, run_id, who, note = _checked(layer, run_id, who, via, note, stand_in)
     if refusal is not None:
         return {**refusal, "settled": ""}
     record = derive(layer, run_id)

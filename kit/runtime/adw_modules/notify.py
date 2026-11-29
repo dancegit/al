@@ -556,6 +556,34 @@ def send_decision(layer: Any, state: Any, text: str) -> int:
     return accepted
 
 
+def send_reserved(layer: Any, state: Any, klass: str, question: str) -> int:
+    """A reserved item of a standing delegation (delegation.py): one message with the one-line
+    question through every notifier that reports `needs-human`, whatever #:escalate-to says. Each
+    attempt is recorded in state.decision["sent"]. Returns how many notifiers accepted it. Never raises."""
+    accepted = 0
+    try:
+        due = [item for item in notifiers(layer) if "needs-human" in (item.get("events") or [])]
+        values = localenv.load(layer)
+        lines = [" ".join(str(question).split()), "", f"Workflow: {state.adw}", f"Run: {state.adw_id}",
+                 f"Reserved for a person: {klass}"]
+        subject, body = _clean(f"[al] {layer.name}: reserved: {klass} — run {state.adw_id}", lines)
+        message = Message("needs-human", subject, body)
+        if not isinstance(state.decision, dict):
+            state.decision = {}
+        sent = state.decision.setdefault("sent", [])
+        for notifier in due:
+            nid, kind = str(notifier.get("id")), str(notifier.get("kind"))
+            result = deliver(layer, notifier, message, values)
+            sent.append({"notifier": nid, "kind": kind, "what": "reserved", "accepted": result["accepted"],
+                         "reason": result["reason"]})
+            accepted += int(bool(result["accepted"]))
+            print(f"[adw {state.adw_id}] notify: {nid} ({kind}) reserved: "
+                  + ("sent" if result["accepted"] else f"FAILED: {result['reason']}"))
+    except Exception as exc:  # noqa: BLE001 — a message never fails the decision that sent it
+        print(f"[adw {getattr(state, 'adw_id', '?')}] warning: notify failed: {type(exc).__name__}")
+    return accepted
+
+
 def test(layer: Any, event: str) -> list[dict[str, Any]]:
     """`al notify-test`: one marked test message through every notifier, whether or not it lists
     `event`. One row per notifier: id, kind, reports (does it list the event), accepted, reason,

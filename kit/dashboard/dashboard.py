@@ -179,12 +179,14 @@ STANDIN_SCRIPT = "adws/standin.py"
 STANDIN_EVERY = 5.0               # seconds between looks at the Needs you list for the stand-in
 STANDIN_TIMEOUT = 1800.0          # seconds one decision of the stand-in may take (an agent call)
 STANDIN_STATUS_TIMEOUT = 30.0     # seconds the layer's script may take to answer status, set, answer or note
+SWEEP_EVERY = 60.0                # seconds between two sweeps of a delegating layer (adws/standin.py sweep)
+SWEEP_RANGE = (5, 1440)           # mirror of decide.SWEEP_RANGE: the delegation's sweep_minutes
 STANDIN_KINDS = ("resume", "restart", "answer", "integrate", "settle", "land", "promote", "retry-job")  # mirror of standin.KINDS
 DECIDER_MODES = ("off", "suggest", "auto")   # mirror of decide.MODES
 DECIDER_FILE = "agents/settings/decider.json"   # the stand-in's local setting (decide.SETTINGS_FILE)
 STANDIN_LOG = "agents/stand-in/log.jsonl"       # the layer's log of decisions (standin.LOG_FILE)
 DECISIONS_FILE = "decisions.jsonl"              # agents/<id>/decisions.jsonl: the decisions of one run
-STANDIN_KEYS = {"decider": {"layer", "mode", "reset", "may", "paused"},
+STANDIN_KEYS = {"decider": {"layer", "mode", "reset", "may", "paused", "delegate", "sweep_minutes"},
                 "decision": {"layer", "run", "answer", "text"},
                 "standin": {"layer", "run", "runs", "apply"}}
 DECISION_ANSWERS = ("go", "alter", "reject", "explain")
@@ -3412,7 +3414,8 @@ def run_fingerprint(state: dict[str, Any]) -> str:
 
 
 _ENTRY_TEXT = ("id", "at", "type", "who", "via", "mode", "situation", "kind", "action", "answer", "summary", "why",
-               "status", "reason", "outcome", "from_step", "instructions", "settle_as", "promote", "run", "job")
+               "status", "reason", "outcome", "from_step", "instructions", "settle_as", "promote", "run", "job",
+               "reserved", "question", "started", "tier", "model", "failures")
 
 
 def entry_view(entry: dict[str, Any], short: Callable[[str], str], limit: int = 2000) -> dict[str, Any]:
@@ -3420,6 +3423,7 @@ def entry_view(entry: dict[str, Any], short: Callable[[str], str], limit: int = 
     view: dict[str, Any] = {key: clip(short(str(entry[key])), limit) for key in _ENTRY_TEXT
                             if isinstance(entry.get(key), (str, int, float)) and not isinstance(entry.get(key), bool)}
     view["auto"] = entry.get("auto") is True
+    view["delegated"] = entry.get("delegated") is True
     confidence = entry.get("confidence")
     view["confidence"] = float(confidence) if isinstance(confidence, (int, float)) and not isinstance(confidence, bool) else None
     view["read"] = [clip(short(str(x)), 200) for x in entry.get("read") or [] if isinstance(x, str)][:20] \
@@ -5504,8 +5508,12 @@ class RunModel:
         return {"decider": str(state.get("decider") or "") if state.get("decider") in DECIDER_MODES else "",
                 "suggestion": suggestion, "decision_status": clip(str(recorded.get("status") or ""), 40),
                 "standin_last": ({**{key: clip(short(str(last.get(key) or "")), 600) for key in
-                                     ("at", "action", "status", "outcome", "reason")}, "auto": last.get("auto") is True}
+                                     ("at", "action", "status", "outcome", "reason", "reserved", "question", "why",
+                                      "summary", "started", "tier", "model")}, "auto": last.get("auto") is True}
                                  if last else None),
+                "reserved": (clip(str(recorded.get("reserved") or ""), 40) if recorded.get("status") == "reserved" else ""),
+                "reserved_question": (clip(short(str(recorded.get("question") or "")), 300)
+                                      if recorded.get("status") == "reserved" else ""),
                 "standin_stop": str(last.get("stop") or "") if last else "",
                 "fingerprint": run_fingerprint(state) if state else "",
                 "cost_standin": round(sum(costs), 6) if costs else None}
@@ -6187,6 +6195,7 @@ class Model:
         self.standin_pending: set[str] = set()               # "layer/run" or "layer/job:ID" waiting for the worker
         self.standin_done: dict[str, str] = {}               # item key → the stop this process handed over already
         self.standin_tick = 0.0
+        self.standin_swept: dict[str, float] = {}         # layer key → when its delegation was last swept
         # approve & resume: when the Needs you list was last looked at, and what the layers' launchers were asked
         self.approvable_tick = 0.0
         self.approvable_asked: dict[str, str] = {}           # run key → the basis it was asked about
@@ -6831,6 +6840,10 @@ class Model:
             if not view.get("available") or view.get("mode") not in ("suggest", "auto") or view.get("paused") \
                     or view.get("error"):
                 continue
+            if view.get("delegate") and view.get("mode") == "auto" \
+                    and now - self.standin_swept.get(layer.key, 0.0) >= SWEEP_EVERY:
+                self.standin_swept[layer.key] = now                 # the stuck runs, offered again (delegation.py)
+                self.standin_enqueue(layer, "sweep", {"run": "sweep"})
             for item in self.standin_items(layer, view):
                 if self.standin_enqueue(layer, "consider", item):
                     break
@@ -6993,6 +7006,8 @@ class Model:
         is the Automatic switch: the run's plan, started by the layer's own adws/assign.py."""
         if verb == "give":
             return self.assign_auto_give(layer, item)
+        if verb == "sweep":
+            return self.standin_sweep(layer, item)
         job = item.get("job") if isinstance(item.get("job"), dict) else None
         if verb == "apply":
             argv, stdin = ["apply", str(item.get("run")), "--via", "dashboard", "--json"], None
@@ -7020,6 +7035,22 @@ class Model:
         self.drop_standin_view(layer)
         if job is None and RUN_ID.match(str(item.get("run") or "")):
             self.refresh_run(layer, str(item["run"]))
+        self.hub.publish("layers", self.layer_list())
+        return result
+
+    def standin_sweep(self, layer: Layer, item: dict[str, Any]) -> dict[str, Any]:
+        """A standing delegation: `adws/standin.py sweep --limit 1 --json` offers the oldest stuck run
+        again; each run it looked at is read again and the layers are published."""
+        _code, result, tail = standin_via_layer(layer, ["sweep", "--limit", "1", "--json"], timeout=STANDIN_TIMEOUT)
+        if not result:
+            result = {"status": "failed", "reason": clip(home_short((tail.strip().splitlines() or ["no answer"])[-1]), 300)}
+        with self.lock:
+            self.standin_pending.discard(self._standin_key(layer, item))
+        for found in result.get("considered") or []:
+            run_id = str((found or {}).get("run") or "") if isinstance(found, dict) else ""
+            if RUN_ID.match(run_id):
+                self.refresh_run(layer, run_id)
+        self.drop_standin_view(layer)
         self.hub.publish("layers", self.layer_list())
         return result
 
@@ -11957,16 +11988,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def _decider(self) -> None:
         """POST /api/decider {layer, mode: off|suggest|auto} | {layer, reset: true} | {layer, may: [KIND…]} |
-        {layer, paused: bool}: the stand-in's local setting of a layer (agents/settings/decider.json, the
+        {layer, paused: bool} | {layer, delegate: bool} | {layer, sweep_minutes: N}: the stand-in's local setting of a layer (agents/settings/decider.json, the
         file `al decider` writes), changed by the layer's own `adws/standin.py set`."""
-        usage = ('expected {"layer", "mode": off|suggest|auto}, {"layer", "reset": true}, {"layer", "may": [KIND…]} '
-                 'or {"layer", "paused": true|false}')
+        usage = ('expected {"layer", "mode": off|suggest|auto}, {"layer", "reset": true}, {"layer", "may": [KIND…]}, '
+                 '{"layer", "paused": true|false}, {"layer", "delegate": true|false} or {"layer", "sweep_minutes": N}')
         checked = self._standin_request("decider", usage)
         if checked is None:
             return None
         data, layer = checked
         model_ = self.server.model
-        given = [key for key in ("mode", "reset", "may", "paused") if key in data]
+        given = [key for key in ("mode", "reset", "may", "paused", "delegate", "sweep_minutes") if key in data]
         if len(given) != 1:
             return self._error(400, usage)
         view = model_.standin_view(layer)
@@ -11988,6 +12019,15 @@ class Handler(BaseHTTPRequestHandler):
                 if kind not in (view.get("offered") or []):
                     return self._error(400, f"{kind} is not in the layer's (stand-in … #:may)")
             argv = ["--may", ",".join(kinds)]
+        elif "delegate" in data:
+            if not isinstance(data["delegate"], bool):
+                return self._error(400, usage)
+            argv = ["--delegate", "on" if data["delegate"] else "off"]
+        elif "sweep_minutes" in data:
+            minutes = data["sweep_minutes"]
+            if isinstance(minutes, bool) or not isinstance(minutes, int) or not SWEEP_RANGE[0] <= minutes <= SWEEP_RANGE[1]:
+                return self._error(400, f"sweep_minutes: a whole number from {SWEEP_RANGE[0]} to {SWEEP_RANGE[1]}")
+            argv = ["--sweep-minutes", str(minutes)]
         else:
             if not isinstance(data["paused"], bool):
                 return self._error(400, usage)
