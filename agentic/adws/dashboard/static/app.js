@@ -4826,15 +4826,20 @@
     const voice = voiceSlot();
     const rest = h("div", {});   // re-rendered below the voice panel, which keeps its state
     main.append(content, voice.host, rest);
+    let shown = "";   // the answer on the page: a reload with the same answer (a save's reload and its event) rebuilds nothing
     const load = async () => {
       let data;
       try { data = await api(`/api/layer?layer=${enc(key)}`); } catch (error) {
+        shown = "";
         replace(content, h("div", { class: "empty", text: `No such layer: ${key}` }));
         clear(rest);
         return;
       }
       const layer = data.layer, st = data.stats;
       voice.show(layer.voice || (store.layer(key) || {}).voice, key, "");
+      const sig = JSON.stringify(data);
+      if (sig === shown) return;
+      shown = sig;
       const explain = data.explain ? h("button", { class: "toggle", type: "button", text: "what this layer does, in plain words", onclick: () => {
         const overlay = document.getElementById("overlay");
         replace(overlay, h("div", { class: "panel", onclick: (e) => e.stopPropagation() }, h("div", { class: "card-head" }, h("h3", { text: data.explain }), h("span", { class: "spacer" }),

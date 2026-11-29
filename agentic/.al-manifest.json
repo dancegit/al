@@ -77,7 +77,7 @@
   "adws/dashboard.py": "3cb2b2a9ca370bbcf569f940199aa5a40d26de18c50d9b97604af6c4d2865507",
   "adws/dashboard/dashboard.py": "f8b6212113d77e6a0d54560c52dc7a29a54ffaeb51aaa0e5dad9d9c2e1e5ea98",
   "adws/dashboard/static/app.css": "fa787b7cd2fdf8dd871d99f01e7ebbf1c7214368354dfab9b535023b0f26e035",
-  "adws/dashboard/static/app.js": "f8ff8144d05ec3e2540b53e5f51b8aaedc6df9d64a23954ff23208ffc9e97c18",
+  "adws/dashboard/static/app.js": "0a142d59d0e62281e540e35e7428bddf75a681e09dc5b5be5785b6c444f33d3d",
   "adws/dashboard/static/index.html": "4871aa59028db1178a2641f1c51eff5bfd9aba6f1e10ac9312d1b76542cf9297",
   "adws/dashboard/static/voice-worklet.js": "74fc25dc04e516397aba325013335269f960e5c0623a58e06399329203cccf42",
   "adws/dashboard/static/voice.js": "577b468ec3203b0ad9eba2a52a5c16becebfcfe62bc14b2852dc3a59fd5ef766",
