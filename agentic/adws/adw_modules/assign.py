@@ -62,6 +62,7 @@ from types import SimpleNamespace
 from typing import Any, Mapping
 
 from . import affected, artefacts, batch, decide, events, integrate, ir, models, state as state_module
+from . import usage as usage_module
 from .errors import LayerError, StepFailed
 from .integrate import IntegrateError, first_line
 
@@ -749,6 +750,11 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
     usage = (state.get("usage") or {}).get("stopped") if isinstance(state.get("usage"), dict) else None
     if can_resume and (key in ("login", "time-limit", "died") or key.startswith("waiting:") or usage):   # 7
         out["from_step"] = step
+        if usage and usage_module.on_fallback(state.get("usage") or {}, state.get("steps") or []):
+            return done("resume", f"resume from {step} on the fallback model claude-opus-5-5 (Fable usage limit)",
+                        [f"resume run {run_id} in its own worktree from step {step}",
+                         "agent calls routed to claude-fable-5-2 run on claude-opus-5-5 until its limit resets",
+                         "then the remaining steps: the checks, the review and the unchanged gate"])
         return done("resume", f"resume from {step}, unchanged",
                     [f"resume run {run_id} in its own worktree from step {step}, unchanged",
                      "then the remaining steps: the checks, the review and the unchanged gate"])

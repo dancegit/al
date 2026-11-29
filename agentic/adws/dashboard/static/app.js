@@ -4124,6 +4124,7 @@
         const ok = record.discipline.ok;
         panel.appendChild(h("div", { class: `discipline ${ok ? "good" : "warn"}`, text: record.discipline.text }));
       }
+      if (record.fallback) panel.appendChild(h("div", { class: "fallback warn", title: record.fallback.reason, text: record.fallback.text }));
       if (type === "review" && detail.review && detail.review.rounds.length) {
         panel.appendChild(h("div", { class: "step-rounds" }, reviewRounds(detail.review)));
       }

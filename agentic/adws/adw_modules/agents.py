@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -692,13 +693,19 @@ def run_agent(layer: Any, state: Any, step_name: str, command_name: str, args: l
 
 def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], prompt: str, model_set: str,
                env_stack: Any, agent_id: str = "", tier_from: str = "command", args: list[str] | None = None,
-               directory: Path | None = None) -> str:
+               directory: Path | None = None, fallback: dict[str, str] | None = None) -> str:
     """Run an already rendered `prompt` on the ADW's agent (mock when dry-run) and return the
     processed output. `command` gives the output type and the template (a declared command, or one
     the runtime holds itself, such as the decider's: see decide.py). Budget, usage, events and the
     transcript are exactly those of run_agent. `directory` is where prompt.md, raw.jsonl and
-    output.txt go (default: the step's directory in the run), for a call that has no run."""
+    output.txt go (default: the step's directory in the run), for a call that has no run.
+
+    A Claude Code call routed to a model with a fallback (models.FALLBACK_MODELS: Fable → Opus 5.5)
+    that the CLI refuses at a usage or rate limit is retried once on the fallback (`fallback` is
+    set on that retry); a known reset time is remembered (usage.remember), so later calls go
+    straight to the fallback until then. A limit on the fallback stops the run as before."""
     args = list(args or [])
+    as_given = prompt  # the retry on the fallback gets the prompt before with_rules, so the rules are added once
     if directory is None:
         directory = step_dir(layer, state, step_name)
     else:
@@ -712,18 +719,36 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     agent = layer.option("agents", agent_id or layer.adw(state.adw)["agent"])
     kind = "mock" if state.dry_run else agent["kind"]
     choice = models.choose(agent, model_set, tier_from, state.overrides)
+    can_fall_back = kind == "claude-code"   # no fallback for the mock, codex or custom agents
+    if fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
+        held = usage.remembered(layer.layer_dir, choice.model)
+        if held is not None:
+            fallback = {"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
+                        "reason": str(held.get("reason") or ""), "until": str(held.get("until") or "")}
+    if fallback:
+        choice = dataclasses.replace(choice, model=fallback["to"], model_from=models.MODEL_FROM_FALLBACK)
     used = {"agent": str(agent["id"]), "agent_kind": kind, "model": "" if state.dry_run else choice.model}
     why = {"tier": choice.tier, "tier_from": choice.tier_from, "model_from": choice.model_from,
            "effort": choice.effort}
     owner = next((r for r in reversed(state.steps) if r.get("status") == "running"), None)
     if owner is not None:
         owner.update(used, **why)  # the step record names the agent, the tier and the model actually used
+    ran_on = {"from": fallback["from"], "to": fallback["to"], "reason": fallback["reason"]} if fallback else None
+    if owner is not None and ran_on:
+        owner["ranOnFallback"] = dict(ran_on)
     span = {"step": step_name, "owner": str(owner.get("name")) if owner else "", **used, "model_set": choice.tier, **why}
     usage.before_call(layer, state, step_name)  # stops or waits at the layer's subscription usage threshold
     cap = budget.before_call(layer, state, step_name)  # raises when today's limit is reached: no call starts
     state.budget["cap_from"] = budget.cap_source(state, layer) if cap is not None else ""
     call = {"step": step_name, "owner": span["owner"], **used, **why, "status": "running", "cost": None}
+    if ran_on:
+        call["ranOnFallback"] = dict(ran_on)
     state.agent_calls.append(call)
+    if ran_on:
+        events.say(f"[adw {state.adw_id}] step {step_name}: running on the fallback model {ran_on['to']} "
+                   f"({ran_on['from']}: {ran_on['reason']})", "model.fallback", step=step_name,
+                   **{"from": ran_on["from"], "to": ran_on["to"]}, reason=ran_on["reason"],
+                   until=fallback.get("until") if fallback else None)
     events.emit("agent.start", **span)
     started = time.monotonic()
     try:
@@ -737,11 +762,30 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     error=str(exc)[:500], billing=found["billing"], **totals)
         if isinstance(exc, (StepFailed, LayerError)):
             hit = usage.rejection(found)
+            limit = f"limit:{hit['window']}" if hit else ("limit:provider" if usage.provider_limit(str(exc)) else "")
+            if limit and fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
+                # the model this call was routed to refused it at a limit: retry it once on the
+                # fallback (never below Opus 5.5); the refused call is still counted
+                budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                if hit and hit.get("resets_at"):
+                    usage.remember(layer.layer_dir, choice.model, str(hit["resets_at"]), limit, state.adw_id,
+                                   step_name)
+                try:
+                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                except OSError:
+                    pass  # the transcript is gone or cannot be moved; the retry writes its own
+                return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
+                                  tier_from, args, directory,
+                                  fallback={"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
+                                            "reason": limit})
             if hit is not None:
                 # the CLI refused the call or cut it off at a subscription limit: that, not the
                 # agent error it ended with, is the reason a person needs to see
                 budget.add_cost(state, agent, totals.get("cost"), found["billing"])
-                raise usage.reached(state, step_name, hit) from exc
+                stop = usage.reached(state, step_name, hit)
+                if choice.model and not state.dry_run:
+                    state.usage["stopped"]["model"] = choice.model
+                raise stop from exc
             # a call stopped by the CLI's own budget cap, or one that went over a limit and then
             # failed, is a budget stop: that is the reason a person needs to see
             budget.after_call(state, step_name, agent, totals.get("cost"), failed=True,
