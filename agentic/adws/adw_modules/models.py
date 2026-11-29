@@ -47,6 +47,10 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
+# The model an agent call is retried on, once, when the CLI refuses the call at a usage or rate limit
+# of the model it was routed to (see agents.run_prompt). A fallback is never below Opus 5.5.
+FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
+MODEL_FROM_FALLBACK = "fallback"
 SOURCES = ("--model", "AL_MODELS", "local setting", "layer", "built-in default")
 
 
@@ -253,7 +257,7 @@ class Choice:
     tier: str
     tier_from: str      # override | request | step | command
     model: str
-    model_from: str     # agent | local | override
+    model_from: str     # agent | local | override | fallback
     effort: str         # default | low | medium | high | xhigh | max
 
     def as_record(self) -> dict[str, str]:
@@ -266,6 +270,8 @@ class Choice:
             return text + " with its model overridden for this run"
         if self.model_from == "local":
             return text + " with its model from the layer's local setting"
+        if self.model_from == MODEL_FROM_FALLBACK:
+            return text + " on the fallback model after a usage limit"
         return text
 
 
