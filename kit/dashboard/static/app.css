@@ -482,7 +482,7 @@ table.inner td { padding: 2px 8px 2px 0; vertical-align: top; }
 .tl-line-step { font: 12px/1.6 var(--mono); }
 .tl-line-text { color: var(--text); min-width: 0; }
 .tl-line-text.faint { color: var(--faint); }
-@media (max-width: 760px) { .tl-lines li { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 760px) { .tl-lines li { grid-template-columns: minmax(0, 1fr); } .run-head .figures { flex-wrap: wrap; } }
 .md { max-width: 900px; color: var(--text); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.1em 0 .45em; line-height: 1.3; color: var(--text); font-weight: 600;
   text-transform: none; letter-spacing: normal; }

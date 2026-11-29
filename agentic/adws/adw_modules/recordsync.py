@@ -7,7 +7,8 @@ connection that drops is caught up from the cursor, so nothing is duplicated and
 What travels (paths as the frame names them, relative to the layer directory):
 
     agents/<id>/…       the run folder, without objects/ (the git quarantine), credentials/ (the
-                        login copy), incoming.git/ and .remote/ (the home machine's own notes)
+                        login copy), incoming.git/, .remote/ (the home machine's own notes) and
+                        summaries/ (made on the machine that shows them)
     artefacts/<id>/…    the run's artefacts (the storage option's local directory on each side)
     specs/<name>        plan files whose name contains the run id
 
@@ -45,7 +46,7 @@ from .errors import LayerError
 PROTOCOL = 1
 MAX_REPLY = 8 * 1024 * 1024
 SHA_LEN = 4096
-EXCLUDED = ("objects", "credentials", "incoming.git", ".remote")
+EXCLUDED = ("objects", "credentials", "incoming.git", ".remote", "summaries")
 APPEND_NAMES = ("events.jsonl", "run.log", "launch.log", "raw.jsonl", "stderr.log")
 APPEND_DIRS = ("checks", "scripts", "fanout")
 CURSOR = Path(".remote") / "cursor.json"
