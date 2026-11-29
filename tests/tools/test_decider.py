@@ -99,6 +99,25 @@ def test_al_decider_may_and_pause(app, tmp_path) -> None:
     assert [entry["type"] for entry in log] == ["mode"] * 5 and {entry["via"] for entry in log} == {"cli"}
 
 
+def test_delegate_and_sweep_minutes_are_set_and_shown(sibling) -> None:
+    out = show(al("decider", sibling, env={"AL_DECIDER": ""}))
+    assert "delegation: off" in out.splitlines()
+    out = show(al("decider", sibling, "--set", "auto", "--delegate", "on", "--sweep-minutes", "45",
+                  env={"AL_DECIDER": ""}))
+    assert json.loads((sibling / SETTING).read_text()) == {"version": 1, "mode": "auto", "delegate": True,
+                                                         "sweep_minutes": 45}
+    (line,) = [line for line in out.splitlines() if line.startswith("delegation:")]
+    assert line.startswith("delegation: on (sweep every 45 min; reserved: live-trading, money, credentials, ")
+    assert line.endswith("protected-path, irreversible)")
+    bad = al("decider", sibling, "--sweep-minutes", "2", ok=False, env={"AL_DECIDER": ""})
+    assert bad.returncode == 2 and "5 to 1440" in bad.stderr
+    out = show(al("decider", sibling, "--delegate", "off", env={"AL_DECIDER": ""}))
+    assert "delegation: off" in out.splitlines()
+    assert json.loads((sibling / SETTING).read_text()) == {"version": 1, "mode": "auto", "sweep_minutes": 45}
+    al("decider", sibling, "--reset")
+    assert not (sibling / SETTING).exists()
+
+
 def test_al_check_fails_when_the_decider_setting_is_tracked(in_repo, app) -> None:
     al("decider", in_repo, "--set", "auto")
     assert al("check", in_repo).returncode == 0
