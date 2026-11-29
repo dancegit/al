@@ -13,6 +13,7 @@
   dispatch.py --resume ID [--answer] [--json]   [< answer]
   dispatch.py --stop ID [--json]
   dispatch.py --helper [--json]   < prompt
+  dispatch.py --summarise RUN --path REL [--json]
   dispatch.py --registry [--json]
 
 The first form is used by CI workflows and triggers that do not know which ADW applies. --start is
@@ -48,7 +49,14 @@ exit 0 done, 2 invalid, 3 refused (the run is running), 1 failed.
 --helper answers the dashboard's voice helper: the prompt (at most 64 KiB) on stdin, one answer of the
 layer's helper agent with no tools (adw_modules/helper.py); prints one JSON line {"status": "ok",
 "reply", "cost", "model"} or {"status": unavailable|failed|invalid, "error"}; exit 0 ok, 2 invalid,
-1 otherwise. In a layer with `(placement …)` the launched workflow script decides where the run
+1 otherwise.
+--summarise RUN --path REL makes, or reads from its cache, the short plain-language summary the dashboard
+shows above one text artefact of run RUN (adw_modules/summaries.py): REL is the file's path relative to the
+layer directory, under specs/, agents/RUN/ or artefacts/RUN/. The summary is cached by the sha256 of the
+file's bytes in agents/RUN/summaries/; unchanged content makes no model call. Prints the summary's lines
+(with --json: one JSON line {"status": "ok", "line", "summary", "sha256", "model", …} or {"status":
+unavailable|failed|invalid, "error"}); exit 0 ok, 2 invalid, 1 otherwise.
+In a layer with `(placement …)` the launched workflow script decides where the run
 executes and, when that is another host, stays as the run's proxy (adw_modules/remoterun.py); nothing
 here changes for that. The (PEP 723) script header is prepended by `al gen`.
 """
@@ -258,6 +266,27 @@ def helper(a: argparse.Namespace) -> int:
     return done(helper_module.reply(layer, prompt))
 
 
+def summarise(a: argparse.Namespace) -> int:
+    """--summarise RUN --path REL: the summary of one artefact of a run, from the cache or one agent call."""
+    from adw_modules import ir, summaries
+    from adw_modules.errors import LayerError
+
+    def done(result: dict) -> int:
+        if a.json:
+            print(json.dumps(result), flush=True)
+        elif result["status"] == "ok":
+            print("\n".join(result["summary"]), flush=True)
+        else:
+            _emit(a, result)
+        return {"ok": 0, "invalid": 2}.get(result["status"], 1)
+
+    if not a.path:
+        return done({"status": "invalid", "error": "--summarise needs --path REL"})
+    try:
+        layer = ir.load(LAYER)
+    except LayerError as exc:
+        return done({"status": "invalid", "error": str(exc)})
+    return done(summaries.summarise(layer, a.summarise, a.path))
 
 
 def registry_cli(a: argparse.Namespace) -> int:
@@ -330,11 +359,15 @@ def main() -> int:
     ap.add_argument("--registry", action="store_true", help="print what the layer can run (read only)")
     ap.add_argument("--json", action="store_true",
                     help="with --start, --grant, --approvable, --approve-resume, --approve-ship, --pr-state, --resume, --stop, "
-                         "--helper or --registry: print one JSON line")
+                         "--helper, --summarise or --registry: print one JSON line")
     ap.add_argument("--resume", metavar="ID", help="continue a waiting, failed or handed-over run, detached")
     ap.add_argument("--answer", action="store_true", help="with --resume: a person's answer to a waiting run on stdin")
     ap.add_argument("--stop", metavar="ID", help="stop a run running on this host")
     ap.add_argument("--helper", action="store_true", help="one answer of the voice helper's agent (prompt on stdin)")
+    ap.add_argument("--summarise", metavar="RUN",
+                    help="the short summary of one text artefact of run RUN (needs --path)")
+    ap.add_argument("--path", metavar="REL",
+                    help="with --summarise: the artefact's path relative to the layer directory")
     a = ap.parse_args()
     if a.registry:
         return registry_cli(a)
@@ -350,6 +383,8 @@ def main() -> int:
         return pr_state(a)
     if a.helper:
         return helper(a)
+    if a.summarise:
+        return summarise(a)
     if a.resume or a.stop or a.answer:
         return run_control(a)
     if a.start:
