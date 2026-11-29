@@ -946,6 +946,26 @@ def _stand_in_attempts(layer: Any, run_id: str) -> tuple[int, str]:
     return count, where
 
 
+def _looping(layer: Any, run_id: str) -> str:
+    """delegation.looping for the run: its failure set is one an earlier automatic attempt was meant to cure."""
+    from . import delegation
+
+    try:
+        return delegation.looping(layer, state_module.load(layer.layer_dir, run_id))
+    except (LayerError, OSError, ValueError):
+        return ""
+
+
+def _failures(layer: Any, run_id: str) -> str:
+    """delegation.failure_key of the run's stop ("" when its state cannot be read)."""
+    from . import delegation
+
+    try:
+        return delegation.failure_key(layer, state_module.load(layer.layer_dir, run_id))
+    except (LayerError, OSError, ValueError):
+        return ""
+
+
 def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str = "", override: bool = False,
          detach: bool = True, dry_run: bool = False, model_set: str = "", spawn: Any = None,
          quiet: bool = False) -> dict[str, Any]:
@@ -968,6 +988,11 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
                               f"the stand-in gave run {where}, which run {run_id} replaces, to an agent already; "
                               "it stays with a person")
         refused = found["blocked"] not in ("", "limit")
+        if kind in RESUME_KINDS + ("start-again",):
+            loop = _looping(layer, run_id)
+            if loop:
+                raise AssignError("limit", f"run {run_id} stopped with {loop}: it is not started again "
+                                           "automatically; it stays with a person")
     else:
         refused = bool(found["blocked"]) and not (found["blocked"] == "limit" and override)
     if refused or kind in ("none", "person"):
@@ -979,7 +1004,7 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
     new_id = _new_id(layer_dir) if kind in INTEGRATION_KINDS else run_id if kind in RESUME_KINDS else ""
     attempt = {"n": n, "at": _stamp(), "by": by, "who": " ".join(str(who or "").split())[:MAX_WHO], "kind": kind,
                "note": found["note"], "run": new_id, "reason": found["stop"]["key"], "outcome": "started",
-               "after": "", "why": ""}
+               "after": "", "why": "", "failures": _failures(layer, run_id)}
     record["attempts"].append(attempt)
     _write_record(layer, run_id, record)
     _event(layer, run_id, "assign.attempt", n=n, by=by, kind=kind, run=new_id, reason=attempt["reason"],
