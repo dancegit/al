@@ -28,7 +28,7 @@ pytestmark = pytest.mark.browser
 PROOF = Path(__file__).resolve().parents[3] / ".al-proof"   # the runtime creates it, git-ignored, in a run's worktree
 RUN_ROUTE = f"/run/{sf.NAME}/{sf.RUN}"
 OFF_NOTE = "no summary: this layer was generated before summaries: run `al gen demo-shop`"
-INSIDE = ("(sel, width) => [...document.querySelectorAll(sel)].every((el) => { const r = el.getBoundingClientRect(); "
+INSIDE = ("([sel, width]) => [...document.querySelectorAll(sel)].every((el) => { const r = el.getBoundingClientRect(); "
           "return r.width > 0 && r.left >= 0 && r.right <= width + 0.5; })")
 
 
