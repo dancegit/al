@@ -961,15 +961,22 @@
   }
 
   /** The stand-in's suggestion for a run with its three answers: Go ahead, Yes with this change, No I decide.
-   * Each is a POST /api/decision (the layer's own entry for an answer, as `al answer`). */
-  function suggestionCard(detail, layerKey, reload) {
+   * Each is a POST /api/decision (the layer's own entry for an answer, as `al answer`).
+   * `draft` ({ key, open, value }) is the caller's: the run page builds this card again whenever the run's
+   * data changes, and the change field a person opened, with what they typed, must outlive that. It starts
+   * closed and empty for another run or another suggestion, and after an answer was sent. */
+  function suggestionCard(detail, layerKey, reload, draft) {
     const sm = detail.summary, sg = sm.suggestion, dc = detail.decision || {};
+    const draftKey = `${sm.id}\n${JSON.stringify(sg)}`;
+    const resetDraft = () => { draft.key = draftKey; draft.open = false; draft.value = ""; };
+    if (draft.key !== draftKey) resetDraft();
     const note = h("div", { class: "suggestion-note", role: "status" });
     const el = h("div", { class: "card suggestion-card", dataset: { run: sm.id, kind: sg.kind || "" } });
     const answer = async (kind, text, button) => {
       button.disabled = true;
       try {
         const done = await api.post("/api/decision", { layer: layerKey, run: sm.id, answer: kind, ...(text ? { text } : {}) });
+        if (kind !== "explain") resetDraft();   // asking for the explanation is not an answer: the typed change stays
         replace(note, h("span", { class: "badge ok", text: done.message || done.status }));
         if (kind === "reject") el.remove();   // the card closes; the run's normal actions stay
         reload();
@@ -979,11 +986,13 @@
         button.disabled = false;
       }
     };
-    const change = h("textarea", { class: "suggestion-change", rows: 2, maxlength: 4000, placeholder: "what to do differently", "aria-label": "your change", hidden: true });
+    const change = h("textarea", { class: "suggestion-change", rows: 2, maxlength: 4000, placeholder: "what to do differently", "aria-label": "your change", hidden: !draft.open });
+    change.value = draft.value;
+    change.addEventListener("input", () => { draft.value = change.value; });
     const go = h("button", { type: "button", class: "btn primary go-ahead", text: "Go ahead", onclick: () => answer("go", "", go) });
     const canAlter = !["land", "promote"].includes(sg.action);
     const alter = canAlter ? h("button", { type: "button", class: "btn with-change", text: "Yes, with this change", onclick: () => {
-      if (change.hidden) { change.hidden = false; change.focus(); return; }
+      if (change.hidden) { change.hidden = false; draft.open = true; change.focus(); return; }
       if (!change.value.trim()) { replace(note, h("span", { class: "badge warn", text: "write the change first" })); change.focus(); return; }
       answer("alter", change.value.trim(), alter);
     } }) : null;
@@ -3357,6 +3366,7 @@
     let shown = "";            // the JSON text of the detail last rendered
     let loads = 0;             // completed loads, published as main.dataset.rendered
     let proofPlanShown = { key: "", node: null };   // the Proof plan card last built, kept while its data is unchanged
+    const suggestionDraft = { key: "", open: false, value: "" };   // the suggestion card's change field, kept across its rebuilds
     let gone = false;          // set by destroy(); a late load() then touches nothing
     let sub = null;            // the open step panel / log viewer
     let state = { tab: "overview", step: "", params: {} };
@@ -3523,10 +3533,21 @@
     }
 
     function renderOverview() {
+      // the change field of the suggestion card is built again below: note the caret of a person typing in it
+      const typing = body.querySelector("textarea.suggestion-change");
+      const caret = typing && typing === document.activeElement
+        ? [typing.selectionStart, typing.selectionEnd, typing.selectionDirection] : null;
       for (const child of [...body.children]) if (child !== graphCard) child.remove();
       if (detail.promotion) body.appendChild(promotionCard(detail, layerKey, load));
       const sm = detail.summary;
-      if (sm.suggestion) body.appendChild(suggestionCard(detail, layerKey, load));
+      if (sm.suggestion) {
+        const card = body.appendChild(suggestionCard(detail, layerKey, load, suggestionDraft));
+        const field = card.querySelector("textarea.suggestion-change");
+        if (caret && field && !field.hidden) {
+          field.focus();
+          field.setSelectionRange(...caret);
+        }
+      }
       const broke = (detail.testing && detail.testing.broke_batch) || sm.broke_batch;
       if (broke) {
         // a batch's full suites failed and bisect named this run: the batch, the failing tests and the fix run
