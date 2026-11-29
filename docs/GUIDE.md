@@ -1550,6 +1550,20 @@ Runs in flight keep the models they started with; fan-out candidates use their p
 records which model each tier meant and why: the `tiers:` line of its summary, `models` in its
 `state.json` and its `run.start` event, and the run's page in the dashboard.
 
+**When Fable hits its usage limit.** An agent call of a `claude-code` agent that is routed to
+`claude-fable-5-2` and refused at a usage or rate limit (a provider "usage limit reached" message
+counts) is retried once on `claude-opus-5-5`. The retry never goes below Opus 5.5 and is never used
+for other agents. It is recorded as `ranOnFallback` (`{from, to, reason}`, for example
+`reason: limit:seven_day` or `limit:provider`) on the step record in `state.json` and on the agent
+call, and written as a `model.fallback` event. When the limit's reset time is known, it is kept in
+`<layer>/agents/model-limits.json` (`{"version": 1, "models": {MODEL: {"until", "reason", "run",
+"step", "at"}}}`), beside `subscription-usage.json`, and later calls skip Fable and go straight to
+Opus 5.5 until that time. The file is local to this machine and never committed; deleting it clears
+the memory. `agents/settings/models.json` is never edited, so `al models --reset` stays your choice.
+A run that stopped on Fable's limit is resumed on the fallback by the decider, the stand-in and
+`al assign`, whose summary reads
+`resume from STEP on the fallback model claude-opus-5-5 (Fable usage limit)`. The dashboard's step panel shows the note (see [the dashboard's README](../kit/dashboard/README.md)).
+
 A run that goes over a limit stops and hands over like any other stopped run: a `[needs human]` pull
 request with the reason `budget:run: spent $X of $Y`, and the work so far kept. When today's limit is
 reached, new runs refuse to start (exit code 3).

@@ -283,6 +283,12 @@ whose title says "the agent finished; its leftover commands were stopped"; the a
 running step into a pending one is dashed in the running colour and labelled `waiting`, so it does
 not read like the untaken arrow into a skipped step.
 
+A step whose agent call ran on the fallback model after a usage limit (the step record's
+`ranOnFallback`) shows a warning note `div.fallback.warn` on the step panel. It reads
+"ran on fallback model Opus 5.5 (Fable usage limit)" and its title is the reason. The note comes from the
+`fallback` key of `steps_detail[step]` (`{from, to, reason, text}`, built by `fallback_view`), which
+is `null` for steps without the record, and it is shown as text, never markup.
+
 A check step whose command was not run because no changed path touches what it covers has the
 status **not-affected** (∅, dashed and dimmed like `skipped`, never green): the graph node reads
 `not affected`, the timeline shows the words instead of a bar, and the step panel says why and

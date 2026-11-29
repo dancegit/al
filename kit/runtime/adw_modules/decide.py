@@ -64,7 +64,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import events, localenv, notify, state as state_module
+from . import events, localenv, notify, state as state_module, usage
 from .errors import LayerError, StepFailed
 
 MODES = ("off", "suggest", "auto")
@@ -310,7 +310,8 @@ def eligible(layer: Any, state: Any, adw: dict[str, Any], mode: str | None = Non
         return "the workflow changes the layer (a person always approves)"
     if (state.budget or {}).get("stopped"):
         return "a spending limit stopped the run (money is a person's decision)"
-    if (state.usage or {}).get("stopped"):
+    if (state.usage or {}).get("stopped") and not usage.on_fallback(state.usage, state.steps):
+        # a stop on a model with a fallback (Fable) is resumed on the fallback (Opus 5.5)
         return "a subscription usage limit stopped the run (a person's decision)"
     if state.status == "waiting":
         return "the run is waiting, not stopped"

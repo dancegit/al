@@ -377,6 +377,18 @@ def test_not_eligible_as_before(make_layer, tmp_path, spawned):
     assert "decision" not in json.loads(original)
 
 
+def test_a_fable_limit_stop_is_not_skipped_for_the_usage_limit(make_layer, tmp_path, spawned):
+    layer_dir = stopped_run(make_layer, tmp_path, stand_in=declared("auto", may=ALL))
+    decider(layer_dir, "resume")
+    path = layer_dir / "agents" / ADW_ID / "state.json"
+    data = json.loads(path.read_text())
+    data["usage"] = {"stopped": {"window": "seven_day", "step": "build", "model": "claude-fable-5-2"}}
+    path.write_text(json.dumps(data))
+    result = standin.consider(ir.load(layer_dir), item_for(), force_suggest=True)
+    reason = str((result.get("entry") or result).get("reason") or "")
+    assert not (result["status"] == "skipped" and "usage limit" in reason), result
+
+
 def test_a_batch_run_is_not_eligible_and_is_looked_at_once(make_layer, tmp_path, spawned):
     """A failed run of the kit workflow verify-batch is not a request: the stand-in never restarts or
     resumes it (`al batch` runs the full suites again), and it looks at the stop once."""

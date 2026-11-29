@@ -125,6 +125,16 @@ def test_plan_login_time_limit_died_resume_unchanged(make_layer, app_repo, build
     assert found["summary"] == f"resume from {step}, unchanged"
 
 
+def test_plan_fable_limit_stop_resumes_on_the_fallback(make_layer, app_repo):
+    layer, _run = login_run(make_layer, app_repo)
+    _set_state(layer, usage={"stopped": {"window": "seven_day", "cause": "reached", "step": "build",
+                                         "model": "claude-fable-5-2"}})
+    found = _plan(layer)
+    assert (found["kind"], found["from_step"]) == ("resume", "build")
+    assert "claude-opus-5-5" in found["summary"]
+    assert any("claude-opus-5-5" in line for line in found["steps"])
+
+
 def test_plan_nothing_changed_starts_again(make_layer, app_repo):
     layer, _run = nothing_changed_run(make_layer, app_repo)
     found = _plan(layer)

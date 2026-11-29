@@ -4672,6 +4672,23 @@ def discipline_view(record: dict[str, Any]) -> dict[str, Any] | None:
     return {"ok": False, "text": text}
 
 
+MODEL_NAMES = {"claude-opus-5-5": "Opus 5.5", "claude-fable-5-2": "Fable", "claude-sonnet-5-5": "Sonnet 5.5",
+               "claude-haiku-5-5": "Haiku 5.5"}
+
+
+def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The step page's note for a step whose agent call ran on the fallback model after a usage
+    limit (the step record's `ranOnFallback`, written by agents.run_prompt): {from, to, reason, text};
+    None for a record without it."""
+    facts = record.get("ranOnFallback")
+    if not isinstance(facts, dict):
+        return None
+    source, target = str(facts.get("from") or ""), str(facts.get("to") or "")
+    return {"from": source, "to": target, "reason": str(facts.get("reason") or ""),
+            "text": f"ran on fallback model {MODEL_NAMES.get(target, target)} "
+                    f"({MODEL_NAMES.get(source, source)} usage limit)"}
+
+
 def usage_view(state: dict[str, Any]) -> dict[str, Any] | None:
     """What a run recorded about subscription usage: its billing mode, the limit that stopped it and
     how often it waited for a reset; None for a run that recorded nothing."""
@@ -5836,6 +5853,7 @@ class RunModel:
             "steps_detail": {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
                                     "status": step_status(data, name), "started": parse_time(r.get("started")),
                                     "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
+                                    "fallback": fallback_view(r),
                                     "skipped": _state_skipped(state, name),
                                     "outcome": _state_outcome(state, name)[0],
                                     "why": short(_state_outcome(state, name)[1])}
