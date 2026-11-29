@@ -6,8 +6,8 @@ skipped without one.
 
     uv run --with pytest --with playwright pytest kit/dashboard/tests/test_browser_delegation.py
 
-With AL_DASHBOARD_SHOTS=<directory> the tests save delegation-needs-you.png, delegation-run-page.png
-and delegation-panel.png there. Everything on the page is synthetic."""
+With AL_DASHBOARD_SHOTS=<directory> the tests save standin-needs-you.png, standin-run-page.png
+and standin-panel.png there. Everything on the page is synthetic."""
 from __future__ import annotations
 
 import json
@@ -39,7 +39,7 @@ def test_needs_you_and_run_page_show_the_stand_ins_decisions(opened, bare):  # n
     text = decided.inner_text()
     assert "stand-in: bugfix" in text and "acted" in text and df.WHY in text
     assert page.evaluate("window.__pwned === undefined") and page.locator("td.reason img").count() == 0
-    shot(page, "delegation-needs-you.png")
+    shot(page, "standin-needs-you.png")
     open_(page, f"/run/bare/{df.DECIDED}")
     card = page.locator(".decisions-card")
     card.wait_for(timeout=10000)
@@ -51,7 +51,7 @@ def test_needs_you_and_run_page_show_the_stand_ins_decisions(opened, bare):  # n
     link = row.locator("a.started")
     assert link.get_attribute("href") == f"#/run/bare/{df.STARTED}"
     assert sf.HOSTILE in text and card.locator("img").count() == 0 and page.evaluate("window.__pwned === undefined")
-    shot(page, "delegation-run-page.png")
+    shot(page, "standin-run-page.png")
     link.click()
     until(page, f"location.hash === '#/run/bare/{df.STARTED}'")
     open_(page, f"/run/bare/{df.RESERVED}")
@@ -76,7 +76,7 @@ def test_panel_shows_delegation_and_metrics(opened, bare):  # noqa: F811
     cells = [rows.nth(0).locator("td").nth(i).inner_text() for i in range(4)]
     assert cells[1:] == ["1", "1", "1"] and len(cells[0]) == 10
     assert [block.locator("th").nth(i).text_content() for i in range(4)] == ["day", "Decided", "Escalated", "Failed"]
-    shot(page, "delegation-panel.png")
+    shot(page, "standin-panel.png")
     block.locator("input.delegate-switch").uncheck()
     until(page, "document.querySelector('.standin-panel[data-layer=\"bare\"] .standin-delegation').dataset.delegate === 'off'")
     assert "delegate" not in json.loads((bare / "agents" / "settings" / "decider.json").read_text())

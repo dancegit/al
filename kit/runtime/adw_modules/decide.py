@@ -59,6 +59,7 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
@@ -282,6 +283,8 @@ def write_setting(layer_dir: Path, *, mode: Any = KEEP, may: Any = KEEP, paused:
         with handle:
             handle.write(render_setting(current["mode"], current["may"], current["paused"],
                                         bool(current.get("delegate")), current.get("sweep_minutes")))
+        stamp = time.time_ns()                  # the wall clock, not the file system's coarser one: _since reads it
+        os.utime(handle.name, ns=(stamp, stamp))
         os.replace(handle.name, path)
     except BaseException:
         Path(handle.name).unlink(missing_ok=True)
