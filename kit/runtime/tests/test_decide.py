@@ -245,6 +245,25 @@ def test_not_eligible_for_layer_changes_limits_waiting_fanout_and_off(make_layer
     assert decide.eligible(layer, stopped(decision={"rounds": decide.MAX_AUTO_ROUNDS}), ADW, mode="suggest") == ""
 
 
+def test_a_fable_limit_stop_is_eligible_for_the_fallback(make_layer, tmp_path):
+    layer = ir.load(_layer(make_layer, tmp_path))
+
+    def stopped(**fields) -> ADWState:
+        state = ADWState(adw_id=ADW_ID, adw="demo", prompt=PROMPT, status="failed",
+                         ship={"action": "handoff", "stopped_at": "test", "target": "agents/x/PR.md"})
+        for key, value in fields.items():
+            setattr(state, key, value)
+        return state
+    on_fable = {"stopped": {"window": "seven_day", "step": "build", "model": "claude-fable-5-2"}}
+    assert decide.eligible(layer, stopped(usage=on_fable), ADW, mode="auto") == ""
+    legacy = stopped(usage={"stopped": {"window": "seven_day", "step": "build"}})   # a stop from before it named its model
+    legacy.step_record("build", "run").update(status="failed", model="claude-fable-5-2")
+    assert decide.eligible(layer, legacy, ADW, mode="auto") == ""
+    on_opus = {"stopped": {"window": "seven_day", "step": "build", "model": "claude-opus-5-5"}}
+    assert decide.eligible(layer, stopped(usage=on_opus), ADW, mode="auto") == (
+        "a subscription usage limit stopped the run (a person's decision)")
+
+
 def test_prepare_resume_resets_steps_from_the_chosen_step_and_appends_instructions(tmp_path):
     state = ADWState(adw_id=ADW_ID, adw="demo", prompt=PROMPT, status="failed")
     for name, status in (("plan", "passed"), ("build", "passed"), ("deliver", "passed"), ("test", "failed"),
