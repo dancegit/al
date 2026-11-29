@@ -47,13 +47,16 @@ from . import approvals, assign, delivery, diskuse, events, integrate, state as 
 from .errors import LayerError, StepFailed
 
 PREFIXES = ("diff-too-large:", "class-not-allowed:", "ship-failed:", "needs-person:")
+# a failed check a standing delegation verified as a baseline failure of the target (delegation.py):
+# claimed only when every such reason is approved `baseline:NAME` and still proven (claims_with_baseline)
+CHECK_PREFIXES = ("check-failed:", "require-check-failed:")
 EXACT = ("needs-person",)
 WAYS = ("merge", "pr", "forge", "branch")
 LABELS = {"merge": "Approve & merge", "pr": "Approve & ship", "forge": "Approve & ship", "branch": "Approve & ship"}
 MAX_FILES = 20
 PR_URL = re.compile(r"https?://[^\s<>\"')\]]+/(?:pull|pulls|merge_requests)/\d+")
 REASONS = ("checks-not-green", "branch-changed", "target-moved", "ship-failed")
-STATES = ("passed", "failed", "not-run", "stale")
+STATES = ("passed", "failed", "not-run", "stale", "baseline")
 _ROW_STATES = {"stale": "stale", "failed": "failed", "not-run": "not-run", "missing": "not-run",
                "files-missing": "not-run"}
 
@@ -72,6 +75,40 @@ def claims(reasons: Any) -> bool:
     """True when the gate's reasons are all ones a person's yes answers (and there is one)."""
     found = [str(reason) for reason in reasons or []]
     return bool(found) and all(reason in EXACT or reason.startswith(PREFIXES) for reason in found)
+
+
+def _check_name(reason: str) -> str:
+    return str(reason).split(":", 1)[1].split(":", 1)[0].strip() if ":" in str(reason) else ""
+
+
+def baseline_checks(layer: Any, state: Mapping[str, Any]) -> set[str]:
+    """The checks of the run whose failures are approved as `baseline:NAME` and that
+    delegation.checks_verdict still proves as baseline failures of the target at its tip."""
+    approved = [str(item.get("what") or "") for item in _list(state.get("approvals")) if isinstance(item, dict)]
+    names = {what[len("baseline:"):] for what in approved if what.startswith("baseline:")}
+    if not names:
+        return set()
+    from . import delegation
+
+    try:
+        verdict = delegation.checks_verdict(layer, state)
+    except Exception:  # noqa: BLE001 — what cannot be proven now is not baseline
+        return set()
+    return {name for name in names if (verdict["checks"].get(name) or {}).get("state") == "baseline"}
+
+
+def claims_with_baseline(layer: Any, state: Mapping[str, Any], reasons: Any) -> bool:
+    """True when the gate's reasons are ones a person's yes answers and failed checks, at least one,
+    each approved as a baseline failure that the target's batch ledger still proves."""
+    found = [str(reason) for reason in reasons or []]
+    checks = [reason for reason in found if reason.startswith(CHECK_PREFIXES)]
+    if not checks:
+        return False
+    rest = [reason for reason in found if reason not in checks]
+    if rest and not claims(rest):
+        return False
+    proven = baseline_checks(layer, state)
+    return all(_check_name(reason) in proven for reason in checks)
 
 
 def token_of(reason: str) -> str:
@@ -140,12 +177,16 @@ def checks_of(layer: Any, state: Mapping[str, Any], commit_tree: str, branch_ok:
             said = "passed"
         found.append({"name": name, "phase": "gate", "state": said})
         names.append({name})
+    proven = baseline_checks(layer, state) if any(check["state"] == "failed" for check in found) else set()
+    for check in found:
+        if check["state"] == "failed" and check["name"] in proven:
+            check["state"] = "baseline"
     for row in _list(_dict(_dict(state.get("proof_plan")).get("pack")).get("rows")):
         turned = _ROW_STATES.get(str(row.get("state") or "")) if isinstance(row, dict) else None
         if not turned:
             continue
         for check, known in zip(found, names):
-            if str(row.get("check") or "") in known and check["state"] != "failed":
+            if str(row.get("check") or "") in known and check["state"] not in ("failed", "baseline"):
                 check["state"] = turned
     if not branch_ok:
         for check in found:
@@ -155,8 +196,11 @@ def checks_of(layer: Any, state: Mapping[str, Any], commit_tree: str, branch_ok:
 
 
 def check_text(check: Mapping[str, Any]) -> str:
-    """`NAME STATE`, a gate check as `NAME (gate) STATE`."""
-    return f"{check.get('name')}{' (gate)' if check.get('phase') == 'gate' else ''} {check.get('state')}"
+    """`NAME STATE`, a gate check as `NAME (gate) STATE`; a baseline one says where it fails too."""
+    said = str(check.get("state"))
+    if said == "baseline":
+        said = f"baseline: also failing on {check.get('target') or 'the target'}"
+    return f"{check.get('name')}{' (gate)' if check.get('phase') == 'gate' else ''} {said}"
 
 
 def pull_request(layer: Any, state: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -244,7 +288,7 @@ def facts(layer: Any, state: Mapping[str, Any]) -> dict[str, Any]:
     if not branch_ok:
         return no(f"a person changed {branch} since the gate judged it ({head[:7]} is not {commit[:7]})",
                   "branch-changed")
-    red = [check for check in found["checks"] if check["state"] != "passed"]
+    red = [check for check in found["checks"] if check["state"] in ("failed", "not-run", "stale")]
     if red:
         return no("checks are not all green: " + ", ".join(check_text(check) for check in red), "checks-not-green")
     if way == "merge":
