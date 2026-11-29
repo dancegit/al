@@ -1157,7 +1157,13 @@ cd kit/dashboard
 uv run --with pytest pytest -q tests                        # unit + HTTP tests (no browser, no network)
 uv run --with pytest --with playwright pytest -q tests      # + real-browser tests in the host's Chrome
 AL_DASHBOARD_REAL_LAYERS=../../layers uv run --with pytest pytest -q tests -k real   # every real transcript you have
+uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile                     # the same tests on six workers
+uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile   # + the browser tests
 ```
+
+With `--dist loadfile` whole files stay on one worker, so a file's browser and module fixtures are shared;
+the layer's checks run the suite this way (with the browser tests: 19 min on six workers against 46 min
+serial on the same loaded machine, the same tests passing in both).
 
 Browser tests use the host's Google Chrome or Chromium (`AL_DASHBOARD_CHROME` to choose); they
 skip without Playwright or Chrome, and nothing is downloaded. A run page sets `#main[data-rendered]`
