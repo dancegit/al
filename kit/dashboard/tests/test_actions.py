@@ -427,12 +427,13 @@ def test_preflight_stops_the_job_before_any_step(ws, tmp_path, workspace_server)
     sentence = "racket is missing: al looked at AL_RACKET (not set), PATH; install Racket."
     al = wf.fake_al(tmp_path / "bin" / "al", fail={"doctor": (4, sentence)})
     running = workspace_server(ws, al=al)
-    began = time.monotonic()
     job_id = adopt_job(running)
     view = wait_job(running, job_id)
     record = job_file(tmp_path / "jobs", job_id)
     assert view["status"] == "failed" and record["ended"]
-    assert time.monotonic() - began < 2 + 1      # the confirmation round trip aside
+    # the confirmed job from its start to its end (the stamps of its record), without the preview job
+    # and the two requests before it
+    assert d.parse_time(record["ended"]) - d.parse_time(record["started"]) < 2 + 1
     assert wf.calls(al) == []                       # no step ran: neither the preview's dry run nor init
     doctor = wf.calls(al, preflight=True)[-1:]
     assert all(c[0] == "doctor" for c in wf.calls(al, preflight=True))

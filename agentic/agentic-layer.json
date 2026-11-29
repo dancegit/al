@@ -925,7 +925,7 @@
         "pathMap": [],
         "recordCoverage": "none",
         "reuse": true,
-        "run": "(cd kit/dashboard && uv run --with pytest pytest -q tests)",
+        "run": "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)",
         "select": [
           "changed-tests",
           "imports"
@@ -972,7 +972,7 @@
         "pathMap": [],
         "recordCoverage": "none",
         "reuse": true,
-        "run": "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests)",
+        "run": "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)",
         "select": [
           "changed-tests",
           "imports"
