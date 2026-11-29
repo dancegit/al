@@ -287,7 +287,9 @@ A step whose agent call ran on the fallback model after a usage limit (the step 
 `ranOnFallback`) shows a warning note `div.fallback.warn` on the step panel. It reads
 "ran on fallback model Opus 5.5 (Fable usage limit)" and its title is the reason. The note comes from the
 `fallback` key of `steps_detail[step]` (`{from, to, reason, text}`, built by `fallback_view`), which
-is `null` for steps without the record, and it is shown as text, never markup.
+is `null` for steps without the record, and it is shown as text, never markup. A step that went on
+to Grok after an Opus 5.5 limit has the string `ranOnFallback: "grok (opus usage limit)"` and its
+note reads "ran on fallback model grok (opus usage limit)".
 
 A check step whose command was not run because no changed path touches what it covers has the
 status **not-affected** (∅, dashed and dimmed like `skipped`, never green): the graph node reads

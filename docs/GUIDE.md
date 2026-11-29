@@ -1564,6 +1564,22 @@ A run that stopped on Fable's limit is resumed on the fallback by the decider, t
 `al assign`, whose summary reads
 `resume from STEP on the fallback model claude-opus-5-5 (Fable usage limit)`. The dashboard's step panel shows the note (see [the dashboard's README](../kit/dashboard/README.md)).
 
+**When Opus 5.5 hits its limit too.** An Opus 5.5 call refused at a usage or rate limit (the
+original route or the Fable fallback) is retried once on the layer's agent with the id `grok`, for
+example `(agent custom #:id grok #:command "…" #:models …)`, on that agent's strongest tier (`heavy`,
+else `base`); its command, models and own way of reading its key are used unchanged. It is recorded
+as `ranOnFallback: "grok (opus usage limit)"` on the step record in `state.json`, as
+`{from, to, reason, agent}` on the agent call, and as a `model.fallback` event; the dashboard's note
+reads "ran on fallback model grok (opus usage limit)". A limit or any error on the Grok call stops
+the step as before, with no further hop. A layer without a `grok` agent behaves exactly as before:
+the Opus limit stops the run. This is an explicit exception to the Opus 5.5 floor, decided by the
+project owner (request 9747) and scoped to limit fallbacks in al's router
+(`models.LIMIT_FALLBACK_AGENTS`); Grok is never selected by normal routing, and `FALLBACK_MODELS`
+still only maps Fable to Opus 5.5. Keys: al reads no key to make the call; it passes the
+environment to the grok agent's own command, which reads `XAI_API_KEY` from the environment or
+`~/.claude/.env`. The values of `XAI_API_KEY` and `GROK_API_KEY` are redacted from that call's
+transcript, logs and records.
+
 A run that goes over a limit stops and hands over like any other stopped run: a `[needs human]` pull
 request with the reason `budget:run: spent $X of $Y`, and the work so far kept. When today's limit is
 reached, new runs refuse to start (exit code 3).

@@ -25,6 +25,18 @@ def test_guide_models_section_documents_the_fallback():
         assert phrase in section, f"docs/GUIDE.md {MODELS_HEADING!r} does not mention {phrase!r}"
 
 
+def test_guide_models_section_documents_the_grok_fallback():
+    section = models_section()
+    for phrase in ("grok (opus usage limit)", "LIMIT_FALLBACK_AGENTS", "exception to the Opus 5.5 floor",
+                   "XAI_API_KEY", "never selected by normal routing"):
+        assert phrase in section, f"docs/GUIDE.md {MODELS_HEADING!r} does not mention {phrase!r}"
+
+
+def test_dashboard_readme_documents_the_grok_note():
+    text = (ROOT / "kit" / "dashboard" / "README.md").read_text(encoding="utf-8")
+    assert "ran on fallback model grok (opus usage limit)" in text
+
+
 def test_dashboard_readme_documents_the_fallback_note():
     text = (ROOT / "kit" / "dashboard" / "README.md").read_text(encoding="utf-8")
     for phrase in ("ran on fallback model Opus 5.5 (Fable usage limit)", "steps_detail", "fallback.warn"):
