@@ -2994,6 +2994,7 @@ mode: suggest (local setting)
 scope: may resume; suggests restart, answer, integrate, settle, land, promote, retry-job
 limits: 2 actions per run, 12 per hour
 declared: not declared
+delegation: off
 modes: off (a person reads every hand-off), suggest (the stand-in proposes, a person answers on the dashboard or with `al answer`), auto (the stand-in takes the decisions in its scope by itself, at most 2 per run, and proposes the others)
 settings: ~/code/myapp.al/agents/settings/decider.json (local to this machine, never committed); applies to runs that stop from now on; one run: --decider MODE
 ```
@@ -3029,6 +3030,79 @@ waiting**, which first lists what it would do with each and then **Do these M**.
 every decision (who, what, why, what happened next) and what the stand-in's calls cost. To keep the
 loop running without the page, add `#:systemd #t` to the declaration: `al gen` writes
 `systemd/al-<name>-stand-in.service`, which runs `adws/dashboard.py --stand-in-only`.
+
+### A standing delegation
+
+With a **standing delegation** the stand-in decides the items under Needs you instead of leaving them
+there, and hands an item to you only for a fixed list of **reserved classes**. It is one person's
+delegation, so it is a local setting of this machine (in the same `agents/settings/decider.json`,
+never committed), off by default, and it acts only in mode **auto**:
+
+```console
+$ al decider ~/code/myapp.al --set auto --delegate on --sweep-minutes 30
+mode: auto (local setting)
+…
+delegation: on (sweep every 30 min; reserved: live-trading, money, credentials, promotion, holdout, gate-waiver, delete-data, protected-path, irreversible)
+```
+
+`--delegate off` ends it; the dashboard's Stand-in panel has the same switch. Under the delegation:
+
+- **Always the heavy tier.** Every call of the stand-in runs on tier `heavy` with the layer's current
+  local model for it (`al models --set heavy=…`), whatever the run itself was started with
+  (`--model-set base` no longer carries over to the stand-in, in any mode). The decision records the
+  tier and the model.
+- **Reserved first, without a model call.** A spending or usage stop, a promotion, a protected path,
+  a credential the run asks for, a change under `live/` or `live.d/`, a rejected review (setting the
+  gate aside), and whatever the agents addressed to a person about money, credentials, holdout data or
+  forward looks, deleting data or anything irreversible: the item is not decided. You get one
+  `needs-human` message, `[al] LAYER: reserved: CLASS — run ID`, with one question, whatever
+  `#:escalate-to` says, and the item stays under Needs you marked `reserved: CLASS`. A request text
+  alone never makes an item reserved.
+- **The baseline rule.** A run's failing checks are compared with the target branch: when every
+  failing test of the run also fails in the last batch of the target at its current tip (the kit
+  workflow verify-batch, `al batch LAYER run`), the failures are the target's own. Then, and with
+  green checks, the stand-in may choose `approve`: what the run waits for is approved as `stand-in`
+  (Approve & resume, Approve & ship), or, for a run that stopped at such a check, the approval
+  `baseline:CHECK` is recorded and the run goes on from the next step. The gate still answers
+  `check-failed`; the ship approval shows the check as `baseline` and is offered only while the batch
+  still proves it. Without a batch for the target's tip the stand-in starts one and looks again when
+  it is done; a log without test ids can never be baseline.
+- **A defect becomes a bug run.** `bugfix` starts a new run whose request begins with `Bug:` (the
+  defect, the run it was found in, the failing tests), linked from the decision.
+- **Never loop.** When a run stops with the same failure set an earlier automatic attempt (the
+  stand-in's resume, restart, answer, integrate or land, or the Automatic switch) was meant to cure,
+  or the per-run limit is reached, those actions are not offered again: the stand-in approves, starts
+  a bug run, settles, or escalates. The Automatic switch refuses an identical failure set too, with
+  or without a delegation.
+- **The sweep.** The run's own decide step steps aside; the stand-in's loop (the dashboard, its
+  `--stand-in-only` unit or the cron trigger) offers every stuck run again once it waited
+  `--sweep-minutes` (also runs from before the switch-on), at most three times per stop. Without one
+  of them running nothing decides. To see what it would do, without a model call and without writing
+  anything:
+
+```console
+$ uv run adws/standin.py sweep --dry-run
+delegation: on (sweep every 30 min, mode auto)
+dec1de01  95 min  escalate reserved: money  [heavy claude-opus-5-5]
+dec1de02  95 min  ask the heavy model (actions: approve, resume, resume-with, restart, settle, bugfix, escalate)  [heavy claude-opus-5-5]
+```
+
+`escalate` with the class `none` (it could not decide) is recorded as failed. The Stand-in panel
+counts per day what it decided, escalated and failed.
+
+History: why items sat under Needs you before the delegation. The run logs named in the request were
+not readable from the run that added it, so these causes come from the code:
+
+| # | What was seen | The cause |
+|---|---|---|
+| A | "decider: not used: auto rounds used up" left runs stuck | at the per-run limit a call still ran, then ended as escalated, and with `#:escalate-to (dashboard)` nothing was sent and nothing looked again |
+| B | an item was looked at exactly once | any entry for a stop, also a failed call, marked it as seen for good |
+| C | existing items were never offered | the loop only takes runs that stopped after the switch-on |
+| D | the call ran below the heavy tier | a run's own tier override and its old model remap applied to the stand-in's call |
+| E | `ask-human` when the only failures were the target's own | nothing compared a run's failing tests with the target |
+| F | the same failing run restarted about hourly, three times | two separate budgets and no comparison of failure sets |
+| G | proof rows no check can satisfy made it ask a person | a stop for the layer author, the operator or an approver is not the stand-in's (unchanged) |
+| H | a pull request carrying a protected file an earlier reviewed commit changed was refused | the gate's refusal (unchanged); such an item now reaches you as one `reserved: protected-path` question |
 
 A suggestion for a stopped run also goes into `agents/<run id>/decision.md` and into the run's
 `needs-human` message (e-mail or command notifier), whose subject ends in `[decide <run id>-<code>]`.

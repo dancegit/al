@@ -73,6 +73,8 @@ KIND_LINES = {
 }
 KIND_OF = {"resume": "resume", "resume-with": "resume", "restart": "restart", "answer": "answer",
            "integrate": "integrate", "land": "land", "settle": "settle", "promote": "promote", "retry-job": "retry-job"}
+# the kinds of a standing delegation (delegation.py), kept apart so KIND_OF stays the vocabulary's
+DELEGATED_KIND_OF = {"approve": "approve", "bugfix": "bugfix"}
 ACTION_LINES = {
     "resume": "run again from the step that stopped (or from `from_step`), unchanged; for a stop that looks "
               "accidental, such as a flaky check or a timeout",
@@ -91,6 +93,12 @@ ACTION_LINES = {
                "promotion's approval rule decides whether it merges",
     "retry-job": "retry the job from its first step that did not pass; for a failure that looks accidental",
     "ask-human": "you cannot decide, or the decision belongs to a person",
+    "approve": "approve what the run waits for, as the stand-in, and continue it; only when the checks are green or "
+               "every failure is a verified baseline failure of the target (see the section below)",
+    "bugfix": "start a new run whose request is `Bug: ` and your `instructions`: the defect, with what fails and "
+              "where; for a genuine defect the run cannot cure by itself",
+    "escalate": "hand the item to the person with `reserved` (a reserved class, or `none` when you cannot decide) "
+                "and a one-line `question`",
 }
 LOG_FILE = Path("agents") / "stand-in" / "log.jsonl"
 LOCK_FILE = Path("agents") / "stand-in" / ".lock"
@@ -118,6 +126,8 @@ NEVER_ALL = "every decision here is in #:never"
 NOT_IN_SCOPE = "not in scope"
 RUNNING = "the run is running"
 SAME_REASON = "stopped again for the same reason"
+BASELINE = "a failing check is not a verified baseline failure of the target"
+RESERVED = "reserved for a person"
 HARD_LIMITS = (
     "It never acts on a run a person touched since it stopped.",
     "It never overrides a rejected review.",
@@ -125,6 +135,8 @@ HARD_LIMITS = (
     "It never approves its own work.",
     "It never changes a file: a call that did is discarded.",
     "`land` and `promote` only ask the gate again; the gate and the promotion's approval rule decide.",
+    "Under a delegation it approves only with green checks or failures the target's last batch has too, and never a "
+    "reserved class.",
 )
 
 PROMPT = """\
@@ -137,11 +149,7 @@ Do not change any file: read only. Choose exactly one action:
 
 {actions}
 
-Prefer `ask-human` when you are unsure. Always choose `ask-human` for anything that needs a
-credential, a secret, money or access you do not have, that touches a protected path, or that the
-agents marked `REQUIRES HUMAN` as work only a person may do. You can never merge, deploy or approve
-in the gate's place: every action here either sends the work round again, asks the gate again, or
-leaves it with a person.
+{rules}
 
 ## The request
 
@@ -194,11 +202,32 @@ End with exactly one fenced json block:
  "from_step": "a step name from the list above, or empty",
  "settle_as": "landed | superseded | abandoned (settle only)",
  "settle_by": "the run id or commit that replaces it (settle as superseded), else empty",
- "promote": "approve | refuse (promote only)"}}
+ "promote": "approve | refuse (promote only)"{extra_fields}}}
 ```
 
 `confidence` is how sure you are, from 0 to 1.
 """
+RULES = """\
+Prefer `ask-human` when you are unsure. Always choose `ask-human` for anything that needs a
+credential, a secret, money or access you do not have, that touches a protected path, or that the
+agents marked `REQUIRES HUMAN` as work only a person may do. You can never merge, deploy or approve
+in the gate's place: every action here either sends the work round again, asks the gate again, or
+leaves it with a person."""
+DELEGATED_RULES = """\
+The person has delegated these decisions to you: decide, do not ask. Only these classes are reserved
+for the person: {classes}. For one of them, and only then, choose `escalate` with `reserved` set to
+its id and a one-line `question` for the person; `escalate` with `reserved` `none` means you could not
+decide, and it is recorded as a failure. Choose `approve` only on what the section below proves: green
+checks, or failures the target's last batch has too. A genuine defect is a `bugfix`, with the report
+in `instructions`. Never repeat what failed the same way before. You can never merge, deploy or
+approve in the gate's place: an approval goes through the run's own approval path, and the gate
+still decides.
+
+## The checks against the target
+
+{checks}"""
+DELEGATED_FIELDS = (',\n "reserved": "a reserved class id, or none (escalate only)",'
+                    '\n "question": "one line for the person (escalate only)"')
 SITUATIONS = {
     "stopped": "A run of the workflow `{adw}` (run `{run}`) stopped at step `{step}` and was handed to a person.",
     "failed": "A run of the workflow `{adw}` (run `{run}`) failed or died without a usable hand-off.",
@@ -424,16 +453,53 @@ def scope(layer: Any, flag: str | None = None) -> dict[str, Any]:
     never = [str(k) for k in (declared or {}).get("never") or [] if k in KINDS]
     offered = [str(k) for k in ((declared or {}).get("may") if declared else ("resume",)) or [] if k in KINDS and k not in never]
     may = [k for k in offered if setting["may"] is None or k in setting["may"]]
+    delegate, sweep_minutes = decide.delegation_of(setting)
+    suggests = [k for k in KINDS if k not in may and k not in never]
+    if delegate and mode == "auto":
+        from . import delegation
+
+        may = [*may, *delegation.KINDS]             # the delegation's own kinds; never in KINDS
     return {
         "mode": mode, "source": source, "declared": dict(declared) if declared else None,
         "offered": offered, "never": never, "may": may,
-        "suggests": [k for k in KINDS if k not in may and k not in never],
+        "suggests": suggests,
         "per_run": decide.per_run(layer),
         "per_hour": int((declared or {}).get("maxPerHour") or PER_HOUR),
         "escalate": [str(x) for x in (declared or {}).get("escalateTo") or ["dashboard"]],
-        "model_set": str((declared or {}).get("modelSet") or "heavy"),
+        "model_set": "heavy" if delegate else str((declared or {}).get("modelSet") or "heavy"),
         "paused": bool(setting["paused"]), "since": _since(layer),
+        "delegate": delegate, "sweep_minutes": sweep_minutes,
     }
+
+
+def kind_of(action: Any) -> str:
+    """The decision kind of an action: KIND_OF's, or a delegation's (approve, bugfix); "" for none."""
+    return KIND_OF.get(str(action)) or DELEGATED_KIND_OF.get(str(action), "")
+
+
+def call_overrides(layer: Any, state: Any, tier: str = "heavy") -> dict[str, Any]:
+    """The overrides of the stand-in's own call: the run's, without its tier (`--model-set`,
+    AL_MODEL_SET: the call asks for `tier` itself), with the layer's current local model for `tier`
+    (agents/settings/models.json, read now), unless the run itself remapped that tier with --model or
+    AL_MODELS."""
+    from . import models
+
+    over = json.loads(json.dumps(dict(getattr(state, "overrides", None) or {}), default=str))
+    over["tier"] = ""
+    remap = dict(over.get("models") or {})
+    sources = dict(over.get("models_from") or {})
+    if sources.get(tier) not in ("--model", models.ENV_MODELS):
+        try:
+            settings, _notes = models.local_settings(layer)
+        except (LayerError, OSError):
+            settings = {}
+        if tier in settings:
+            remap[tier], sources[tier] = settings[tier], "local setting"
+        else:
+            remap.pop(tier, None)
+            sources.pop(tier, None)
+    over["models"], over["models_from"] = remap, sources
+    return over
 
 
 # ---------------------------------------------------------------- situations, eligibility, limits
@@ -544,13 +610,13 @@ def hard_limit(layer: Any, state: Any, action: str, fields: dict[str, Any], item
     """Why the stand-in may not take this action by itself; "" when it may. No setting lifts these."""
     from . import steps
 
-    if KIND_OF.get(action) is None or isinstance((item or {}).get("job"), dict):
+    if not kind_of(action) or isinstance((item or {}).get("job"), dict):
         return ""
     if touched(layer, state):
         return TOUCHED
     reasons = _reasons(state)
     landed = action == "settle" and fields.get("settle_as") == "landed"
-    lands = action in ("land", "integrate") or landed
+    lands = action in ("land", "integrate", "approve") or landed
     rejected = (steps.review_outcome(state)[0] is False or "review-rejected" in reasons
                 or any(r.startswith("review-failed") for r in reasons))
     if rejected:
@@ -570,8 +636,15 @@ def hard_limit(layer: Any, state: Any, action: str, fields: dict[str, Any], item
         return PROTECTED
     failing = (any(r.startswith(("check-failed:", "require-check-failed:")) for r in reasons)
                or any(int((check or {}).get("exit") or 0) != 0 for check in (state.checks or {}).values()))
-    if failing and lands:
+    if failing and lands and action != "approve":
         return CHECK_FAILS
+    if action == "approve":
+        from . import delegation
+
+        if fields.get("reserved") in delegation.CLASS_IDS or delegation.reserved(layer, state, item or {})[0]:
+            return RESERVED
+        if delegation.checks_verdict(layer, state)["verdict"] not in ("green", "baseline"):
+            return BASELINE
     if action == "promote" and fields.get("promote") == "approve":
         for change in (state.promotion or {}).get("changes") or []:
             run = str((change or {}).get("id") or "") if isinstance(change, dict) else ""
@@ -615,19 +688,81 @@ def history_lines(found: list[dict[str, Any]]) -> list[str]:
             + (f" — {e['reason']}" if e.get("reason") else "") for e in found]
 
 
-def limit_reached(layer: Any, state: Any, scope_: dict[str, Any] | None = None, job: dict[str, Any] | None = None) -> str:
-    """Why the stand-in takes no further action by itself now ("" when it may)."""
-    scope_ = scope_ or scope(layer)
-    if scope_["paused"]:
-        return "paused"
+def run_limit(layer: Any, state: Any, scope_: dict[str, Any], job: dict[str, Any] | None = None) -> str:
+    """The per-run part of limit_reached: #:max-actions-per-run over the run and the runs it replaces."""
     count = len(_acted(history(layer, state, job)))
     if count >= scope_["per_run"]:
         return f"the stand-in acted {count} times on this run (limit {scope_['per_run']})"
+    return ""
+
+
+def hour_limit(layer: Any, scope_: dict[str, Any]) -> str:
+    """The per-hour part of limit_reached: #:max-per-hour over the layer."""
     hour = datetime.now(timezone.utc) - timedelta(seconds=3600)
     recent = len(_acted(entries(layer, since=hour.isoformat())))
     if recent >= scope_["per_hour"]:
         return f"the stand-in acted {recent} times this hour (limit {scope_['per_hour']})"
     return ""
+
+
+def limit_reached(layer: Any, state: Any, scope_: dict[str, Any] | None = None, job: dict[str, Any] | None = None) -> str:
+    """Why the stand-in takes no further action by itself now ("" when it may)."""
+    scope_ = scope_ or scope(layer)
+    if scope_["paused"]:
+        return "paused"
+    return run_limit(layer, state, scope_, job) or hour_limit(layer, scope_)
+
+
+def _stopped_check(layer: Any, state: Any) -> tuple[str, str]:
+    """(the check step a failed run stopped at, the step after it); ("", "") when it did not stop at
+    a check step or that step is the last."""
+    try:
+        adw = _adw_of(layer, state)
+    except LayerError:
+        return "", ""
+    steps_ = [s for s in adw.get("steps") or [] if isinstance(s, dict) and s.get("name")]
+    at = str((state.ship or {}).get("stopped_at") or next(
+        (r.get("name") for r in state.steps or [] if r.get("status") == "failed"), "") or "")
+    index = next((i for i, s in enumerate(steps_) if str(s["name"]) == at), None)
+    if index is None or steps_[index].get("kind") != "check" or index + 1 >= len(steps_):
+        return "", ""
+    return at, str(steps_[index + 1]["name"])
+
+
+def approvable_now(layer: Any, state: Any, verdict: str) -> tuple[str, dict[str, Any]]:
+    """("ship" | "proof" | … | "baseline", the derivation) when an `approve` could be performed now
+    with this verdict of the checks, else ("", {})."""
+    from . import approvable, delegation
+
+    if verdict not in ("green", "baseline"):
+        return "", {}
+    try:
+        record = approvable.derive(layer, state.adw_id)
+    except Exception:  # noqa: BLE001 — what cannot be derived is not approved
+        record = {}
+    if record.get("waiting") and record.get("kind") in delegation.APPROVE_KINDS:
+        return str(record["kind"]), record
+    if str(state.status) == "failed" and verdict == "baseline" and _stopped_check(layer, state)[0]:
+        return "baseline", {}
+    return "", {}
+
+
+def delegated_offer(layer: Any, state: Any, name: str, offered: list[str], verdict: dict[str, Any],
+                    stop_repeats: bool) -> list[str]:
+    """The actions a delegated call offers: the situation's with `ask-human` as `escalate`, plus
+    `bugfix` (stopped, failed, handed over) and `approve` (approvable_now); without the repeating
+    actions when the stop loops or the per-run limit is reached."""
+    from . import delegation
+
+    out = [a for a in offered if a != "ask-human"]
+    if approvable_now(layer, state, str(verdict.get("verdict") or ""))[0]:
+        out.insert(0, "approve")
+    if name in ("stopped", "failed", "handed-over"):
+        out.append("bugfix")
+    out.append("escalate")
+    if stop_repeats:
+        out = [a for a in out if a not in delegation.REPEATS]
+    return list(dict.fromkeys(out))
 
 
 # ---------------------------------------------------------------- the prompt
@@ -656,8 +791,9 @@ def _diff_summary(layer: Any, state: Any) -> str:
 
 
 def render_prompt(layer: Any, state: Any, adw: dict[str, Any], item: dict[str, Any], name: str,
-                  offered: list[str]) -> tuple[str, list[str]]:
-    """(the prompt, the labels of the sections that had content: what the stand-in read)."""
+                  offered: list[str], checks: dict[str, Any] | None = None) -> tuple[str, list[str]]:
+    """(the prompt, the labels of the sections that had content: what the stand-in read). With
+    `checks` (a delegated call: delegation.checks_verdict) the rules are DELEGATED_RULES with the checks against the target."""
     read: list[str] = []
     job = item.get("job") if isinstance(item.get("job"), dict) else None
     ship = state.ship or {}
@@ -711,7 +847,17 @@ def render_prompt(layer: Any, state: Any, adw: dict[str, Any], item: dict[str, A
     if earlier:
         read.append("earlier decisions")
     names = decide.step_names(adw) if job is None else []
+    rules, extra_fields = RULES, ""
+    if checks is not None:
+        from . import delegation
+
+        read.append("the checks against the target")
+        rules = DELEGATED_RULES.format(
+            classes="; ".join(f"`{klass}` ({words})" for klass, words, _p in delegation.CLASSES),
+            checks=delegation.checks_text(checks))
+        extra_fields = DELEGATED_FIELDS
     prompt = PROMPT.format(
+        rules=rules, extra_fields=extra_fields,
         situation=SITUATIONS[name].format(adw=state.adw, run=(job or {}).get("id") or state.adw_id, step=step),
         actions="\n".join(f"- `{action}`: {ACTION_LINES[action]};" for action in offered),
         request=(state.prompt.strip() if job is None else f"Job `{job.get('action')}`") or "(empty)",
@@ -779,8 +925,38 @@ def _call_cost(state: Any) -> Any:
     return calls[-1].get("cost") if calls else None
 
 
+def _call_choice(state: Any) -> dict[str, Any]:
+    """The tier and the model of the last decide call (as _call_cost reads its cost)."""
+    calls = [c for c in state.agent_calls or [] if c.get("step") == decide.STEP]
+    return {"tier": calls[-1].get("tier"), "model": calls[-1].get("model")} if calls else {}
+
+
+def _reserve(layer: Any, state: Any, base: dict[str, Any], klass: str, question: str, mode: str,
+             previous: dict[str, Any], shown: dict[str, Any] | None = None) -> dict[str, Any]:
+    """A reserved item: not decided. One entry `escalated` with the class and the question, the
+    decision `reserved`, one message through the notifiers that list needs-human (whatever
+    #:escalate-to says), once per stop."""
+    from . import notify
+
+    question = " ".join(_clean(layer, state, question, decide.QUESTION_MAX).split())
+    stop = str(base.get("stop") or "")
+    if any(e.get("reserved") and e.get("stop") == stop for e in entries(layer, run=state.adw_id)):
+        return _result("escalated", reason=f"reserved: {klass}")
+    entry = record(layer, {**base, **(shown or {}), "status": "escalated", "reserved": klass, "question": question,
+                           "delegated": True, "auto": False, "reason": f"{RESERVED}: {klass}"}, state)
+    state.decision = {**previous, "mode": mode, "by": "stand-in", "status": "reserved", "reserved": klass,
+                      "question": question, "summary": question, "stop": stop, "at": state_module.now()}
+    for key in ("action", "kind", "held", "code"):
+        state.decision.pop(key, None)
+    decide.write_record(layer, state)
+    with contextlib.redirect_stdout(io.StringIO()):
+        notify.send_reserved(layer, state, klass, question)
+    decide._save(layer, state)
+    return _result("escalated", entry, reason=f"reserved: {klass}")
+
+
 def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -> dict[str, Any]:
-    from . import agents
+    from . import agents, delegation
 
     job = item.get("job") if isinstance(item.get("job"), dict) else None
     try:
@@ -794,13 +970,17 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
     if scope_["paused"] and not force_suggest:
         return _result("skipped", reason="paused")
     mode = "suggest" if force_suggest and scope_["mode"] == "off" else scope_["mode"]
+    delegated = bool(scope_.get("delegate")) and mode == "auto" and not force_suggest and job is None
     stop = job_fingerprint(job) if job is not None else fingerprint(state)
     base: dict[str, Any] = {"type": "decision", "who": "stand-in", "via": via, "mode": mode, "stop": stop,
                             **({"job": str(job["id"])} if job is not None else {"run": state.adw_id})}
     earlier = history(layer, state, job)
     mine = [e for e in earlier if e.get("who") == "stand-in" and e.get("type") == "decision"]
     if not force_suggest and (any(e.get("stop") == stop for e in mine) or (state.decision or {}).get("entry_pending")):
-        return _result("seen")
+        # under a delegation the sweep offers a stuck stop again, once it is due
+        if not (delegated and item.get("sweep") and not (state.decision or {}).get("entry_pending")
+                and not delegation.due(layer, state, int(scope_["sweep_minutes"]))):
+            return _result("seen")
     if job is None and (state.decision or {}).get("status") == "resuming" and state.status != "running":
         return _result("skipped", reason="a resume of the run was started")     # not a new stop: nothing to record
     if job is None:
@@ -809,9 +989,16 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
             reason = f"the run's process {held.get('pid')} is alive: it decides its own stop"
             decide.note_skipped(layer.layer_dir, state.adw_id, "stand-in", reason)
             return _result("skipped", reason=reason)
+    previous = dict(state.decision or {})
+    previous.pop("skipped", None)
     why = not_eligible(layer, state, adw, item)
     if why == RUNNING:
         return _result("skipped", reason=why)                     # it will stop again: that stop is looked at
+    if why and delegated and ((state.budget or {}).get("stopped") or (state.usage or {}).get("stopped")) \
+            and why.startswith(("a spending limit", "a subscription usage limit")):
+        base["delegated"] = True
+        return _reserve(layer, state, base, "money", delegation.question_for(layer, state, "money", why), mode,
+                        previous)
     if why:
         return _result("skipped", record(layer, {**base, "status": "skipped", "reason": why}, state))
     name, offered = situation(layer, state, item)
@@ -821,24 +1008,50 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
         return _result("skipped", record(layer, {**base, "status": "skipped", "reason": NEVER_ALL}, state))
     if job is None and not force_suggest:   # one party decides each stop: the run's decide step or this loop
         lost = decide.claim_stop(layer.layer_dir, state.adw_id, "stand-in")
-        if lost:
+        if lost and not (delegated and lost == "stand-in"):
             reason = f"the stop was decided by {lost}"
             decide.note_skipped(layer.layer_dir, state.adw_id, "stand-in", reason)
             return _result("skipped", reason=reason)
     # numbers (an attempt, a log's name, a duration) do not make a reason a different one
-    stopped_for = re.sub(r"\d+", "#", str(job.get("reason") or "") if job is not None else decide._stop_reason(state))[:300]
+    stopped_for = delegation.stopped_for(state, job)
     base["stopped_for"] = stopped_for
     last = (_acted(earlier) or [None])[-1]
     if last is not None and last.get("stopped_for") and last["stopped_for"] == stopped_for and last.get("outcome") != SAME_REASON:
         outcome(layer, str(last["id"]), SAME_REASON)
         earlier = history(layer, state, job)
 
-    # ---- the call: read only, in the run's worktree or the application root
-    prompt, read = render_prompt(layer, state, adw, item, name, offered)
+    # ---- under a delegation: reserved first, then the checks against the target, then the limits
+    verdict: dict[str, Any] | None = None
+    stop_repeats = ""
+    if delegated:
+        base.update(delegated=True, failures=delegation.failure_key(layer, state))
+        klass, question = delegation.reserved(layer, state, item)
+        if klass:
+            return _reserve(layer, state, base, klass, question, mode, previous)
+        verdict = delegation.checks_verdict(layer, state)
+        base["checks"] = verdict["verdict"]
+        if verdict["verdict"] == "unverified":
+            started = delegation.start_baseline(layer, verdict["target"])
+            if started:
+                reason = (f"the failures are being run on {verdict['target']} at {str(verdict['tip'])[:7] or '?'} "
+                          f"(batch run {started})")
+                entry = record(layer, {**base, "status": "skipped", "reason": reason, "baseline_run": started}, state)
+                state.decision = {**previous, "mode": mode, "by": "stand-in", "status": "waiting-baseline",
+                                  "baseline_run": started, "at": state_module.now()}
+                decide._save(layer, state)
+                return _result("skipped", entry, reason=reason)
+        hour = hour_limit(layer, scope_)
+        if hour:
+            return _result("skipped", record(layer, {**base, "status": "skipped", "reason": hour}, state), reason=hour)
+        stop_repeats = delegation.looping(layer, state) or run_limit(layer, state, scope_, job)
+        offered = delegated_offer(layer, state, name, offered, verdict, bool(stop_repeats))
+        base["offered"] = list(offered)
+
+    # ---- the call: read only, in the run's worktree or the application root, on the stand-in's tier
+    prompt, read = render_prompt(layer, state, adw, item, name, offered, verdict)
     names = decide.step_names(adw)
-    previous = dict(state.decision or {})
-    previous.pop("skipped", None)
     kept_worktree = state.worktree
+    kept_overrides = state.overrides
     if state.worktree and not Path(state.worktree).is_dir():
         state.worktree = ""                                       # the call runs in the application root
     cwd = agents.work_dir(layer, state)
@@ -846,6 +1059,7 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
     found: dict[str, Any] = {}
     failure = ""
     try:
+        state.overrides = call_overrides(layer, state, scope_["model_set"])
         if job is not None:
             output = agents.run_prompt(layer, state, decide.STEP, decide.COMMAND, prompt, scope_["model_set"],
                                        _ReadStack(), tier_from="stand-in",
@@ -859,6 +1073,7 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
         failure = (str(exc.reason) if isinstance(exc, StepFailed) else f"{type(exc).__name__}: {exc}")[:500]
     finally:
         state.worktree = kept_worktree
+        state.overrides = kept_overrides
         if job is not None:                                       # a job has no run: nothing stays under agents/<id>
             leftover = state_module.run_dir(layer.layer_dir, state.adw_id)
             for directory in (leftover / "scratch", leftover):
@@ -867,6 +1082,7 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
     if not failure and _git_state(cwd) != before:
         failure = CHANGED_FILES
     base["cost"] = _call_cost(state)
+    base.update(_call_choice(state))
     if failure:
         entry = record(layer, {**base, "status": "failed", "reason": failure, "read": read}, state)
         if job is None:
@@ -878,14 +1094,17 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
 
     # ---- what to do with the answer
     action = str(found["action"])
-    kind = KIND_OF.get(action, "")
+    kind = kind_of(action)
     stopped_at = str((state.ship or {}).get("stopped_at") or "")
     decision = {"mode": mode, "mode_from": scope_["source"], **found, "kind": kind, "situation": name, "read": read,
                 "by": "stand-in", "from_step": found["from_step"] or (stopped_at if kind == "resume" else ""),
                 "stopped_at": stopped_at, "code": secrets.token_urlsafe(9), "rounds": int(previous.get("rounds", 0) or 0),
-                "answers": list(previous.get("answers") or []), "at": state_module.now(), "status": "suggested"}
+                "answers": list(previous.get("answers") or []), "at": state_module.now(), "status": "suggested",
+                **_call_choice(state)}
     if job is not None:
         decision["from_step"] = str(job.get("failed_step") or "")
+    if verdict is not None:
+        decision["checks"] = verdict
     shown = {**base, "kind": kind, "action": action, "summary": found["summary"], "why": found["explanation"],
              "confidence": found.get("confidence"), "read": read,
              **{key: decision[key] for key in ("from_step", "instructions", "settle_as", "settle_by", "promote") if decision.get(key)}}
@@ -904,6 +1123,13 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
             decide._save(layer, state)
         return _result(status, entry, reason=reason)
 
+    if delegated and action == "escalate":
+        if found.get("reserved") in delegation.CLASS_IDS:
+            return _reserve(layer, state, base, str(found["reserved"]), str(found.get("question") or ""), mode,
+                            previous, shown={key: shown[key] for key in ("action", "summary", "why", "confidence", "read")})
+        return finish("failed", f"the stand-in could not decide: {found['summary']}")
+    if delegated and stop_repeats and action in delegation.REPEATS:
+        return finish("failed", stop_repeats)
     if not kind:                                                  # ask-human, abandon: a person decides
         return finish("escalated", "the stand-in asks a person", escalate=True)
     refused = hard_limit(layer, state, action, decision, item)
@@ -911,7 +1137,7 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
         return finish("refused", refused, escalate=True)
     if kind not in scope_["may"] or mode == "suggest" or force_suggest:
         return finish("suggested")
-    limit = limit_reached(layer, state, scope_, job)
+    limit = "" if delegated else limit_reached(layer, state, scope_, job)   # a delegation tested its limits before the call
     if limit:
         return finish("escalated", limit, escalate=True)
     if job is None:
@@ -1034,6 +1260,13 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
     action = str(decision.get("action"))
     resume = lambda: decide._start(layer, state, say=False)  # noqa: E731
     count = len([e for e in entries(layer, run=state.adw_id) if e.get("status") == "acted"]) + 1
+    decision.pop("started", None)
+    if action == "approve":
+        return _approve(layer, state, decision, who, via, resume)
+    if action == "bugfix":
+        run = _start_bugfix(layer, state, decision, count)
+        decision.update(status="applied", bugfix_run=run, started=run)
+        return f"bugfix run {run} started", None, None
     if action in ("resume", "resume-with"):
         if who == "stand-in":
             decision["rounds"] = int(decision.get("rounds", 0) or 0) + 1
@@ -1042,7 +1275,7 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
     if action == "restart":
         run = _launch(layer, state, _with_decision(_request_text(layer, state), decision, extra, who),
                       f"standin-{state.adw_id}-{count}", state.adw_id)
-        decision["status"] = "applied"
+        decision.update(status="applied", started=run)
         return f"started {run}", None, None
     if action == "answer":
         text = _with_decision("", decision, extra, who).strip()
@@ -1059,7 +1292,7 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
         prompt = (f"Integrate the work of run {state.adw_id} (branch {state.branch or '?'}) onto the current {target} "
                   f"and make every check pass.\n\nThe original request:\n\n{_request_text(layer, state)}")
         run = _launch(layer, state, _with_decision(prompt, decision, extra, who), f"standin-int-{state.adw_id}-{count}", "")
-        decision["status"] = "applied"
+        decision.update(status="applied", started=run)
         return f"integration run {run} started", None, None
     if action == "land":
         state.ship = {"previous_handoff": dict(state.ship or {})}
@@ -1097,6 +1330,68 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
     raise ApplyError(f"{action} is not an action the stand-in performs")
 
 
+def _approve(layer: Any, state: Any, decision: dict[str, Any], who: str, via: str,
+             resume: Any) -> tuple[str, Any, Any]:
+    """`approve` under a delegation: what the run waits for (approvable.derive) approved as the
+    stand-in once the state is saved, or, for a failed run at a check whose failures are verified
+    baseline failures of the target, the approval `baseline:CHECK` and a resume from the next step."""
+    from . import approvable, approvals, delegation
+
+    verdict = delegation.checks_verdict(layer, state)
+    found, record_ = approvable_now(layer, state, verdict["verdict"])
+    note = " ".join(str(decision.get("summary") or "").split())[:approvable.NOTE_MAX]
+    by = approvable.STAND_IN_VIA if who == "stand-in" else (via if via in approvable.VIAS else "cli")
+    name = "stand-in" if who == "stand-in" else "person"
+    if found and found != "baseline":
+        run, token = state.adw_id, str(record_.get("token") or "")
+        ids = [str(item.get("id")) for item in record_.get("items") or []]
+        decision["status"] = "applied"
+
+        def start() -> str:
+            if found == "ship":
+                result = approvable.approve_ship(layer, run, name, by, note=note, token=token, stand_in=True)
+            else:
+                result = approvable.approve_resume(layer, run, ids, name, by, note=note, token=token, stand_in=True)
+            if result.get("status") == "refused":
+                raise ApplyError(str(result.get("message") or result.get("reason") or "refused"))
+            return str(result.get("message") or "")
+        return f"approving {found}", start, None
+    if found == "baseline":
+        checks = [check for check, row in verdict["checks"].items() if row["state"] == "baseline"]
+        at, after = _stopped_check(layer, state)
+        approvals.record(state, [f"baseline:{check}" for check in checks], who=name, via="stand-in",
+                         note=f"also failing on {verdict['target']} at {str(verdict['tip'])[:7]}, batch {verdict['batch']}")
+        decision.update(from_step=after, stopped_at=at, approved=[f"baseline:{check}" for check in checks])
+        decide.prepare_resume(state, _adw_of(layer, state), decision, layer_dir=layer.layer_dir)
+        for step in state.steps:              # the resume goes on after it (steps.run_step); state.checks keeps the exit
+            if step.get("name") == at and at in checks:
+                step.update(status="skipped", baseline=True,
+                            detail=f"baseline: also failing on {verdict['target']} at {str(verdict['tip'])[:7]} "
+                                   f"(batch {verdict['batch']}); approved by the stand-in")
+        state.save(layer.layer_dir)
+        return f"approved baseline:{', baseline:'.join(checks)}; resuming from {after}", resume, None
+    raise ApplyError("nothing to approve: " + (verdict["why"] if verdict["verdict"] not in ("green", "baseline")
+                                               else "the run waits for no approval the stand-in may give"))
+
+
+def _start_bugfix(layer: Any, state: Any, decision: dict[str, Any], count: int) -> str:
+    """A new run whose request starts with `Bug: `: the defect, the run it was found in and the
+    failing tests. No class is fixed (the request's label classes it) and it replaces nothing."""
+    from . import delegation, launch
+
+    failing = [i for data in delegation.failing_checks(layer, state).values() for i in data["failing"]]
+    text = " ".join(str(decision.get("instructions") or "").split()) or str(decision.get("summary") or "")
+    prompt = (f"Bug: {text}\n\nFound by the stand-in in run {state.adw_id} (workflow {state.adw}).\n"
+              f"Failing: {', '.join(failing[:40]) or 'no test id recorded'}")
+    result = launch.start(layer, _target(state), prompt, request_key=f"standin-bug-{state.adw_id}-{count}", klass=None,
+                          model_set=state.model_set or None, confirm_duplicate=True, confirm_ships=True,
+                          dry_run=state.dry_run, replaces="", decider=state.decider,
+                          spawn=lambda argv, **kw: launch._spawn(argv, **kw))
+    if result.get("status") != "started" or not result.get("run_id"):
+        raise ApplyError(str(result.get("message") or result.get("error") or result.get("status")))
+    return str(result["run_id"])
+
+
 def apply(layer: Any, state: Any, decision: dict[str, Any], who: str, via: str, extra: str = "",
           item: dict[str, Any] | None = None, shown: dict[str, Any] | None = None) -> dict[str, Any]:
     """Perform one action and record it (`acted`, with what happened next). For the stand-in the
@@ -1106,7 +1401,7 @@ def apply(layer: Any, state: Any, decision: dict[str, Any], who: str, via: str, 
 
     job = (item or {}).get("job") if isinstance((item or {}).get("job"), dict) else None
     action = str(decision.get("action"))
-    kind = KIND_OF.get(action, "")
+    kind = kind_of(action)
     base = {"type": "decision", "who": who, "via": via, "mode": decision.get("mode"), "kind": kind, "action": action,
             "summary": decision.get("summary"), "situation": decision.get("situation"),
             **({"job": str(job.get("id"))} if job is not None else {"run": state.adw_id, "stop": fingerprint(state)}),
@@ -1136,7 +1431,8 @@ def apply(layer: Any, state: Any, decision: dict[str, Any], who: str, via: str, 
             state.decision = decision
             decide._save(layer, state)
         return _result("failed", entry, reason=reason)
-    entry = record(layer, {**base, "status": "acted", "auto": who == "stand-in", "outcome": text}, state)
+    entry = record(layer, {**base, "status": "acted", "auto": who == "stand-in", "outcome": text,
+                           **({"started": decision["started"]} if decision.get("started") else {})}, state)
     if job is None:
         decision["outcome"] = text
         state.decision = decision
@@ -1144,7 +1440,9 @@ def apply(layer: Any, state: Any, decision: dict[str, Any], who: str, via: str, 
         decide.write_record(layer, state)
     if start is not None:
         try:
-            start()                                               # last: the started process owns the run from here
+            said = start()                                        # last: the started process owns the run from here
+            if isinstance(said, str) and said:
+                outcome(layer, str(entry["id"]), said)
         except Exception as exc:  # noqa: BLE001 — say why nothing started; the run stays with a person
             outcome(layer, str(entry["id"]), f"did not start: {type(exc).__name__}: {exc}"[:300])
     return _result("acted", entry, outcome=text, perform=perform)
@@ -1159,9 +1457,9 @@ def apply_stored(layer: Any, run: str, via: str = "loop") -> dict[str, Any]:
     except LayerError as exc:
         return _result("failed", reason=str(exc)[:500])
     decision = dict(state.decision or {})
-    if decision.get("status") not in decide.ANSWERABLE or not KIND_OF.get(str(decision.get("action"))):
+    if decision.get("status") not in decide.ANSWERABLE or not kind_of(decision.get("action")):
         return _result("refused", reason="the run has no suggestion waiting")
-    kind = KIND_OF[str(decision["action"])]
+    kind = kind_of(decision["action"])
     base = {"type": "decision", "who": "stand-in", "via": via, "run": run, "kind": kind, "action": decision["action"],
             "summary": decision.get("summary"), "mode": scope_["mode"], "stop": fingerprint(state)}
     blocked = NOT_IN_SCOPE if kind not in scope_["may"] else limit_reached(layer, state, scope_)
@@ -1191,7 +1489,8 @@ def status(layer: Any) -> dict[str, Any]:
         return {"mode": "off", "source": "error", "error": str(exc), "kinds": dict(KIND_LINES), "log": [],
                 "counts": {"today": 0, "hour": 0, "waiting": 0}, "settings": str(decide.SETTINGS_FILE),
                 "offered": [], "may": [], "never": [], "suggests": [], "paused": False, "since": "",
-                "per_run": decide.per_run(layer), "per_hour": PER_HOUR, "escalate": ["dashboard"], "declared": None}
+                "per_run": decide.per_run(layer), "per_hour": PER_HOUR, "escalate": ["dashboard"], "declared": None,
+                "delegate": False, "sweep_minutes": decide.SWEEP_MINUTES, "reserved_classes": {}, "metrics": []}
     found = entries(layer)
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
     hour = datetime.now(timezone.utc) - timedelta(seconds=3600)
@@ -1208,7 +1507,38 @@ def status(layer: Any) -> dict[str, Any]:
         "today": sum(1 for e in acted if (_parse(e.get("at")) or midnight) >= midnight),
         "hour": sum(1 for e in acted if (_parse(e.get("at")) or hour) >= hour),
         "waiting": waiting})
+    from . import delegation
+
+    view.update(reserved_classes={klass: words for klass, words, _p in delegation.CLASSES}, metrics=metrics(found))
     return view
+
+
+METRIC_DAYS = 14
+
+
+def metrics(found: list[dict[str, Any]], days: int = METRIC_DAYS) -> list[dict[str, Any]]:
+    """Per local day of the last `days`, newest first, the stand-in's decisions: decided (acted),
+    escalated (to a person with a reserved class) and failed (failed, refused, or escalated without
+    a class). Only days with a decision are listed."""
+    today = datetime.now().astimezone().date()
+    counts: dict[str, dict[str, int]] = {}
+    for entry in found:
+        if entry.get("type") != "decision" or entry.get("who") != "stand-in":
+            continue
+        at = _parse(entry.get("at"))
+        if at is None:
+            continue
+        day = at.astimezone().date()
+        if (today - day).days >= days or day > today:
+            continue
+        status = entry.get("status")
+        column = ("decided" if status == "acted" else
+                  "escalated" if status == "escalated" and entry.get("reserved") else
+                  "failed" if status in ("failed", "refused", "escalated") else "")
+        if column:
+            row = counts.setdefault(day.isoformat(), {"decided": 0, "escalated": 0, "failed": 0})
+            row[column] += 1
+    return [{"day": day, **counts[day]} for day in sorted(counts, reverse=True)]
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1228,10 +1558,15 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--may-reset", action="store_true", help="every kind the layer offers")
     p.add_argument("--pause", action="store_true")
     p.add_argument("--unpause", action="store_true")
+    p.add_argument("--delegate", choices=("on", "off"), help="the standing delegation (delegation.py)")
+    p.add_argument("--sweep-minutes", type=int, metavar="N", help="offer a stuck item again after N minutes (5 to 1440)")
     p.add_argument("--via", choices=("cli", "dashboard"), default="cli")
     p = verb("consider", "look at one item (JSON on stdin)")
     p.add_argument("--suggest-only", action="store_true", help="suggest, whatever the layer's mode")
-    p.add_argument("--via", choices=("loop", "asked"), default="loop")
+    p.add_argument("--via", choices=("loop", "asked", "sweep"), default="loop")
+    p = verb("sweep", "offer the stuck runs to the stand-in again (a standing delegation)")
+    p.add_argument("--dry-run", action="store_true", help="list what it would do: no model call, nothing written")
+    p.add_argument("--limit", type=int, default=1, metavar="N", help="look at most at N runs (default 1)")
     p = verb("apply", "apply a run's stored suggestion as the stand-in")
     p.add_argument("run")
     p.add_argument("--via", choices=("loop", "asked", "dashboard", "cli"), default="loop")
@@ -1244,7 +1579,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def set_local(layer: Any, via: str = "cli", drop: bool = False, **changes: Any) -> dict[str, Any]:
-    """Change the local setting (`mode`, `may`, `paused`; `drop` removes the whole file), note it in the
+    """Change the local setting (`mode`, `may`, `paused`, `delegate`, `sweep_minutes`; `drop` removes the whole file), note it in the
     log and return the new status. ValueError for a kind that is unknown or that the layer does not offer."""
     if "may" in changes and changes["may"] is not None:
         offered = scope(layer)["offered"]
@@ -1256,13 +1591,16 @@ def set_local(layer: Any, via: str = "cli", drop: bool = False, **changes: Any) 
     if drop:
         decide.write_mode(Path(layer.layer_dir), "")
     elif not changes:
-        raise ValueError("nothing to set: give --mode, --reset, --may, --may-reset, --pause or --unpause")
+        raise ValueError("nothing to set: give --mode, --reset, --may, --may-reset, --pause, --unpause, --delegate "
+                         "or --sweep-minutes")
     else:
         decide.write_setting(Path(layer.layer_dir), **changes)
     now = scope(layer)
-    quiet = not drop and (set(changes) == {"may"} or bool(changes.get("paused")))   # not a switch-on: `since` stays
+    # not a switch-on: `since` stays
+    quiet = not drop and (set(changes) <= {"may", "delegate", "sweep_minutes"} or bool(changes.get("paused")))
     record(layer, {"type": "mode", "who": "person", "via": via, "mode": now["mode"], "may": now["may"],
                    "paused": now["paused"], "set": ["reset"] if drop else sorted(changes),
+                   **({"delegate": now["delegate"]} if "delegate" in changes or now["delegate"] else {}),
                    **({"scope_only": True} if quiet else {})})
     return status(layer)
 
@@ -1285,6 +1623,10 @@ def _set(layer: Any, a: argparse.Namespace) -> dict[str, Any]:
         changes["may"] = None
     if a.pause or a.unpause:
         changes["paused"] = bool(a.pause)
+    if a.delegate:
+        changes["delegate"] = a.delegate == "on"
+    if a.sweep_minutes is not None:
+        changes["sweep_minutes"] = a.sweep_minutes
     return set_local(layer, via=a.via, **changes)
 
 
@@ -1315,6 +1657,21 @@ def main(layer_dir: Path, argv: list[str] | None = None) -> int:
             return out(status(layer), 0)
         if a.verb == "set":
             return out(_set(layer, a), 0)
+        if a.verb == "sweep":
+            from . import delegation
+
+            if a.limit < 0:
+                return out({"status": "invalid", "error": "--limit is 0 or more"}, 2)
+            result = quiet(lambda: delegation.sweep(layer, dry_run=a.dry_run, limit=a.limit))
+            if a.dry_run and not a.json:
+                print("\n".join(delegation.dry_lines(result)), flush=True)
+                return 0
+            if not a.json:
+                result = {**result, "message": result.get("message") or (
+                    f"{len(result.get('considered') or [])} considered, {result.get('due', 0)} more due: "
+                    + "; ".join(f"{c['run']} {c['status']}" + (f" ({c['action']})" if c["action"] else "")
+                                for c in result.get("considered") or []))}
+            return out(result, 0)
         if a.verb in ("consider", "note"):
             try:
                 data = json.loads(sys.stdin.read() or "null")

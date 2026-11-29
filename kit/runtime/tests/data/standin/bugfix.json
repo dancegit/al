@@ -1,0 +1,3 @@
+{
+  "output": "I read what a person would read.\n\n```json\n{\n \"summary\": \"A genuine defect: start a bug run.\",\n \"explanation\": \"EXPLANATION-MARKER the check fails on code this run did not touch.\",\n \"instructions\": \"The pay band check fails because seed.py has no default band; add one.\",\n \"from_step\": \"\",\n \"confidence\": 0.8,\n \"action\": \"bugfix\"\n}\n```\n"
+}

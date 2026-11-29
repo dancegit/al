@@ -3248,8 +3248,9 @@ def _login_name() -> str:
 
 
 def decider_cli(a: argparse.Namespace) -> int:
-    """`al decider LAYER [--set MODE | --reset] [--may K,K] [--pause | --unpause]`: the stand-in's mode,
-    scope and limits on this machine. 0 shown or changed, 1 a broken setting, 2 bad use."""
+    """`al decider LAYER [--set MODE | --reset] [--may K,K] [--pause | --unpause] [--delegate on|off]
+    [--sweep-minutes N]`: the stand-in's mode, scope, limits and standing delegation on this machine.
+    0 shown or changed, 1 a broken setting, 2 bad use."""
     layer = a.layer.resolve()
     decide, ir_module, errors, standin = layer_decide_module(layer)
     try:
@@ -3263,6 +3264,10 @@ def decider_cli(a: argparse.Namespace) -> int:
         changes["may"] = [kind.strip() for kind in a.may.split(",") if kind.strip()]
     if a.pause or a.unpause:
         changes["paused"] = bool(a.pause)
+    if a.delegate:
+        changes["delegate"] = a.delegate == "on"
+    if a.sweep_minutes is not None:
+        changes["sweep_minutes"] = a.sweep_minutes
     try:
         if a.reset:
             standin.set_local(loaded, via="cli", drop=True)   # the whole local setting goes
@@ -3286,6 +3291,12 @@ def decider_cli(a: argparse.Namespace) -> int:
               + (f" #:never ({' '.join(declared['never'])})" if declared.get("never") else "") + ")")
     else:
         print("declared: not declared")
+    if scope.get("delegate"):
+        from adw_modules import delegation   # the layer's own runtime (layer_decide_module put it on the path)
+
+        print(f"delegation: on (sweep every {scope['sweep_minutes']} min; reserved: {', '.join(delegation.CLASS_IDS)})")
+    else:
+        print("delegation: off")
     if source == decide.ENV_MODE and local:
         print(f"note: {decide.ENV_MODE} in this environment wins over the local setting ({local})")
     print("modes: off (a person reads every hand-off), suggest (the stand-in proposes, a person answers on the "
@@ -4692,6 +4703,11 @@ def main(argv: list[str] | None = None) -> int:
     pause = p.add_mutually_exclusive_group()
     pause.add_argument("--pause", action="store_true", help="it neither acts nor suggests until --unpause")
     pause.add_argument("--unpause", action="store_true", help="continue after --pause")
+    p.add_argument("--delegate", choices=("on", "off"),
+                   help="a standing delegation: in auto mode the stand-in decides what waits under Needs you on the "
+                   "heavy tier and hands only the reserved classes to a person")
+    p.add_argument("--sweep-minutes", type=int, metavar="N",
+                   help="with the delegation: offer a stuck item again after N minutes (5 to 1440, default 30)")
     p = sub.add_parser("testing", help="show or change how deep the checks of a layer's runs go (a local setting)",
                        description="Show LAYER's testing policy (its (testing …) clause, or that it has none and every "
                        "check runs its full form), the level on this machine with where it comes from, typical "

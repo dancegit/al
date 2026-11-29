@@ -1,0 +1,3 @@
+{
+  "output": "I read what a person would read.\n\n```json\n{\n \"summary\": \"Every failure also fails on the target: approve and go on.\",\n \"explanation\": \"EXPLANATION-MARKER the target's last batch fails the same tests.\",\n \"instructions\": \"\",\n \"from_step\": \"\",\n \"confidence\": 0.8,\n \"action\": \"approve\"\n}\n```\n"
+}
