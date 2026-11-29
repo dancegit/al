@@ -810,6 +810,11 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
         if _plans(layer, step) and prove is not None and prove.get("status") != "passed":
             _prove(layer, state, adw, env_stack)  # a resume after a stop before the build (al approve)
         return
+    if kind == "check" and record.get("status") == "skipped" and record.get("baseline"):
+        from . import approvals
+
+        if approvals.covered(state, f"baseline:{name}") is not None:
+            return  # a standing delegation approved its failures as the target's own (delegation.py)
     stopped = getattr(state, "stopped_by", "")
     if stopped:  # a stop that a step swallowed while it ran still ends the run before the next step
         raise RunStopped(name, stopped)

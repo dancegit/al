@@ -7,8 +7,9 @@
 
   standin.py status [--json]
   standin.py set [--mode off|suggest|auto | --reset] [--may K,K | --may-reset] [--pause | --unpause]
-                 [--via cli|dashboard] [--json]
-  standin.py consider [--suggest-only] [--via loop|asked] [--json]   < item (JSON)
+                 [--delegate on|off] [--sweep-minutes N] [--via cli|dashboard] [--json]
+  standin.py consider [--suggest-only] [--via loop|asked|sweep] [--json]   < item (JSON)
+  standin.py sweep [--dry-run] [--limit N] [--json]
   standin.py apply RUN [--via …] [--json]
   standin.py answer RUN go|alter|explain|reject [--via cli|dashboard] [--json]   < text
   standin.py note [--json]   < entry (JSON)

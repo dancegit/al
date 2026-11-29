@@ -838,6 +838,15 @@ table.proof .badge { white-space: normal; }
 .standin-panel .standin-log { margin-top: 6px; max-height: 220px; overflow: auto; }
 .standin-panel .standin-log table { width: 100%; font-size: 12px; }
 .standin-panel .standin-log td { padding: 2px 6px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+.standin-panel .standin-delegation { padding: 6px 0 4px; border-top: 1px solid var(--border); margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
+.standin-panel .delegation-line { display: flex; gap: 6px; align-items: center; font-weight: 600; }
+.standin-panel .delegation-metrics { font-size: 12px; border-collapse: collapse; width: auto; }
+.standin-panel .delegation-metrics th, .standin-panel .delegation-metrics td { padding: 1px 10px 1px 0; text-align: right; }
+.standin-panel .delegation-metrics th:first-child, .standin-panel .delegation-metrics td:first-child { text-align: left; }
+.standin-reserved .question, .decisions-card .question { font-weight: 600; }
+.standin-last .standin-why { overflow-wrap: anywhere; }
+.standin-last .badge { margin: 0 4px; }
+.decisions-card .tier { font-size: 11px; }
 .standin-panel .standin-note { min-height: 0; padding-top: 4px; overflow-wrap: anywhere; }
 .standin-panel .foot { padding-top: 4px; font-size: 11.5px; }
 .badge.st-acted, .badge.auto { color: var(--accent); border-color: rgba(110, 168, 254, .4); background: rgba(110, 168, 254, .08); }
