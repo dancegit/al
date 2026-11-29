@@ -3371,6 +3371,11 @@
     let sub = null;            // the open step panel / log viewer
     let state = { tab: "overview", step: "", params: {} };
     let timelineDraw = null;
+    let summaries = null;      // GET /api/summaries: { off, documents: {path: entry}, steps: {step: {path, …entry}} }
+    let summariesFor = "";     // the documents and steps the summaries were last asked for
+    let summaryLoads = 0;      // the latest loadSummaries(); an older answer is dropped
+    let summaryPolls = 0;      // how often a pending summary was asked for again
+    let summaryTimer = null;
     const onResize = debounce(() => { if (timelineDraw && state.tab === "overview") timelineDraw(); }, 200);
     window.addEventListener("resize", onResize);
     const head = h("div", { class: "run-head" });
@@ -3408,8 +3413,104 @@
         else if (state.tab === "step") refreshStepHead();
         else if (state.tab === "artefacts") renderArtefacts();
         else if (state.tab === "documents") renderDocuments();
+        // summaries: asked for when the detail is first shown and when its documents or steps change
+        const wanted = JSON.stringify([(detail.documents || []).map((d) => [d.path, d.mtime, d.bytes]),
+          detail.timeline.bars.filter((b) => b.level === 0).map((b) => [b.step, b.status])]);
+        if (wanted !== summariesFor) { summariesFor = wanted; loadSummaries(); }
       }
       main.dataset.rendered = String(++loads);
+    }
+
+    // ------------------------------------------------------------------ summaries
+    // A short plain-language summary above a document and a step, and one line per step under the timeline.
+    // The layer makes them in the background; the page shows what there is and asks again while one is pending.
+    async function loadSummaries(path, again = false) {
+      clearTimeout(summaryTimer);
+      summaryTimer = null;
+      if (!again) summaryPolls = 0;
+      const open = path !== undefined ? path : state.tab === "documents" ? state.params.path || "" : "";
+      const serial = ++summaryLoads;
+      let fresh;
+      try {
+        fresh = await api(`/api/summaries?${docQuery()}${open ? `&path=${enc(open)}` : ""}`);
+      } catch (_error) {
+        return;                    // a failed fetch leaves the page as it is
+      }
+      if (gone || serial !== summaryLoads || !fresh || typeof fresh !== "object") return;
+      summaries = { off: typeof fresh.off === "string" ? fresh.off : "", documents: fresh.documents || {}, steps: fresh.steps || {} };
+      paintSummaries();
+      const pending = [...Object.values(summaries.documents), ...Object.values(summaries.steps)].some((e) => e && e.state === "pending");
+      if (pending && summaryPolls < 60) {
+        summaryPolls += 1;
+        summaryTimer = setTimeout(() => { if (!gone) loadSummaries(undefined, true); }, 2000);
+      }
+    }
+
+    /** The block above a document or a step: the summary, "summarising…", or one small line saying why there is none. */
+    function summaryBlock(entry, full) {
+      if (!entry || typeof entry !== "object") return null;
+      if (entry.state === "failed" || entry.state === "off") {
+        return h("div", { class: "summary-note", "data-role": "summary-note", text: String(entry.note || "no summary") });
+      }
+      if (entry.state !== "ready" && entry.state !== "pending") return null;
+      const ready = entry.state === "ready";
+      const lines = ready && Array.isArray(entry.summary) ? entry.summary : [];
+      return h("div", { class: "summary", "data-role": "summary", "data-state": entry.state },
+        h("div", { class: "summary-head" }, h("span", { class: "summary-label", text: "Summary" }),
+          h("span", { class: "summary-by faint", text: ready
+            ? `written by ${entry.model || "a model"} from this document; the full text is the source` : "summarising…" })),
+        lines.length ? h("ul", { class: "summary-lines" }, lines.map((line) => h("li", { text: String(line) }))) : null,
+        full ? h("a", { class: "summary-full", "data-role": "summary-full", href: full.href || location.hash || "#/", text: full.text,
+          onclick: full.onclick ? (event) => { event.preventDefault(); full.onclick(); } : null }) : null);
+    }
+
+    function documentSummary(view, entry) {
+      const top = () => { const el = view.querySelector(".doc-body"); if (el) el.scrollIntoView({ block: "start" }); };
+      return summaryBlock(summaries && summaries.documents[entry.path], { text: "full text ↓", onclick: top });
+    }
+
+    function stepSummary(panel, step) {
+      const entry = summaries && summaries.steps[step];
+      if (!entry) return null;
+      const listed = (detail.documents || []).some((d) => d.path === entry.path);
+      const log = () => { const el = panel.querySelector(".step-content"); if (el) el.scrollIntoView({ block: "start" }); };
+      return summaryBlock(entry, listed ? { text: "full text →", href: link(["documents"], { path: entry.path }) }
+        : { text: "full log below", onclick: log });
+    }
+
+    /** One line per step that ran, under the timeline's bars: the step and what its artefact says. */
+    function timelineLines() {
+      const steps = (summaries && summaries.steps) || {};
+      const bars = detail.timeline.bars.filter((b) => b.level === 0 && b.step && b.start
+        && !["wait", "limit", "setup"].includes(b.kind) && !["pending", "skipped"].includes(b.status));
+      return h("ol", { class: "tl-lines", "data-role": "timeline-lines" }, bars.map((bar) => {
+        const entry = steps[bar.step];
+        const ready = !!entry && entry.state === "ready";
+        return h("li", { "data-step": bar.step, "data-state": entry ? String(entry.state) : "none" },
+          h("a", { class: "tl-line-step", href: link(["step", bar.step]), text: bar.step }),
+          h("span", { class: `tl-line-text${ready ? "" : " faint"}`,
+            text: ready ? String(entry.line) : entry && entry.state === "pending" ? "summarising…" : "—" }));
+      }));
+    }
+
+    function timelineNote() {
+      const entries = Object.values((summaries && summaries.steps) || {});
+      const why = entries.find((e) => e.state === "failed") || entries.find((e) => e.state === "off");
+      return why ? h("div", { class: "summary-note", "data-role": "summary-note", text: String(why.note || "no summary") }) : null;
+    }
+
+    /** Put the summaries that arrived into the page that is shown, without redrawing anything else. */
+    function paintSummaries() {
+      if (!detail) return;
+      const lines = body.querySelector(".tl-summaries");
+      if (lines) replace(lines, timelineLines(), timelineNote());
+      const panel = body.querySelector(".step-panel");
+      const stepSlot = panel && panel.querySelector(".summary-slot");
+      if (stepSlot) replace(stepSlot, stepSummary(panel, stepSlot.dataset.step));
+      const view = body.querySelector(".doc-view");
+      const docSlot = view && view.querySelector(".summary-slot");
+      const entry = docSlot && (detail.documents || []).find((d) => d.path === docSlot.dataset.path);
+      if (entry) replace(docSlot, documentSummary(view, entry));
     }
 
     const reload = debounce(load, 350);
@@ -3628,6 +3729,7 @@
       timelineDraw = draw;
       return h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", { text: "Timeline" }),
         h("span", { class: "spacer" }), h("span", { class: "faint", text: "click a bar to open it" })), wrap,
+        h("div", { class: "tl-summaries" }, timelineLines(), timelineNote()),
         h("div", { class: "totals" }, h("span", {}, "run ", h("b", { text: fmt.dur(t.run) })),
           h("span", {}, sw("var(--agent)"), "agents ", h("b", { text: fmt.dur(t.agent) })),
           h("span", {}, sw("var(--check)"), "checks ", h("b", { text: fmt.dur(t.check) })),
@@ -4017,6 +4119,7 @@
         headEl.appendChild(h("a", { class: "toggle", href: link(["documents"], { path: doc.path }), text: `document: ${doc.name}` }));
       }
       panel.appendChild(headEl);
+      panel.appendChild(h("div", { class: "summary-slot", dataset: { step } }, stepSummary(panel, step)));
       if (record.discipline) {
         const ok = record.discipline.ok;
         panel.appendChild(h("div", { class: `discipline ${ok ? "good" : "warn"}`, text: record.discipline.text }));
@@ -4033,7 +4136,7 @@
         panel.appendChild(h("div", { class: "empty", text: record.status === "skipped" ? `Skipped: ${record.detail || ""}` : "Nothing recorded for this step yet." }));
         return;
       }
-      const content = h("div");
+      const content = h("div", { class: "step-content" });
       panel.appendChild(content);
       if (source.kind === "agent") {
         const agent = source.agent;
@@ -4239,7 +4342,8 @@
             onclick: () => go(link(["documents"], { path: entry.path, raw: raw ? "" : "1" }), true) }) : null,
           h("a", { class: "toggle", href: `/api/doc/download?${docQuery()}&path=${enc(entry.path)}`, download: entry.filename, text: "Download" }),
           h("a", { class: "toggle", href: link(["documents"]), text: "close" })),
-        content);
+        h("div", { class: "summary-slot", dataset: { path: entry.path } }, documentSummary(view, entry)),
+        h("div", { class: "doc-body" }, content));
     }
 
     function renderLog() {
@@ -4269,7 +4373,7 @@
       if (tab === "overview") renderOverview();
       else if (tab === "step") { state.sourceSig = sourcesFor(state.step).sources.map((src) => `${src.key}:${src.status}`).join("|"); openStep(); }
       else if (tab === "artefacts") renderArtefacts();
-      else if (tab === "documents") renderDocuments();
+      else if (tab === "documents") { renderDocuments(); if (route.params.path) loadSummaries(route.params.path); }
       else if (tab === "log") renderLog();
       return true;
     }
@@ -4292,7 +4396,7 @@
     return {
       accepts: (r) => r.parts[1] === layerKey && r.parts[2] === runId,
       route: (r) => apply(r),
-      destroy() { gone = true; off(); clearInterval(timer); window.removeEventListener("resize", onResize); if (sub) sub.destroy(); },
+      destroy() { gone = true; off(); clearInterval(timer); clearTimeout(summaryTimer); window.removeEventListener("resize", onResize); if (sub) sub.destroy(); },
       get searchInput() { return sub && sub.search; },
       move(delta) {
         if (sub && sub.move) return sub.move(delta);
@@ -4722,15 +4826,20 @@
     const voice = voiceSlot();
     const rest = h("div", {});   // re-rendered below the voice panel, which keeps its state
     main.append(content, voice.host, rest);
+    let shown = "";   // the answer on the page: a reload with the same answer (a save's reload and its event) rebuilds nothing
     const load = async () => {
       let data;
       try { data = await api(`/api/layer?layer=${enc(key)}`); } catch (error) {
+        shown = "";
         replace(content, h("div", { class: "empty", text: `No such layer: ${key}` }));
         clear(rest);
         return;
       }
       const layer = data.layer, st = data.stats;
       voice.show(layer.voice || (store.layer(key) || {}).voice, key, "");
+      const sig = JSON.stringify(data);
+      if (sig === shown) return;
+      shown = sig;
       const explain = data.explain ? h("button", { class: "toggle", type: "button", text: "what this layer does, in plain words", onclick: () => {
         const overlay = document.getElementById("overlay");
         replace(overlay, h("div", { class: "panel", onclick: (e) => e.stopPropagation() }, h("div", { class: "card-head" }, h("h3", { text: data.explain }), h("span", { class: "spacer" }),
