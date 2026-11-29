@@ -32,7 +32,7 @@
     (cmd test-docs "if [ -f tests/tools/test_readme.py ]; then env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py tests/tools/test_generated_references.py -q; else echo 'this branch started before the README check existed: nothing to run'; fi"
          #:description "Links, images and commands shown in the README and the documents resolve, and the generated references are current"
          #:covers ("README.md" "docs" "kit/dashboard/README.md" "meta/README.md" "tests/README.md" "tests/tools/test_readme.py") #:always #f)
-    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest pytest -q tests)"
+    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser")
     ;; Declared because the repository documents it; not used as a workflow check: one browser test
     ;; is not deterministic (see LLM.txt, Unknowns).
@@ -40,7 +40,10 @@
          #:description "The dashboard tests plus the real-browser tests of the page in the host's Chrome")
     ;; The zero-touch workflow's dashboard check: the same tests with the browser tests, in the sandbox's
     ;; Chromium, saving the screenshots the tests take as proof for the reviewers.
-    (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests)"
+    ;; Six workers, whole files per worker (--dist loadfile), so module fixtures (one browser per file)
+    ;; stay shared; measured 46 min serial against 19 min on six workers under the same load (means of two
+    ;; runs each: 39 against 19 min; run 38f7dc24).
+    (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:timeout 2400
          #:description "The dashboard's unit, HTTP and real-browser tests, with screenshots of the page written to kit/dashboard/shots"
          #:covers ("kit/dashboard" "kit/runtime") #:always #f)

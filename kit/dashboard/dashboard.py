@@ -9375,10 +9375,12 @@ def job_detail(job: dict[str, Any], directory: Path) -> dict[str, Any]:
         files = step_files(directory, record.get("name"))
         has_log = bool(files) and confined_file(directory, files["log"])
         has_journal = bool(files) and stream == "agent" and confined_file(directory, files["journal"])
+        # what it is doing before the size of its log: the runner writes a line to the log first and to the
+        # journal after, so a size read after the journal covers every line `doing` was taken from
+        doing = step_doing(directory, str(record.get("name"))) if record.get("status") == "running" else ""
         shown.update(stream=stream, activity="journal" if has_journal else "log" if has_log else "",
                      log_bytes=(stat_sig(files["log"]) or (0, 0))[1] if has_log else 0, raw=stream == "agent" and has_log,
-                     journal=has_journal,
-                     doing=step_doing(directory, str(record.get("name"))) if record.get("status") == "running" else "")
+                     journal=has_journal, doing=doing)
     report = job_report(job, directory)
     output = directory / "output.log"
     view.update(outcome=job_outcome(job, directory, report), report=report,
