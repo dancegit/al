@@ -172,6 +172,25 @@ def test_credentials_and_objects_are_never_in_a_delta(sides):
             recordsync.apply(home, RUN, forged)
 
 
+def test_summaries_are_never_in_a_delta(sides):
+    """A summary is made on the machine that shows it: the folder does not travel between hosts."""
+    host, home = sides
+    run = host.layer_dir / "agents" / RUN
+    (run / "summaries").mkdir()
+    (run / "summaries" / f"{'ab' * 32}.json").write_text('{"line": "private summary"}\n')
+    (run / "summaries" / "calls.jsonl").write_text('{"status": "private call"}\n')
+    frame = recordsync.delta(recordsync.run_roots(host, RUN), {}, _header(host))
+    assert b"private" not in frame
+    assert not [p for p in _paths(frame) if "summaries" in p]
+    recordsync.apply(home, RUN, frame)
+    assert not (home.layer_dir / "agents" / RUN / "summaries").exists()
+    # and a host that sends one anyway is refused
+    forged = json.dumps({"protocol": recordsync.PROTOCOL, **_header(host), "files": [
+        {"path": f"agents/{RUN}/summaries/{'ab' * 32}.json", "mode": "whole", "offset": 0, "bytes": 1}]}).encode() + b"\nx"
+    with pytest.raises(recordsync.Refused):
+        recordsync.apply(home, RUN, forged)
+
+
 def _forged(host: ir.Layer, path: str, data: bytes = b"x") -> bytes:
     head = {"protocol": recordsync.PROTOCOL, **_header(host),
             "files": [{"path": path, "mode": "whole", "offset": 0, "bytes": len(data)}]}
