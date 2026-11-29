@@ -4683,8 +4683,12 @@ MODEL_NAMES = {"claude-opus-5-5": "Opus 5.5", "claude-fable-5-2": "Fable", "clau
 def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
     """The step page's note for a step whose agent call ran on the fallback model after a usage
     limit (the step record's `ranOnFallback`, written by agents.run_prompt): {from, to, reason, text};
-    None for a record without it."""
+    None for a record without it. The value is a dict {from, to, reason} for the Opus 5.5 hop, or the
+    string "grok (opus usage limit)" for a step that went on to the grok agent after an Opus 5.5 limit."""
     facts = record.get("ranOnFallback")
+    if isinstance(facts, str) and facts:
+        return {"from": "claude-opus-5-5", "to": str(record.get("agent") or "grok"), "reason": "limit",
+                "text": f"ran on fallback model {facts}"}
     if not isinstance(facts, dict):
         return None
     source, target = str(facts.get("from") or ""), str(facts.get("to") or "")

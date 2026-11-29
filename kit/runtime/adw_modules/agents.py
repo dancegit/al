@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import budget, discipline, events, gitsafe, models, slots, storage, usage
+from . import budget, discipline, events, gitsafe, localenv, models, slots, storage, usage
 from .errors import LayerError, StepFailed
 from .templates import render
 
@@ -679,6 +679,63 @@ def with_rules(prompt: str) -> str:
     return prompt[:at] + NO_BACKGROUND_RULE + "\n" + prompt[at:]
 
 
+# ---------------------------------------------------------------- the Grok limit fallback
+
+GROK_KEY_NAMES = ("XAI_API_KEY", "GROK_API_KEY")
+REDACTED = "<redacted>"
+
+
+def limit_fallback_agent(layer: Any, model: str) -> dict[str, Any] | None:
+    """The declared agent a call routed to `model` is retried on after a limit
+    (models.LIMIT_FALLBACK_AGENTS), or None: the layer declares no such agent, it is a claude-code
+    or mock agent, or it has no non-empty model to run on."""
+    agent_id = models.LIMIT_FALLBACK_AGENTS.get(model)
+    if not agent_id:
+        return None
+    try:
+        agent = layer.option("agents", agent_id)
+    except LayerError:
+        return None
+    if str(agent.get("kind") or "") in ("claude-code", "mock") or not models.strongest_tier(agent):
+        return None
+    return agent
+
+
+def grok_env_file() -> Path:
+    return Path.home() / ".claude" / ".env"
+
+
+def grok_secrets() -> tuple[str, ...]:
+    """The non-empty values of the Grok key names, from the environment and from ~/.claude/.env.
+    Only used to redact them; never stored and never put into os.environ."""
+    found = [os.environ.get(name, "") for name in GROK_KEY_NAMES]
+    try:
+        values = localenv.parse(grok_env_file().read_text(encoding="utf-8", errors="replace"))[0]
+    except (OSError, ValueError):
+        values = {}
+    found += [values.get(name, "") for name in GROK_KEY_NAMES]
+    return tuple(sorted({v for v in found if v}, key=len, reverse=True))
+
+
+def _scrub(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, REDACTED)
+    return text
+
+
+def _scrub_files(paths: list[Path], secrets: tuple[str, ...]) -> None:
+    """Rewrite each existing file that holds a secret with the secret redacted; never raises."""
+    if not secrets:
+        return
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if any(secret in text for secret in secrets):
+                path.write_text(_scrub(text, secrets), encoding="utf-8")
+        except OSError:
+            pass
+
+
 def run_agent(layer: Any, state: Any, step_name: str, command_name: str, args: list[str],
               model_set: str, env_stack: Any, agent_id: str = "", tier_from: str = "command") -> str:
     """Render the command/hop, run it on the ADW's agent (mock when dry-run) and return the processed output.
@@ -703,7 +760,15 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     A Claude Code call routed to a model with a fallback (models.FALLBACK_MODELS: Fable → Opus 5.5)
     that the CLI refuses at a usage or rate limit is retried once on the fallback (`fallback` is
     set on that retry); a known reset time is remembered (usage.remember), so later calls go
-    straight to the fallback until then. A limit on the fallback stops the run as before."""
+    straight to the fallback until then.
+
+    An Opus 5.5 call (the original route or the Fable fallback) refused at a limit is retried once
+    on the layer's declared agent named by models.LIMIT_FALLBACK_AGENTS (`grok`), on its strongest
+    tier (`fallback` then has `agent`; the run's model overrides are not applied to it). That call
+    is not a claude-code call, so it has no further fallback: a limit or any error on it stops the
+    step as before. Without a declared grok agent an Opus limit stops the run as before. The
+    values of the Grok keys are redacted from that call's error, raw.jsonl, stderr.log and
+    output.txt before anything is recorded."""
     args = list(args or [])
     as_given = prompt  # the retry on the fallback gets the prompt before with_rules, so the rules are added once
     if directory is None:
@@ -718,7 +783,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     # different vendor for an independent look; otherwise the ADW's agent runs it.
     agent = layer.option("agents", agent_id or layer.adw(state.adw)["agent"])
     kind = "mock" if state.dry_run else agent["kind"]
-    choice = models.choose(agent, model_set, tier_from, state.overrides)
+    grok_hop = bool(fallback and fallback.get("agent"))
+    choice = models.choose(agent, model_set, tier_from, None if grok_hop else state.overrides)
     can_fall_back = kind == "claude-code"   # no fallback for the mock, codex or custom agents
     if fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
         held = usage.remembered(layer.layer_dir, choice.model)
@@ -734,8 +800,10 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     if owner is not None:
         owner.update(used, **why)  # the step record names the agent, the tier and the model actually used
     ran_on = {"from": fallback["from"], "to": fallback["to"], "reason": fallback["reason"]} if fallback else None
+    if ran_on and grok_hop:
+        ran_on["agent"] = str(fallback["agent"])
     if owner is not None and ran_on:
-        owner["ranOnFallback"] = dict(ran_on)
+        owner["ranOnFallback"] = models.GROK_FALLBACK_NOTE if grok_hop else dict(ran_on)
     span = {"step": step_name, "owner": str(owner.get("name")) if owner else "", **used, "model_set": choice.tier, **why}
     usage.before_call(layer, state, step_name)  # stops or waits at the layer's subscription usage threshold
     cap = budget.before_call(layer, state, step_name)  # raises when today's limit is reached: no call starts
@@ -748,18 +816,24 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         events.say(f"[adw {state.adw_id}] step {step_name}: running on the fallback model {ran_on['to']} "
                    f"({ran_on['from']}: {ran_on['reason']})", "model.fallback", step=step_name,
                    **{"from": ran_on["from"], "to": ran_on["to"]}, reason=ran_on["reason"],
-                   until=fallback.get("until") if fallback else None)
+                   until=fallback.get("until") if fallback else None,
+                   **({"agent": ran_on["agent"]} if "agent" in ran_on else {}))
     events.emit("agent.start", **span)
     started = time.monotonic()
     try:
         result = _call_agent(layer, state, agent, kind, step_name, command, prompt, args, choice, env_stack,
                              raw_path, directory, cap)
     except BaseException as exc:
+        error, secrets = str(exc), ()
+        if grok_hop:
+            secrets = grok_secrets()
+            _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
+            error = _scrub(error, secrets)
         totals = transcript_totals(raw_path)
         found = usage.record(layer, state, step_name, span["owner"], raw_path)
         call.update(status="failed", cost=totals.get("cost"), billing=found["billing"])
         events.emit("agent.end", **span, status="failed", seconds=round(time.monotonic() - started, 3),
-                    error=str(exc)[:500], billing=found["billing"], **totals)
+                    error=error[:500], billing=found["billing"], **totals)
         if isinstance(exc, (StepFailed, LayerError)):
             hit = usage.rejection(found)
             limit = f"limit:{hit['window']}" if hit else ("limit:provider" if usage.provider_limit(str(exc)) else "")
@@ -778,6 +852,22 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                                   tier_from, args, directory,
                                   fallback={"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
                                             "reason": limit})
+            if (limit and can_fall_back and choice.model in models.LIMIT_FALLBACK_AGENTS
+                    and (grok := limit_fallback_agent(layer, choice.model)) is not None):
+                # an Opus 5.5 call refused at a limit goes on, once, to the layer's grok agent on its
+                # strongest tier (the owner's exception to the Opus 5.5 floor, request 9747); the
+                # refused call is still counted, and nothing is remembered for Opus
+                budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                try:
+                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                except OSError:
+                    pass
+                tier = models.strongest_tier(grok)
+                target = (models.agent_tiers(grok) or {}).get(tier, {}).get("model", "")
+                return run_prompt(layer, state, step_name, command, as_given, tier, env_stack, str(grok["id"]),
+                                  tier_from, args, directory,
+                                  fallback={"from": choice.model, "to": target, "reason": limit,
+                                            "agent": str(grok["id"])})
             if hit is not None:
                 # the CLI refused the call or cut it off at a subscription limit: that, not the
                 # agent error it ended with, is the reason a person needs to see
@@ -790,7 +880,13 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
             # failed, is a budget stop: that is the reason a person needs to see
             budget.after_call(state, step_name, agent, totals.get("cost"), failed=True,
                               native_stop=_stopped_by_cap(raw_path, cap), billing=found["billing"])
+        if type(exc) is StepFailed and error != str(exc):   # a RunStopped keeps its type
+            raise StepFailed(exc.step, _scrub(exc.reason, secrets)) from None
         raise
+    if grok_hop:
+        secrets = grok_secrets()
+        _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
+        result = _scrub(result, secrets)
     totals = transcript_totals(raw_path)
     found = usage.record(layer, state, step_name, span["owner"], raw_path)
     call.update(status="passed", cost=totals.get("cost"), billing=found["billing"])
