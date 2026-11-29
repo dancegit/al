@@ -32,7 +32,7 @@ Lines 9–46. What the codebase is (python, racket, javascript and shell) and th
 - `test-compiler` runs `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt` — The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error
 - `test-runtime` runs `(cd kit/runtime && uv run --with pytest pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
 - `test-tools` runs `uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools -q` — The al command itself works: eject, in-repo layers, al improve, dashboard generation
-- `test-dashboard` runs `(cd kit/dashboard && uv run --with pytest pytest -q tests)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
+- `test-dashboard` runs `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
 - `test-dashboard-browser` runs `(cd kit/dashboard && uv run --with pytest --with playwright pytest -q tests)` — The dashboard tests plus the real-browser tests of the page in the host's Chrome
 - `test-integration` runs `uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q` — The default tier of full runs on the five pinned example repositories passes with the mock agent, and generated prompts equal the golden snapshots
 - Protected: `racket/al/private`, `kit/runtime/adw_modules/review.py`, `kit/runtime/adw_modules/ship.py`, `kit/runtime/adw_modules/gitsafe.py`, `kit/runtime/adw_modules/envs.py`, `docs/AL-DSL.llms.txt`, `schemas/agentic-layer-v1.schema.json`, `docs/demo`, `tests/authored` and `tests/integration/testbeds.toml`
@@ -54,7 +54,7 @@ Lines 9–46. What the codebase is (python, racket, javascript and shell) and th
          #:description "The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container")
     (cmd test-tools "uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools -q"
          #:description "The al command itself works: eject, in-repo layers, al improve, dashboard generation")
-    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest pytest -q tests)"
+    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser")
     ;; Declared because the repository documents it; not used as a workflow check: one browser test
     ;; is not deterministic (see LLM.txt, Unknowns).
