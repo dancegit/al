@@ -17,12 +17,14 @@ Decision kinds (KINDS). Each is a decision a person is asked for today:
 - `retry-job`  a failed dashboard job: retry it from its first step that did not pass (the dashboard does).
 
 Scope (`scope`). The mode is decide.mode_for's. The kinds the stand-in takes alone (`may`) are the
-declaration's #:may (without a declaration: `resume`), minus #:never, narrowed by the local
-setting's optional `may`; every other kind it only suggests; a #:never kind is neither taken nor
-suggested.
+declaration's #:may (without a declaration: `resume`), minus #:never; the local setting's optional
+`may` replaces that list on this machine and may hold any kind that is not in #:never, also one
+beyond the declaration (`beyond`); every other kind it only suggests; a #:never kind is neither
+taken nor suggested, whatever the local setting says.
 
-Limits. `limit_reached`: paused, #:max-actions-per-run (over a run and the runs it replaces),
-#:max-per-hour (over the layer). `hard_limit`: reasons no setting lifts, checked after the model
+Limits. `limit_reached`: paused, the most actions per run (over a run and the runs it replaces) and
+per hour (over the layer): the local setting's `per_run` and `per_hour` when set, else the
+declaration's #:max-actions-per-run and #:max-per-hour. `hard_limit`: reasons no setting lifts, checked after the model
 answered and again before the action: a person touched the run since it stopped, the review rejected
 the work, the change touches a protected path, a required check fails, its own work in a promotion,
 a call that changed files, a `land` without the run's worktree. They hold for the stand-in only:
@@ -452,9 +454,12 @@ def scope(layer: Any, flag: str | None = None) -> dict[str, Any]:
     declared = (getattr(layer, "ir", None) or {}).get("standIn") or None
     never = [str(k) for k in (declared or {}).get("never") or [] if k in KINDS]
     offered = [str(k) for k in ((declared or {}).get("may") if declared else ("resume",)) or [] if k in KINDS and k not in never]
-    may = [k for k in offered if setting["may"] is None or k in setting["may"]]
+    may = list(offered) if setting["may"] is None else [k for k in KINDS if k in setting["may"] and k not in never]
     delegate, sweep_minutes = decide.delegation_of(setting)
     suggests = [k for k in KINDS if k not in may and k not in never]
+    beyond = [k for k in may if k not in offered]
+    fallback = "layer" if declared else "default"
+    declared_per_hour = int((declared or {}).get("maxPerHour") or PER_HOUR)
     if delegate and mode == "auto":
         from . import delegation
 
@@ -463,8 +468,14 @@ def scope(layer: Any, flag: str | None = None) -> dict[str, Any]:
         "mode": mode, "source": source, "declared": dict(declared) if declared else None,
         "offered": offered, "never": never, "may": may,
         "suggests": suggests,
+        "beyond": beyond,
+        "may_source": "local setting" if setting["may"] is not None else fallback,
         "per_run": decide.per_run(layer),
-        "per_hour": int((declared or {}).get("maxPerHour") or PER_HOUR),
+        "per_hour": int(setting["per_hour"]) if setting.get("per_hour") is not None else declared_per_hour,
+        "per_run_source": "local setting" if setting.get("per_run") is not None else fallback,
+        "per_hour_source": "local setting" if setting.get("per_hour") is not None else fallback,
+        "declared_limits": {"per_run": decide.declared_per_run(layer), "per_hour": declared_per_hour},
+        "bounds": {"per_run": list(decide.PER_RUN_RANGE), "per_hour": list(decide.PER_HOUR_RANGE)},
         "escalate": [str(x) for x in (declared or {}).get("escalateTo") or ["dashboard"]],
         "model_set": "heavy" if delegate else str((declared or {}).get("modelSet") or "heavy"),
         "paused": bool(setting["paused"]), "since": _since(layer),
@@ -1490,6 +1501,9 @@ def status(layer: Any) -> dict[str, Any]:
                 "counts": {"today": 0, "hour": 0, "waiting": 0}, "settings": str(decide.SETTINGS_FILE),
                 "offered": [], "may": [], "never": [], "suggests": [], "paused": False, "since": "",
                 "per_run": decide.per_run(layer), "per_hour": PER_HOUR, "escalate": ["dashboard"], "declared": None,
+                "beyond": [], "may_source": "default", "per_run_source": "default", "per_hour_source": "default",
+                "declared_limits": {"per_run": decide.declared_per_run(layer), "per_hour": PER_HOUR},
+                "bounds": {"per_run": list(decide.PER_RUN_RANGE), "per_hour": list(decide.PER_HOUR_RANGE)},
                 "delegate": False, "sweep_minutes": decide.SWEEP_MINUTES, "reserved_classes": {}, "metrics": []}
     found = entries(layer)
     midnight = datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -1554,8 +1568,13 @@ def _parser() -> argparse.ArgumentParser:
     p = verb("set", "change the local setting (agents/settings/decider.json)")
     p.add_argument("--mode", choices=decide.MODES)
     p.add_argument("--reset", action="store_true", help="remove the local mode: the layer's declaration applies")
-    p.add_argument("--may", metavar="K,K", help="the kinds it may take alone on this machine (of those the layer offers)")
-    p.add_argument("--may-reset", action="store_true", help="every kind the layer offers")
+    p.add_argument("--may", metavar="K,K", help="the kinds it may take alone on this machine (any kind not in the "
+                   "layer's #:never)")
+    p.add_argument("--may-reset", action="store_true", help="the layer's declared #:may")
+    p.add_argument("--per-run", type=int, metavar="N", help="most actions on one run, on this machine (1 to 20)")
+    p.add_argument("--per-run-reset", action="store_true", help="the declaration applies again")
+    p.add_argument("--per-hour", type=int, metavar="N", help="most actions per hour, on this machine (1 to 1000)")
+    p.add_argument("--per-hour-reset", action="store_true", help="the declaration applies again")
     p.add_argument("--pause", action="store_true")
     p.add_argument("--unpause", action="store_true")
     p.add_argument("--delegate", choices=("on", "off"), help="the standing delegation (delegation.py)")
@@ -1579,25 +1598,28 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def set_local(layer: Any, via: str = "cli", drop: bool = False, **changes: Any) -> dict[str, Any]:
-    """Change the local setting (`mode`, `may`, `paused`, `delegate`, `sweep_minutes`; `drop` removes the whole file), note it in the
-    log and return the new status. ValueError for a kind that is unknown or that the layer does not offer."""
+    """Change the local setting (`mode`, `may`, `paused`, `delegate`, `sweep_minutes`, `per_run`, `per_hour`;
+    `drop` removes the whole file), note it in the log and return the new status. `may` may hold any
+    kind, also one beyond the layer's #:may. ValueError for a kind that is unknown or in the layer's
+    #:never, and for a limit that is not a whole number within its bounds."""
     if "may" in changes and changes["may"] is not None:
-        offered = scope(layer)["offered"]
+        never = scope(layer)["never"]
         for kind in changes["may"]:
             if kind not in KINDS:
                 raise ValueError(f"unknown decision kind {kind!r}; use any of {', '.join(KINDS)}")
-            if kind not in offered:
-                raise ValueError(f"{kind} is not in the layer's (stand-in … #:may): it offers {', '.join(offered) or 'nothing'}")
+            if kind in never:
+                raise ValueError(f"{kind} is in the layer's (stand-in … #:never): the stand-in neither takes nor "
+                                 "proposes it")
     if drop:
         decide.write_mode(Path(layer.layer_dir), "")
     elif not changes:
-        raise ValueError("nothing to set: give --mode, --reset, --may, --may-reset, --pause, --unpause, --delegate "
-                         "or --sweep-minutes")
+        raise ValueError("nothing to set: give --mode, --reset, --may, --may-reset, --per-run, --per-run-reset, "
+                         "--per-hour, --per-hour-reset, --pause, --unpause, --delegate or --sweep-minutes")
     else:
         decide.write_setting(Path(layer.layer_dir), **changes)
     now = scope(layer)
     # not a switch-on: `since` stays
-    quiet = not drop and (set(changes) <= {"may", "delegate", "sweep_minutes"} or bool(changes.get("paused")))
+    quiet = not drop and (set(changes) <= {"may", "delegate", "sweep_minutes", "per_run", "per_hour"} or bool(changes.get("paused")))
     record(layer, {"type": "mode", "who": "person", "via": via, "mode": now["mode"], "may": now["may"],
                    "paused": now["paused"], "set": ["reset"] if drop else sorted(changes),
                    **({"delegate": now["delegate"]} if "delegate" in changes or now["delegate"] else {}),
@@ -1613,6 +1635,10 @@ def _set(layer: Any, a: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("give --pause or --unpause, not both")
     if a.may is not None and a.may_reset:
         raise ValueError("give --may or --may-reset, not both")
+    if a.per_run is not None and a.per_run_reset:
+        raise ValueError("give --per-run or --per-run-reset, not both")
+    if a.per_hour is not None and a.per_hour_reset:
+        raise ValueError("give --per-hour or --per-hour-reset, not both")
     if a.mode:
         changes["mode"] = a.mode
     if a.reset:
@@ -1621,6 +1647,14 @@ def _set(layer: Any, a: argparse.Namespace) -> dict[str, Any]:
         changes["may"] = [k.strip() for k in a.may.split(",") if k.strip()]
     if a.may_reset:
         changes["may"] = None
+    if a.per_run is not None:
+        changes["per_run"] = a.per_run
+    if a.per_run_reset:
+        changes["per_run"] = None
+    if a.per_hour is not None:
+        changes["per_hour"] = a.per_hour
+    if a.per_hour_reset:
+        changes["per_hour"] = None
     if a.pause or a.unpause:
         changes["paused"] = bool(a.pause)
     if a.delegate:

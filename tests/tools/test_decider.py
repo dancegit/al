@@ -82,9 +82,9 @@ def test_al_decider_may_and_pause(app, tmp_path) -> None:
     out = show(al("decider", layer, "--may", "resume,restart", env=env))
     assert "scope: may resume, restart; suggests" in out
     assert json.loads((layer / SETTING).read_text())["may"] == ["restart", "resume"]
-    refused = al("decider", layer, "--may", "resume,land", ok=False, env=env)
+    refused = al("decider", layer, "--may", "resume,promote", ok=False, env=env)
     show(refused)
-    assert refused.returncode == 2 and "land is not in the layer's (stand-in … #:may)" in refused.stderr
+    assert refused.returncode == 2 and "promote is in the layer's (stand-in … #:never)" in refused.stderr
     assert al("decider", layer, "--may", "bless", ok=False, env=env).returncode == 2
     assert json.loads((layer / SETTING).read_text())["may"] == ["restart", "resume"]
     out = show(al("decider", layer, "--pause", env=env))

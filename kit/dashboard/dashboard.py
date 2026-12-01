@@ -181,12 +181,15 @@ STANDIN_TIMEOUT = 1800.0          # seconds one decision of the stand-in may tak
 STANDIN_STATUS_TIMEOUT = 30.0     # seconds the layer's script may take to answer status, set, answer or note
 SWEEP_EVERY = 60.0                # seconds between two sweeps of a delegating layer (adws/standin.py sweep)
 SWEEP_RANGE = (5, 1440)           # mirror of decide.SWEEP_RANGE: the delegation's sweep_minutes
+PER_RUN_RANGE = (1, 20)           # mirror of decide.PER_RUN_RANGE: the stand-in's local per_run
+PER_HOUR_RANGE = (1, 1000)        # mirror of decide.PER_HOUR_RANGE: the stand-in's local per_hour
 STANDIN_KINDS = ("resume", "restart", "answer", "integrate", "settle", "land", "promote", "retry-job")  # mirror of standin.KINDS
 DECIDER_MODES = ("off", "suggest", "auto")   # mirror of decide.MODES
 DECIDER_FILE = "agents/settings/decider.json"   # the stand-in's local setting (decide.SETTINGS_FILE)
 STANDIN_LOG = "agents/stand-in/log.jsonl"       # the layer's log of decisions (standin.LOG_FILE)
 DECISIONS_FILE = "decisions.jsonl"              # agents/<id>/decisions.jsonl: the decisions of one run
-STANDIN_KEYS = {"decider": {"layer", "mode", "reset", "may", "paused", "delegate", "sweep_minutes"},
+STANDIN_KEYS = {"decider": {"layer", "mode", "reset", "may", "paused", "delegate", "sweep_minutes", "per_run",
+                            "per_hour"},
                 "decision": {"layer", "run", "answer", "text"},
                 "standin": {"layer", "run", "runs", "apply"}}
 DECISION_ANSWERS = ("go", "alter", "reject", "explain")
@@ -12269,17 +12272,21 @@ class Handler(BaseHTTPRequestHandler):
         return data, layer
 
     def _decider(self) -> None:
-        """POST /api/decider {layer, mode: off|suggest|auto} | {layer, reset: true} | {layer, may: [KIND…]} |
-        {layer, paused: bool} | {layer, delegate: bool} | {layer, sweep_minutes: N}: the stand-in's local setting of a layer (agents/settings/decider.json, the
-        file `al decider` writes), changed by the layer's own `adws/standin.py set`."""
-        usage = ('expected {"layer", "mode": off|suggest|auto}, {"layer", "reset": true}, {"layer", "may": [KIND…]}, '
-                 '{"layer", "paused": true|false}, {"layer", "delegate": true|false} or {"layer", "sweep_minutes": N}')
+        """POST /api/decider {layer, mode: off|suggest|auto} | {layer, reset: true} | {layer, may: [KIND…] | null} |
+        {layer, paused: bool} | {layer, delegate: bool} | {layer, sweep_minutes: N} | {layer, per_run: N | null} |
+        {layer, per_hour: N | null}: the stand-in's local setting of a layer (agents/settings/decider.json, the
+        file `al decider` writes), changed by the layer's own `adws/standin.py set`. `may` holds any kind
+        that is not in the layer's #:never; a null `may`, `per_run` or `per_hour` is the declaration again."""
+        usage = ('expected {"layer", "mode": off|suggest|auto}, {"layer", "reset": true}, {"layer", "may": [KIND…]|null}, '
+                 '{"layer", "paused": true|false}, {"layer", "delegate": true|false}, {"layer", "sweep_minutes": N}, '
+                 '{"layer", "per_run": N|null} or {"layer", "per_hour": N|null}')
         checked = self._standin_request("decider", usage)
         if checked is None:
             return None
         data, layer = checked
         model_ = self.server.model
-        given = [key for key in ("mode", "reset", "may", "paused", "delegate", "sweep_minutes") if key in data]
+        given = [key for key in ("mode", "reset", "may", "paused", "delegate", "sweep_minutes", "per_run", "per_hour")
+                 if key in data]
         if len(given) != 1:
             return self._error(400, usage)
         view = model_.standin_view(layer)
@@ -12293,14 +12300,27 @@ class Handler(BaseHTTPRequestHandler):
             argv = ["--reset"]
         elif "may" in data:
             kinds = data["may"]
-            if not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds) or len(kinds) > len(STANDIN_KINDS):
+            if kinds is None:
+                argv = ["--may-reset"]
+            elif not isinstance(kinds, list) or not all(isinstance(k, str) for k in kinds) or len(kinds) > len(STANDIN_KINDS):
                 return self._error(400, usage)
-            for kind in kinds:
-                if kind not in STANDIN_KINDS:
-                    return self._error(400, f"may: {clip(kind, 40)!r} is not a decision kind ({', '.join(STANDIN_KINDS)})")
-                if kind not in (view.get("offered") or []):
-                    return self._error(400, f"{kind} is not in the layer's (stand-in … #:may)")
-            argv = ["--may", ",".join(kinds)]
+            else:
+                for kind in kinds:
+                    if kind not in STANDIN_KINDS:
+                        return self._error(400, f"may: {clip(kind, 40)!r} is not a decision kind ({', '.join(STANDIN_KINDS)})")
+                    if kind in (view.get("never") or []):
+                        return self._error(400, f"{kind} is in the layer's (stand-in … #:never)")
+                argv = ["--may", ",".join(kinds)]
+        elif "per_run" in data or "per_hour" in data:
+            key = "per_run" if "per_run" in data else "per_hour"
+            flag, (low, high) = "--" + key.replace("_", "-"), PER_RUN_RANGE if key == "per_run" else PER_HOUR_RANGE
+            limit = data[key]
+            if limit is None:
+                argv = [flag + "-reset"]
+            elif isinstance(limit, bool) or not isinstance(limit, int) or not low <= limit <= high:
+                return self._error(400, f"{key}: a whole number from {low} to {high}")
+            else:
+                argv = [flag, str(limit)]
         elif "delegate" in data:
             if not isinstance(data["delegate"], bool):
                 return self._error(400, usage)
