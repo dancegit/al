@@ -4698,8 +4698,8 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument("--reset", action="store_true",
                        help="drop the local setting (the layer's (stand-in …) declaration applies, else off)")
     p.add_argument("--may", metavar="KIND,KIND",
-                   help="the decisions it may take alone on this machine: kinds the layer's (stand-in … #:may) offers "
-                   "(without a declaration: resume)")
+                   help="the decisions it may take alone on this machine: any kind except the layer's "
+                   "(stand-in … #:never); a kind beyond its #:may is a local setting")
     pause = p.add_mutually_exclusive_group()
     pause.add_argument("--pause", action="store_true", help="it neither acts nor suggests until --unpause")
     pause.add_argument("--unpause", action="store_true", help="continue after --pause")

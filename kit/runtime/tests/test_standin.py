@@ -194,12 +194,14 @@ def test_scope_is_declared_may_minus_never_narrowed_locally(make_layer, tmp_path
     assert standin.scope(layer)["paused"] is True
 
 
-def test_a_local_kind_the_layer_does_not_offer_is_ignored(make_layer, tmp_path):
+def test_a_local_kind_beyond_the_declaration_is_allowed_never_is_not(make_layer, tmp_path):
     layer_dir = _layer(make_layer, tmp_path)
     set_ir(layer_dir, standIn=declared("auto", may=["resume"], never=["promote"]))
     decide.write_setting(layer_dir, may=["resume", "land", "promote", "settle"])
     scope = standin.scope(ir.load(layer_dir))
-    assert scope["may"] == ["resume"] and "land" in scope["suggests"] and "promote" not in scope["suggests"]
+    assert scope["may"] == ["resume", "settle", "land"]          # the local list in standin.KINDS order, without #:never
+    assert scope["beyond"] == ["settle", "land"]
+    assert "promote" not in scope["may"] and "promote" not in scope["suggests"]
 
 
 # ------------------------------------------------------------------------------------ the contract

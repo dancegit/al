@@ -3001,8 +3001,11 @@ Those six lines are **hard limits**: they are checked in code after the model an
 before the action, and no setting lifts them.
 
 **Switch it** on this machine, like `al models`. The setting lives in `agents/settings/decider.json`
-and is never committed (`al check` fails if it is). It wins over the declared mode, and it can only
-narrow the declared scope:
+and is never committed (`al check` fails if it is). It wins over the declared mode. Its `--may` list
+is what the stand-in takes alone on this machine: any kind except the layer's `#:never` kinds, also
+one beyond the declared `#:may` (the dashboard marks it "beyond the layer's declaration (local
+setting)"). The dashboard's Stand-in panel writes the same file and also sets the two limits there
+(per run, 1 to 20; per hour, 1 to 1000), which then take the place of the declared ones:
 
 ```console
 $ al decider ~/code/myapp.al --set suggest
@@ -3024,8 +3027,8 @@ scope: may resume; suggests restart, answer, integrate, settle, land, retry-job;
 limits: 4 actions per run, 12 per hour
 declared: (stand-in auto #:may (resume restart) #:never (promote))
 …
-$ al decider ~/code/myapp.al --may resume,land
-al decider: land is not in the layer's (stand-in … #:may): it offers resume, restart
+$ al decider ~/code/myapp.al --may resume,promote
+al decider: promote is in the layer's (stand-in … #:never): the stand-in neither takes nor proposes it
 $ al decider ~/code/myapp.al --pause
 mode: auto (layer), paused
 ```
