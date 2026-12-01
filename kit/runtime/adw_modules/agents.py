@@ -332,6 +332,21 @@ def _wait_for_new_login(before: tuple[float, int] | None) -> float | None:
     return None
 
 
+# An agent that runs inside the run's container has no git configuration; its own `git commit` gets the
+# identity the host-side commits use. Environment variables are used (not GIT_CONFIG_*) because they
+# win over any `user.*` configuration, so the commit always carries this identity.
+SANDBOX_IDENTITY = ("GIT_AUTHOR_NAME=adw", "GIT_AUTHOR_EMAIL=adw@localhost",
+                    "GIT_COMMITTER_NAME=adw", "GIT_COMMITTER_EMAIL=adw@localhost")
+
+
+def agent_argv(env_stack: Any, argv: list[str]) -> list[str]:
+    """`argv` of an agent, with SANDBOX_IDENTITY in front when the agent runs inside the container.
+    A host agent and an unsandboxed run keep their argv and their own identity."""
+    if getattr(env_stack, "agent_inside", False):
+        return ["env", *SANDBOX_IDENTITY, *argv]
+    return list(argv)
+
+
 def claude_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, cap: float | None) -> list[str]:
     """The `claude -p` command line. --effort and --max-budget-usd are the CLI's own flags. With
     AL_AGENT_ISOLATED=1 the account's settings, hooks and MCP servers are not loaded."""
@@ -364,7 +379,8 @@ def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.C
     for attempt in range(1, LOGIN_ATTEMPTS + 1):
         login_before = _login_stamp()
         try:
-            stdout = _run_process(env_stack.wrap_agent(argv), cwd=cwd, env=_claude_env(env_stack, raw_path.parent),
+            stdout = _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
+                                  env=_claude_env(env_stack, raw_path.parent),
                                   stdin_text=prompt,
                                   timeout=int(agent["timeout"]), step=step, raw_path=raw_path,
                                   result_tag=tag, env_stack=env_stack)
@@ -399,8 +415,9 @@ def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[
 
 def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
                step: str, raw_path: Path) -> str:
-    return _run_process(env_stack.wrap_agent(codex_argv(agent, choice, cwd)), cwd=cwd, env=env_stack.process_env(),
-                        stdin_text=prompt, timeout=int(agent["timeout"]), step=step, raw_path=raw_path)
+    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, codex_argv(agent, choice, cwd))), cwd=cwd,
+                        env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
+                        raw_path=raw_path)
 
 
 def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
@@ -409,7 +426,7 @@ def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: 
     if not template:
         raise LayerError(f"custom agent {agent.get('id')!r} has an empty command")
     shell_command = template.replace("{model}", choice.model).replace("{cwd}", str(cwd))
-    return _run_process(env_stack.wrap_agent(["bash", "-c", shell_command]), cwd=cwd,
+    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, ["bash", "-c", shell_command])), cwd=cwd,
                         env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]),
                         step=step, raw_path=raw_path)
 
@@ -669,14 +686,38 @@ Run every command in the foreground with a timeout; never start one in the backg
 `run_in_background`). Leave long test suites to the run's own checks, which run after you. Commands \
 still running when you finish are stopped.
 """
+# Added (after rendering, so no ${…} variables) to a step that may commit when the agent runs inside
+# the run's container: what git shows there is the sandbox's design, not a defect of the run.
+SANDBOXED_COMMIT_NOTE = """## Committing in this sandbox
+
+This run is sandboxed. All of the following is expected; none of it is a problem to fix or to report:
+
+- HEAD is detached and the run's branch does not exist here yet. "The branch you are on" means this \
+detached HEAD: commit on it.
+- The shared repository (its refs and `packed-refs`) is read-only here, and new objects go to this \
+run's own object store. After this step the host checks the commit, imports it and creates the run's \
+branch when the run ships.
+- `git commit` may print `error: Unable to create '…/packed-refs.lock': Read-only file system`. git \
+prints it while clearing a leftover marker after the commit is made; the commit is complete. Confirm \
+with `git log -1`.
+- The identity `adw <adw@localhost>` is already set. Do not set a name or an email and do not pass \
+`--author`.
+- Never run `git branch`, `git switch -c`, `git checkout -b` or `git update-ref`, and do not try to \
+make anything writable.
+
+In your report give the commit hash and subject and say that the host creates the run's branch at \
+ship. Do not list anything above as a warning.
+"""
 _FRONT_MATTER = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
 
 
-def with_rules(prompt: str) -> str:
-    """`prompt` with NO_BACKGROUND_RULE right after its front matter, or at its start without one."""
+def with_rules(prompt: str, note: str = "") -> str:
+    """`prompt` with NO_BACKGROUND_RULE right after its front matter, or at its start without one;
+    a non-empty `note` (SANDBOXED_COMMIT_NOTE) follows the rule."""
     match = _FRONT_MATTER.match(prompt)
     at = match.end() if match else 0
-    return prompt[:at] + NO_BACKGROUND_RULE + "\n" + prompt[at:]
+    extra = note + "\n" if note else ""
+    return prompt[:at] + NO_BACKGROUND_RULE + "\n" + extra + prompt[at:]
 
 
 # ---------------------------------------------------------------- the Grok limit fallback
@@ -776,7 +817,10 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     else:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-    prompt = with_rules(prompt)  # prompt.md and the agent's stdin are the same text
+    # a step that may commit, run by an agent inside the container, is told what the sandbox looks like
+    note = SANDBOXED_COMMIT_NOTE if getattr(env_stack, "agent_inside", False) and (
+        command.get("template") == "commit" or bool(command.get("mayCommit", False))) else ""
+    prompt = with_rules(prompt, note)  # prompt.md and the agent's stdin are the same text
     (directory / "prompt.md").write_text(prompt, encoding="utf-8")
     raw_path = directory / "raw.jsonl"
     # A step may name its own agent (`#:agent`), e.g. a cheaper model for a commit step or a
