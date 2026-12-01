@@ -50,9 +50,14 @@ def _start(layer: Path, env: dict, prompt: str, *args: str) -> subprocess.Popen:
 def test_three_runs_started_at_once_land_on_three_hosts_and_merge_at_home(placed):
     layer, hosts, source, env = placed
     app = layer.parent
-    # long enough to be seen running; it leaves no file behind, so the three runs change nothing and their
-    # merges cannot race each other (two gates that both moved main would: the second falls back to a person)
-    (app / "test.sh").write_text("#!/bin/sh\nsleep 4\nPYTHONDONTWRITEBYTECODE=1 python3 -c 'import app'\n")
+    # the check waits (90 s at most) for a file this test writes once it has seen the three runs at a step, so the
+    # moment they are seen together does not depend on how fast the machine is; the file is outside every
+    # repository and the check leaves none behind, so the three runs change nothing and their merges cannot
+    # race each other (two gates that both moved main would: the second falls back to a person)
+    release = app.parent / "all-three-seen"
+    (app / "test.sh").write_text(
+        f"#!/bin/sh\nn=0\nwhile [ ! -e '{release}' ] && [ $n -lt 450 ]; do sleep 0.2; n=$((n+1)); done\n"
+        "PYTHONDONTWRITEBYTECODE=1 python3 -c 'import app'\n")
     commit(app, "a check that takes a moment", "test.sh")
     git(app, "push", "-q", "origin", "main")
     main_before = git(source, "rev-parse", "refs/heads/main")
@@ -70,6 +75,7 @@ def test_three_runs_started_at_once_land_on_three_hosts_and_merge_at_home(placed
             seen = running
             break
         time.sleep(0.3)
+    release.touch()                       # seen or not, the runs go on; the gate's own check then finds the file
     outputs = [p.communicate(timeout=300)[0] for p in processes]
     assert [p.returncode for p in processes] == [0, 0, 0], "\n".join(outputs)
     # one dashboard model saw the three of them running, each on its own host, each at a step

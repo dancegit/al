@@ -45,8 +45,10 @@ def test_al_gen_writes_the_standin_script_and_al_check_needs_it(sibling) -> None
     cp = sh(["uv", "run", "--quiet", script, "set", "--mode", "suggest", "--via", "dashboard", "--json"], cwd=sibling)
     assert cp.returncode == 0 and json.loads(cp.stdout.splitlines()[-1])["mode"] == "suggest"
     assert json.loads((sibling / "agents" / "settings" / "decider.json").read_text()) == {"mode": "suggest", "version": 1}
-    bad = sh(["uv", "run", "--quiet", script, "set", "--may", "land", "--json"], cwd=sibling)
-    assert bad.returncode == 2 and "land is not in the layer's (stand-in … #:may)" in json.loads(bad.stdout.splitlines()[-1])["error"]
+    cp = sh(["uv", "run", "--quiet", script, "set", "--may", "land", "--json"], cwd=sibling)   # no declaration: no #:never
+    assert cp.returncode == 0 and "land" in json.loads(cp.stdout.splitlines()[-1])["may"], cp.stdout
+    bad = sh(["uv", "run", "--quiet", script, "set", "--may", "bless", "--json"], cwd=sibling)
+    assert bad.returncode == 2 and "unknown decision kind" in json.loads(bad.stdout.splitlines()[-1])["error"]
     script.unlink()
     cp = al("check", sibling, ok=False)
     assert cp.returncode == 1 and "PROBLEM: missing adws/standin.py" in cp.stdout

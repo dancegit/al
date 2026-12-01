@@ -120,8 +120,7 @@ def test_switching_writes_the_file_al_decider_writes(notes):
         status, data = post(running, {"layer": "bare", "may": ["resume", "settle"]}, path="/api/decider")
         assert status == 200 and data["standin"]["may"] == ["resume", "settle"]
         assert json.loads(setting(notes).read_text()) == {"version": 1, "mode": "suggest", "may": ["resume", "settle"]}
-        for kinds, why in ((["land"], "land is not in the layer's (stand-in … #:may)"),
-                           (["promote"], "promote is not in the layer's (stand-in … #:may)"),
+        for kinds, why in ((["promote"], "promote is in the layer's (stand-in … #:never)"),
                            (["bless"], "may: 'bless' is not a decision kind")):
             status, data = post(running, {"layer": "bare", "may": kinds}, path="/api/decider")
             assert status == 400 and data["error"].startswith(why), data
