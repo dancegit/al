@@ -425,8 +425,15 @@ the stand-in has no such script: its panel says "run `al gen`" and the three end
 - **The panel.** The Now view has a Stand-in block per layer, beside Models: the mode as three
   choices (off: a person reads every hand-over; suggest: it proposes, you answer; auto: it takes the
   decisions ticked below and proposes the others) with where it comes from, one check box per
-  decision kind (ticked: it may take it alone; disabled: the layer's `#:may` does not offer it; the
-  `#:never` kinds as text), the limits (`at most N actions per run · N per hour`), **Pause** /
+  decision kind (ticked: it may take it alone; every kind can be ticked except the layer's `#:never`
+  kinds, which are text only; a kind the layer's `#:may` does not declare is marked "beyond the
+  layer's declaration (local setting)"), where the list comes from (`from: local setting`, `layer
+  declaration` or `default (resume only)`) with **Reset to the declaration**, the limits (`at most N
+  actions per run · N per hour`) and below them two number fields, per run (a whole number from 1 to
+  20) and per hour (from 1 to 1000, the bounds of a layer's own declaration), each with where its
+  value comes from (`local setting (declared: N)`, `layer declaration` or `default`) and a **Reset**
+  when it is local; a field is sent when it is left, a value out of the bounds is refused in the
+  page, and a number being typed survives the panel's rebuild. Then **Pause** /
   **Continue**, `handled today N · waiting on you N`, and the last 30 lines of its log, newest first.
   The view is the answer of `adws/standin.py status`, kept until `agents/settings/decider.json`, the
   log or the layer changes. A broken setting is shown as an error and the loop does nothing.
@@ -665,10 +672,16 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   `--read-only`.
 - **The stand-in's three writes** pass the same guard and take known keys only (400 otherwise); an
   unknown layer is 404 and a layer without `adws/standin.py` 409.
-  `POST /api/decider` `{layer, mode: off|suggest|auto}`, `{layer, reset: true}`, `{layer, may: [KIND…]}` or
-  `{layer, paused: bool}` changes the layer's local setting `agents/settings/decider.json` through
-  `adws/standin.py set` (the file `al decider` writes, byte for byte); a kind the layer's `#:may`
-  does not offer is 400; it answers `{ok, standin}` with the new view.
+  `POST /api/decider` `{layer, mode: off|suggest|auto}`, `{layer, reset: true}`,
+  `{layer, may: [KIND…] | null}`, `{layer, per_run: N | null}`, `{layer, per_hour: N | null}` or
+  `{layer, paused: bool}` (one key per request) changes the layer's local setting
+  `agents/settings/decider.json` through `adws/standin.py set` (the file `al decider` writes, byte
+  for byte). `may` is the list of kinds the stand-in takes alone on this machine: any kind, also one
+  beyond the layer's `#:may`, except a `#:never` kind, which is 400; `per_run` (1 to 20) and
+  `per_hour` (1 to 1000) take the place of the declared limits, and a value out of the bounds or not
+  a whole number is 400; `null` is the declaration again. It answers `{ok, standin}` with the new
+  view (`beyond`, `may_source`, `per_run_source`, `per_hour_source`, `declared_limits`, `bounds`). A
+  layer generated before these keys answers 400 with its own script's message until `al gen` is run.
   `POST /api/decision` `{layer, run, answer: go|alter|reject|explain, text}` is a person's answer to a
   suggestion, applied by `adws/standin.py answer` (the entry of `al answer`, a mail reply and the
   webhook): 200 `{status, message}`, 400 for a bad answer, 404 for an unknown run, 409 when nothing
@@ -1278,6 +1291,8 @@ supersession, failure groups, `normalise_reason`, `needs_you` and the 8 checks p
 `tests/test_standin_model.py` the Stand-in panel's view, the suggestion in a run's summary, the decisions, timeline marks and cost split of its detail, which items the loop takes, and the undo of a settlement;
 `tests/test_standin_http.py` `POST /api/decider`, `/api/decision` and `/api/standin` behind every guard and under `--read-only`, each answer, "Ask the stand-in", the loop, the undo and `--stand-in-only`, on real layers with the mock agent;
 `tests/test_browser_standin.py` (Chrome) the panel in each mode, a suggestion and its three answers, the Decisions card, the log and the header counts, and the items that waited already; with `AL_DASHBOARD_SHOTS=DIR` it saves `standin-panel-off.png`, `standin-panel-suggest.png`, `standin-panel-auto.png`, `standin-suggestion.png`, `standin-timeline.png`, `standin-log.png` and `standin-existing-items.png`;
+`tests/test_standin_settings_http.py` `POST /api/decider` with a kind beyond the declaration, a `#:never` kind, the two limits, their bounds, the resets and a restart of the dashboard, behind the same guards;
+`tests/test_browser_standin_settings.py` (Chrome) every box but the `#:never` ones enabled, the "beyond the layer's declaration" mark, the limit fields saving and showing after a reload, a number being typed across a rebuild, on a desktop and a phone; with `AL_DASHBOARD_SHOTS=DIR` it saves `standin-scope-desktop.png`, `standin-limits-saved-desktop.png`, `standin-scope-phone.png` and `standin-limits-saved-phone.png`;
 `tests/test_start.py` "Start again" (`again`); `tests/test_browser_runs_settle.py` (Chrome) the chips and
 counts, landed and settled rows, a failure group's **Start all again** and the settle form; with
 `AL_DASHBOARD_SHOTS=DIR` it saves `runs-needs-you-1280.png`, `runs-needs-you-390.png`,

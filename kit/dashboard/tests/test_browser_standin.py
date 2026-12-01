@@ -83,10 +83,10 @@ def test_panel_in_each_mode(opened, bare):
     kinds = box.locator(".kind-row")
     assert [kinds.nth(i).get_attribute("data-kind") for i in range(kinds.count())] == [
         "resume", "restart", "answer", "integrate", "settle", "land", "retry-job"]      # promote is in #:never
-    for kind, checked, enabled in (("resume", True, True), ("settle", True, True), ("land", False, False)):
+    for kind, checked, enabled in (("resume", True, True), ("settle", True, True), ("land", False, True)):
         box_ = box.locator(f'.kind-row[data-kind="{kind}"] input')
         assert (box_.is_checked(), box_.is_enabled()) == (checked, enabled), kind
-    assert box.locator('.kind-row[data-kind="land"]').get_attribute("title") == "not in the layer's #:may"
+    assert box.locator('.kind-row[data-kind="land"]').get_attribute("title") == "beyond the layer's declaration (local setting)"
     assert "never (neither taken nor proposed): promote" in box.inner_text()
     assert box.locator(".limits-text").inner_text() == "at most 4 actions per run · 12 per hour"
     assert box.locator(".counts").inner_text() == "handled today 0 · waiting on you 0"

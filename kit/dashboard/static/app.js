@@ -816,6 +816,9 @@
   const ASK_STATUSES = ["failed", "died", "handed-over", "waiting"];
   const standinNotes = new Map();    // layer key -> {text, error}: the last answer, kept when the block is rebuilt
   const standinAsked = new Map();    // layer key -> Set of run ids "Handle the items already waiting" asked about
+  const standinDrafts = new Map();   // layer key -> {per_run, per_hour}: a limit being typed, kept when the block is rebuilt
+  const BEYOND_NOTE = "beyond the layer's declaration (local setting)";
+  const LIMIT_BOUNDS = { per_run: [1, 20], per_hour: [1, 1000] };   // of a layer's own declaration; a view may carry its own
 
   /** What a decision does, in a few words: "resume from build", "settle as abandoned", "promote: approve". */
   function actionText(d) {
@@ -861,11 +864,19 @@
       for (const n of new Set([note, ...live])) { n.textContent = text; n.classList.toggle("error", error); }
     };
     const send = async (path, body, done) => {
+      store.standinSending = (store.standinSending || 0) + 1;   // the server's "layers" event waits for the answer's line
       try {
         const answer = await api.post(path, { layer: layer.key, ...body });
         show(done(answer), false);
       } catch (err) {
         show(String(err.message || err), true);
+      } finally {
+        store.standinSending -= 1;
+        if (!store.standinSending && store.heldLayers) {
+          store.layers = store.heldLayers;
+          store.heldLayers = null;
+          store.emit("layers");
+        }
       }
     };
     const can = !!v.writable;
@@ -886,15 +897,24 @@
     const offered = v.offered || [], may = v.may || [], never = v.never || [];
     const boxes = [];
     const scope = h("div", { class: "standin-scope" }, h("div", { class: "label faint", text: "alone it may (the others it proposes):" }));
-    for (const kind of STANDIN_KINDS.filter((k) => offered.includes(k) || (v.suggests || []).includes(k))) {
-      const box = h("input", { type: "checkbox", value: kind, checked: may.includes(kind), disabled: !can || !offered.includes(kind) });
-      if (offered.includes(kind)) boxes.push(box);
+    for (const kind of STANDIN_KINDS.filter((k) => !never.includes(k))) {
+      const beyond = !offered.includes(kind);
+      const box = h("input", { type: "checkbox", value: kind, checked: may.includes(kind), disabled: !can });
+      boxes.push(box);
       box.addEventListener("change", () => send("/api/decider", { may: boxes.filter((b) => b.checked).map((b) => b.value) },
         (answer) => `alone it may: ${((answer.standin || {}).may || []).join(", ") || "nothing"}`));
-      scope.appendChild(h("label", { class: "kind-row", dataset: { kind }, title: offered.includes(kind) ? "" : "not in the layer's #:may" }, box,
-        h("b", { text: kind }), h("span", { class: "faint", text: ` — ${(v.kinds || {})[kind] || ""}` })));
+      scope.appendChild(h("label", { class: `kind-row${beyond ? " beyond" : ""}`, dataset: { kind }, title: beyond ? BEYOND_NOTE : "" }, box,
+        h("b", { text: kind }), h("span", { class: "faint", text: ` — ${(v.kinds || {})[kind] || ""}` }),
+        beyond ? h("span", { class: "beyond-note", text: BEYOND_NOTE }) : null));
     }
     if (never.length) scope.appendChild(h("div", { class: "never faint", text: `never (neither taken nor proposed): ${never.join(", ")}` }));
+    const sourceText = (source) => (source === "local setting" ? "local setting" : source === "layer" ? "layer declaration" : "default");
+    scope.appendChild(h("div", { class: "scope-source faint" },
+      `from: ${v.may_source === "local setting" || v.may_source === "layer" ? sourceText(v.may_source) : "default (resume only)"}`,
+      v.may_source === "local setting" ? h("button", { type: "button", class: "btn reset-may", text: "Reset to the declaration", disabled: !can,
+        title: "drop the local list: the layer's declared #:may applies",
+        onclick: () => send("/api/decider", { may: null },
+          (answer) => `the declaration applies; alone it may: ${((answer.standin || {}).may || []).join(", ") || "nothing"}`) }) : null));
     el.appendChild(scope);
     // limits, pause, counts
     const counts = v.counts || {};
@@ -903,6 +923,48 @@
     el.appendChild(h("div", { class: "standin-row limits" },
       h("span", { class: "limits-text", text: `at most ${v.per_run} actions per run · ${v.per_hour} per hour` }), pause,
       h("span", { class: "counts", text: `handled today ${counts.today || 0} · waiting on you ${counts.waiting || 0}` })));
+    // the two limits as inputs: sent when a person leaves the field (change), never on each key
+    const drafts = standinDrafts.get(layer.key) || {};
+    standinDrafts.set(layer.key, drafts);
+    const limitRow = h("div", { class: "standin-row limit-inputs" });
+    const hint = [];
+    for (const [key, words, css] of [["per_run", "per run", "per-run"], ["per_hour", "per hour", "per-hour"]]) {
+      const [low, high] = (v.bounds || {})[key] || LIMIT_BOUNDS[key];
+      const wrong = `${words}: a whole number from ${low} to ${high}`;
+      hint.push(key === "per_run" ? wrong : `${words}: from ${low} to ${high}`);
+      const input = h("input", { type: "number", class: `limit-${css}`, min: low, max: high, step: 1, inputmode: "numeric",
+        disabled: !can, dataset: { limit: key }, "aria-label": `most actions ${words}` });
+      input.value = drafts[key] !== undefined ? drafts[key] : String(v[key]);
+      input.addEventListener("input", () => { drafts[key] = input.value; });
+      const commit = () => {
+        if (drafts[key] === undefined || !input.isConnected) return;   // nothing typed, or the block is being rebuilt
+        delete drafts[key];
+        const text = input.value.trim(), n = Number(text);
+        if (!/^\d+$/.test(text) || n < low || n > high) {
+          input.value = String(v[key]);
+          return show(wrong, true);
+        }
+        if (n === v[key] && v[`${key}_source`] === "local setting") return undefined;
+        return send("/api/decider", { [key]: n }, () => (key === "per_run" ? `at most ${n} actions per run` : `at most ${n} actions per hour`));
+      };
+      input.addEventListener("change", commit);
+      input.addEventListener("blur", commit);       // a field rebuilt while it was typed in fires no change
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter") commit(); });
+      const source = v[`${key}_source`], declared = (v.declared_limits || {})[key];
+      const local = source === "local setting";
+      const group = limitRow.appendChild(h("span", { class: "limit-group" }));
+      group.appendChild(h("label", { class: "limit" }, h("span", { text: `${words} ` }), input));
+      group.appendChild(h("span", { class: "limit-source faint", dataset: { limit: key },
+        text: local ? `local setting${declared === undefined ? "" : ` (declared: ${declared})`}` : sourceText(source) }));
+      if (local) {
+        group.appendChild(h("button", { type: "button", class: `btn reset-${css}`, text: "Reset", disabled: !can,
+          title: "drop the local limit: the layer's declaration applies",
+          onclick: () => { delete drafts[key]; send("/api/decider", { [key]: null }, () => `${words}: the declaration applies`); } }));
+      }
+    }
+    el.appendChild(limitRow);
+    el.appendChild(h("div", { class: "limits-hint faint",
+      text: `${hint.join(" · ")} (the bounds of a layer's own declaration). After the limit the item goes to you.` }));
     el.appendChild(delegationBlock(v, can, send));
     if (v.error) el.appendChild(h("div", { class: "why error", text: v.error }));
     if (!can && v.why) el.appendChild(h("div", { class: "why", text: v.why }));
@@ -1184,6 +1246,7 @@
       source.addEventListener("snapshot", (event) => {
         const snap = JSON.parse(event.data);
         store.layers = snap.layers;
+        store.heldLayers = null;                    // a whole snapshot is newer than a held "layers" event
         store.runs = new Map(snap.runs.map((run) => [run.key, decorate(run)]));
         store.slots = snap.slots || {};
         store.containers = snap.containers || {};
@@ -1212,6 +1275,8 @@
         store.emit("slots", data);
       });
       source.addEventListener("layers", (event) => {
+        // while a stand-in setting is being sent, the new state is shown together with the answer's line, not before it
+        if (store.standinSending) { store.heldLayers = JSON.parse(event.data); return; }
         store.layers = JSON.parse(event.data);
         store.emit("layers");
       });
@@ -2161,7 +2226,25 @@
         return el;
       });
       for (const key of [...standinBlocks.keys()]) if (!store.layers.some((l) => l.key === key)) standinBlocks.delete(key);
-      if (blocks.length !== standinBox.children.length || blocks.some((el, i) => standinBox.children[i] !== el)) replace(standinBox, blocks);
+      if (blocks.length !== standinBox.children.length || blocks.some((el, i) => standinBox.children[i] !== el)) {
+        // a limit field a person types in is built again: its text is in standinDrafts, the focus is put back here
+        const typing = document.activeElement && standinBox.contains(document.activeElement) && document.activeElement.dataset.limit
+          ? [document.activeElement.closest(".standin-panel").dataset.layer, document.activeElement.dataset.limit] : null;
+        replace(standinBox, blocks);
+        if (typing) {
+          const field = [...standinBox.querySelectorAll(".standin-panel")].filter((n) => n.dataset.layer === typing[0])
+            .map((n) => n.querySelector(`input[data-limit="${typing[1]}"]`))[0];
+          if (field && !field.disabled) {
+            field.focus();
+            try {                                     // the caret goes to the end: a number field has no selection API
+              field.type = "text";
+              field.setSelectionRange(field.value.length, field.value.length);
+            } catch (err) { /* the focus is enough */ } finally {
+              field.type = "number";
+            }
+          }
+        }
+      }
     }
 
     function renderPools() {
