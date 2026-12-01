@@ -64,7 +64,9 @@ class ADWState:
     # {tier: {model, source}} of the ADW's agent, decided when the run started (local settings read then)
     models: dict[str, Any] = field(default_factory=dict)
     # every agent call: {step, owner, agent, agent_kind, tier, tier_from, model, model_from, effort, status, cost, billing,
-    # ranOnFallback: {from, to, reason} when it ran on the fallback model after a usage limit (see agents.run_prompt)}
+    # ranOnFallback: {from, to, reason[, agent]} when it ran on the fallback model after a usage limit (see
+    # agents.run_prompt; `agent` for the Grok hop)}. The step record's ranOnFallback is that dict, or the
+    # string "grok (opus usage limit)" (models.GROK_FALLBACK_NOTE) for the Grok hop.
     agent_calls: list[dict[str, Any]] = field(default_factory=list)
     # what the agent calls cost: {total, calls, unreported: ["id (kind)" of agents that report no cost],
     # billing: subscription | api-key | mixed (when a transcript said so), api_equivalent: dollars of subscription calls}

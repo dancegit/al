@@ -156,6 +156,8 @@ def decider_mode(layer_dir: Path | None) -> tuple[str, str]:
     if data is None:
         return "off", ""
     mode = data.get("mode") if isinstance(data, dict) else None
+    if isinstance(data, dict) and mode in (None, ""):
+        return "off", ""                      # a file with a scope or limits only: no local mode
     if mode not in DECIDER_MODES:
         return "off", f"{DECIDER_SETTINGS}: mode is one of {', '.join(DECIDER_MODES)}"
     return str(mode), ""
