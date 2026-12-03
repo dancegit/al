@@ -32,7 +32,18 @@ def layer(tmp_path: Path, scenario_root: Path, monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "s"
     shutil.copytree(scenario_root, root, symlinks=True)
+    stand_in(root / "pantry.al", "auto")                           # the Automatic switch acts only in auto
     return root / "pantry.al"
+
+
+def stand_in(layer: Path, mode: str | None) -> None:
+    """The stand-in's local setting agents/settings/decider.json; None removes it (mode off)."""
+    path = layer / d.DECIDER_FILE
+    if mode is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": 1, "mode": mode}))
 
 
 def model_for(layer: Path, idle: bool = True, needs: int = 9, **kw) -> d.Model:
@@ -75,6 +86,7 @@ def write_attempt(layer: Path, run: str, by: str) -> None:
 
 
 def test_setting_is_read_and_written(layer):
+    stand_in(layer, None)                                          # only the switch's own file is looked at here
     path = layer / SETTING
     assert d.ASSIGN_AUTO_FILE == SETTING and d.read_assign_auto(layer) is False and not path.exists()
     assert d.write_assign_auto(layer, True) == path
@@ -177,8 +189,7 @@ def test_loop_queues_one_give_per_look_and_only_when_it_may(layer):
 
 
 def test_model_stand_in_waits_for_the_rules(layer):
-    (layer / d.DECIDER_FILE).parent.mkdir(parents=True, exist_ok=True)
-    (layer / d.DECIDER_FILE).write_text(json.dumps({"version": 1, "mode": "suggest"}))
+    stand_in(layer, "auto")                                        # the rules go first only where they may act
     change_state(layer, af.FAILED_CHECK, ended=sf.ago(-2))         # it stopped after the stand-in was switched on
     model = model_for(layer)
     pantry = model.layers["pantry"]
@@ -193,3 +204,56 @@ def test_model_stand_in_waits_for_the_rules(layer):
     del model.assign_auto_done[f"pantry/{af.FAILED_CHECK}"]
     elsewhere = model_for(layer, no_start=True)
     assert [item.get("run") for item in elsewhere.standin_items(elsewhere.layers["pantry"], view)] == [af.FAILED_CHECK]
+
+
+def test_automatic_switch_acts_only_while_the_stand_in_is_auto(layer):
+    change_state(layer, af.FAILED_CHECK, ended=sf.ago(-600))       # it stopped after the stand-in was switched on
+    d.write_assign_auto(layer, True)
+    model = model_for(layer)                                       # one model for the whole test: no restart
+    pantry = model.layers["pantry"]
+    key = f"pantry/{af.FAILED_CHECK}"
+    order = oldest_first(model)
+
+    def look(at: float) -> list[tuple]:
+        """One look of the loop; what it queued (the queue is emptied before and after)."""
+        model.standin_queue.queue.clear()                          # what the looks of model_for queued, in auto
+        model.standin_pending.clear()
+        model.standin_tick = 0
+        model.tick_standin(model.started + at)
+        queued = list(model.standin_queue.queue)
+        model.standin_queue.queue.clear()
+        model.standin_pending.clear()
+        return queued
+
+    assert len(order) == 9 and taken(model) == order and view_of(model)["loop"] == "on"
+    assert [(verb, item) for _, verb, item in look(50)] == [("give", {"run": order[0]})], "in auto the loop gives"
+    # suggest, written while the model lives: honoured at the next look
+    stand_in(layer, "suggest")
+    assert taken(model) == []
+    view = view_of(model)
+    assert (view["on"], view["loop"]) == (True, "off: the stand-in's mode is suggest, not auto")
+    queued = look(100)
+    assert [verb for _, verb, _ in queued if verb == "give"] == [], queued
+    standin = model.standin_view(pantry)
+    assert standin["mode"] == "suggest"
+    asked = [item.get("run") for item in model.standin_items(pantry, standin)]
+    assert asked == [af.FAILED_CHECK], "the stand-in is asked at once: its suggestion does not wait for the switch"
+    assert [(verb, item.get("run")) for _, verb, item in queued] == [("consider", af.FAILED_CHECK)]
+    # the race: a give queued in auto and carried out in suggest is refused by the runtime
+    entry = model.assign_auto_give(pantry, {"run": af.FAILED_CHECK})
+    assert entry["status"] == "skipped" and (entry["kind"], entry["run_id"]) == ("", ""), entry
+    assert entry["why"].startswith("needs-a-person: the stand-in's mode is suggest"), entry
+    assert not (layer / "agents" / af.FAILED_CHECK / d.ASSIGN_FILE).exists(), "no attempt is recorded"
+    assert [p.parent.name for p in (layer / "agents").glob(f"*/{d.ASSIGN_FILE}")] == ["settings"], \
+        "only the switch's own setting has that name: no run was given"
+    # off (no setting): nothing at all is queued
+    stand_in(layer, None)
+    assert taken(model) == []
+    assert view_of(model)["loop"] == "off: the stand-in's mode is off, not auto"
+    assert look(200) == [] and model.standin_queue.empty()
+    # back to auto: the switch takes the runs again (the refused give is remembered as tried by this process)
+    stand_in(layer, "auto")
+    assert view_of(model)["loop"] == "on"
+    assert model.assign_auto_done.pop(key) == model.summaries[key]["fingerprint"]
+    assert taken(model) == order
+    assert [(verb, item) for _, verb, item in look(300) if verb == "give"] == [("give", {"run": order[0]})]

@@ -203,7 +203,9 @@ def test_failed_batch_run_names_al_batch_and_no_agent(site):
     # the ordinary failed run beside it is as before
     assert (plain["bucket"], plain["next"], plain["acts_on"]) == ("needs-you", "Start again, or Give to an agent", None)
     assert plain["assign"]["script"] is True
-    # the Automatic switch: on, it takes the ordinary run and never the batch run
+    # the Automatic switch: on (and the stand-in in auto), it takes the ordinary run and never the batch run
+    (layer_dir / d.DECIDER_FILE).parent.mkdir(parents=True, exist_ok=True)
+    (layer_dir / d.DECIDER_FILE).write_text(json.dumps({"version": 1, "mode": "auto"}))
     d.write_assign_auto(layer_dir, True)
     assert model.assign_auto_view(layer)["on"] is True
     assert [item["run"] for item in model.assign_auto_items(layer)] == [other]
