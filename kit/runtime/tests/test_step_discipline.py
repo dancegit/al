@@ -429,3 +429,49 @@ def test_a_branch_the_step_committed_to_is_still_a_violation(make_layer, app_rep
     _after_mock(monkeypatch, commit_to_it)
     assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 1
     assert _record(layer, "build")["discipline"]["violations"] == ["ref-moved"]
+
+
+def test_a_branch_made_in_a_worktree_that_is_gone_is_noted_and_not_judged(make_layer, app_repo, monkeypatch,
+                                                                          tmp_path) -> None:
+    """Another session adds a worktree, commits in it and removes it while the build runs: the
+    branch is checked out nowhere when the step ends, and still is not the build step's work."""
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+    other = tmp_path / "gone-tree"
+
+    def meanwhile(_work: Path) -> None:
+        _git(app_repo, "worktree", "add", "-q", "-b", "someones-finished-work", str(other))
+        (other / "notes.md").write_text("x\n")
+        _git(other, "add", "notes.md")
+        _git(other, *WHO, "commit", "-qm", "notes")
+        _git(app_repo, "worktree", "remove", "--force", str(other))
+
+    _after_mock(monkeypatch, meanwhile)
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == []
+    assert "refs/heads/someones-finished-work" in record["refs"]["created"]
+    assert len(record["not_judged"]) == 1
+    line = record["not_judged"][0]
+    assert "refs/heads/someones-finished-work" in line and "was created" in line and "not judged" in line
+
+
+def test_a_branch_at_a_commit_made_in_the_main_checkout_is_noted_and_not_judged(make_layer, app_repo,
+                                                                                monkeypatch) -> None:
+    """Someone commits on the default branch in the main checkout and creates a branch there with
+    a separate git command: no worktree holds the branch, and the run's worktree did not make it."""
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+
+    def meanwhile(_work: Path) -> None:
+        _git(app_repo, *WHO, "commit", "--allow-empty", "-qm", "someone's commit")
+        _git(app_repo, "branch", "someones-branch")
+
+    _after_mock(monkeypatch, meanwhile)
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == []
+    assert "refs/heads/someones-branch" in record["refs"]["created"]
+    assert len(record["not_judged"]) == 1
+    line = record["not_judged"][0]
+    assert "refs/heads/someones-branch" in line and "was created" in line and "not judged" in line
