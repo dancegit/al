@@ -219,11 +219,13 @@ switch **Automatic** (`Automatic: off` / `Automatic: on`, one layer at a time). 
 dashboard does for every run of the layer under Needs you what a person would do with **Give to an
 agent**: the stand-in's loop starts the run's plan (resume from the failed check, resume unchanged,
 start the request again, an integration run, the review's blockers or missing proof), without a
-click. It covers the runs that wait already (switching it on asks first and names how many) and every
+click. This holds only while the stand-in's mode is `auto`: in `suggest` or `off` the switch gives
+nothing, the page says `it does nothing in this dashboard (off: the stand-in's mode is suggest, not
+auto)`, and the runtime refuses `assign.py give --by decider` with `needs-a-person`. It covers the runs that wait already (switching it on asks first and names how many) and every
 run that stops later; one run per look of the loop (5 s), oldest stop first, and each run once: the
 runtime counts the stand-in's one attempt over a run and every run it replaces, so a request that was
 started again and failed again is not started a third time. It never takes a run a person gave to an
-agent or one started with `decider: off`. What only a person may decide (a `REQUIRES HUMAN` blocker,
+agent or one started with `decider: off` or `--decider suggest`. What only a person may decide (a `REQUIRES HUMAN` blocker,
 a protected path, a spending limit, a pull request that waits, a branch a person changed) stays under
 Needs you, and a line under the switch says why: `f0000012: stays with you: needs-a-person: …`; a run
 that was given reads `f0000013 → resumed in place (check)` or `f0000014 → 5c1d2e3f (start-again)`
@@ -463,7 +465,8 @@ the stand-in has no such script: its panel says "run `al gen`" and the three end
   `--no-stand-in` (the panel still shows and switches the mode, and says why the loop is off).
   `--stand-in-only` runs the loop without the page (no HTTP server, until SIGTERM); with `#:systemd #t`
   on the declaration `al gen` writes `systemd/al-<name>-stand-in.service` for it. The same loop and
-  worker also carry out the **Automatic** switch of the Needs-you view, whatever the stand-in's mode:
+  worker also carry out the **Automatic** switch of the Needs-you view, only while the stand-in's mode
+  is `auto` (read at each look):
   per look and layer, the oldest run it has not tried is given to an agent with `adws/assign.py give
   RUN --by decider --detach --json` (also off with `--no-start`), before the stand-in is asked.
 - **The standing delegation.** With `"delegate": true` in the stand-in's local setting (the switch

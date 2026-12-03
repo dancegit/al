@@ -36,6 +36,9 @@ def layer(tmp_path: Path, scenario_root: Path, monkeypatch: pytest.MonkeyPatch) 
         monkeypatch.delenv(name, raising=False)
     root = tmp_path / "s"
     shutil.copytree(scenario_root, root, symlinks=True)
+    setting = root / "pantry.al" / d.DECIDER_FILE                  # the Automatic switch acts only in auto
+    setting.parent.mkdir(parents=True, exist_ok=True)
+    setting.write_text(json.dumps({"version": 1, "mode": "auto"}))
     return root / "pantry.al"
 
 
