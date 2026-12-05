@@ -89,7 +89,8 @@ def test_author_claude_argv_is_a_fixed_list(tmp_path, monkeypatch):
     assert argv[argv.index("--output-format") + 1] == "stream-json"
     assert argv[argv.index("--permission-mode") + 1] == "default"
     assert argv[argv.index("--setting-sources") + 1] == "project" and "--strict-mcp-config" in argv
-    assert "--add-dir" not in argv
+    at = argv.index("--add-dir")          # without an application only al's meta/ is opened, for reading
+    assert argv[at + 1] == str(ROOT / "meta") and argv[at + 2].startswith("--") and argv.count("--add-dir") == 1
     tools = argv[argv.index("--allowedTools") + 1].split(",")
     assert f"Edit(/{tmp_path.resolve()}/**)" in tools and f"Write(/{tmp_path.resolve()}/**)" in tools
     assert f"Bash({ROOT}/tools/al compile:*)" in tools

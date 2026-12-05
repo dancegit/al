@@ -215,8 +215,9 @@ WORKSPACE_REPO_CAP = 500       # repositories listed
 WORKSPACE_GIT_TIMEOUT = 5      # seconds per git call of the scan
 JOB_ID = re.compile(r"^[0-9a-f]{8}$")
 JOB_HEARTBEAT = 5              # seconds between a job runner's heartbeats
-ACTION_KEYS = {"repo", "action", "confirm", "choices", "placement"} | {"snapshot", "request"}
+ACTION_KEYS = {"repo", "action", "confirm", "choices", "placement", "network"} | {"snapshot", "request"}
 PLACEMENT_ACTIONS = ("create", "adopt")   # the actions that take a `placement`
+NETWORK_ACTIONS = PLACEMENT_ACTIONS       # the actions whose scout step may be given `--network` (`network`: true)
 # a layer's snapshot records (al snapshot, tools/al_snapshot.py SNAPSHOT_DIR and ID_RX; a tools test keeps them equal)
 SNAPSHOT_DIR = ".work/snapshots"
 SNAPSHOT_ID = re.compile(r"^\d{8}T\d{6}Z(-\d{1,3})?$")
@@ -6458,12 +6459,14 @@ class Model:
 
     def start_action(self, entry: RepoEntry, name: str, nonce: str | None,
                      choices: dict[str, str] | None = None, placement: str | None = None,
-                     snapshot: str = "", request: str = "") -> tuple[int, dict[str, Any]]:
+                     snapshot: str = "", request: str = "", network: bool = False) -> tuple[int, dict[str, Any]]:
         """Every guard, then a preview (a writing action without a confirmation) or a job. → (status, body).
         `choices` (create, adopt and reauthor, checked against CHOICE_RULES) go to the author step; `placement`
         (create and adopt only, one of PLACEMENTS, beside when absent) is where the new layer goes: it is
         checked by `placement_view`, as the page shows it, and a confirmation is bound to its preview's.
         `snapshot` (restore) is a snapshot id of the repository's layer; `request` (improve) what to change.
+        `network` (create and adopt) lets scout's build and test use the network (`al scout --network`); like
+        `choices` it is taken with the confirmation and is not bound to the preview (which runs no scout).
         A confirmation is bound to the typed value its preview showed."""
         placement = placement or "beside"
         action = ACTIONS[name]
@@ -6493,7 +6496,7 @@ class Model:
             if not view["ok"]:
                 return 409, {"error": view["problem"]}
         cfg = ActionConfig(self.al, self.author_flags, dict(choices or {}), placement, snapshot=snapshot, request=request,
-                           layer=layer if action.param == "snapshot" else None)
+                           layer=layer if action.param == "snapshot" else None, network=bool(network))
         typed = snapshot if action.param == "snapshot" else request if action.param == "request" else ""
         with self.action_lock:
             busy = self.jobs.running_for(app)
@@ -6553,7 +6556,8 @@ class Model:
                              "--for", ",".join(dict.fromkeys(s.argv[1] for s in steps if len(s.argv) > 1)), *agent_flag],
                "retries": [], "choices": {} if preview else dict(cfg.choices),
                "placement": cfg.placement if ACTIONS[name].definition else "",
-               "snapshot": str(cfg.snapshot or ""), "request": str(cfg.request or "")}
+               "snapshot": str(cfg.snapshot or ""), "request": str(cfg.request or ""),
+               "network": bool(cfg.network) and name in NETWORK_ACTIONS and not preview}
         uv = self.finder.find("uv") if self.finder is not None else None
         if uv is not None and not uv.path and job["steps"]:
             # the al tool starts through uv (its shebang): without it no step can run; say so at once
@@ -8957,6 +8961,7 @@ class ActionConfig:
     snapshot: str = ""                                       # restore: the snapshot id (checked against SNAPSHOT_ID)
     request: str = ""                                        # improve: what to change, in plain words
     layer: Path | None = None                                # restore: the layer, when the scan no longer sees one
+    network: bool = False                                    # create and adopt: scout runs with --network
 
 
 # What the start form may send as `choices` (KEY → allowed values, a comma-separated list of them, or a
@@ -9101,10 +9106,12 @@ def _steps_scout(e: RepoEntry, c: ActionConfig, docs: Path) -> list[Step]:
 
 def _steps_create(e: RepoEntry, c: ActionConfig, docs: Path) -> list[Step]:
     """Create and adopt run the same sequence as `al create` / `al adopt-all` (tools/al_create.py; a test
-    keeps the two equal): init, scout, adopt (a no-op without an agent setup), author, gen, check, result."""
+    keeps the two equal): init, scout, adopt (a no-op without an agent setup), author, gen, check, result.
+    With `c.network` scout gets `--network`, where `al_create.sequence(scout_flags=["--network"])` puts it."""
     al, app, layer = str(c.al), os.path.realpath(e.path), str(layer_of(e, c.placement))
     return [Step("init", [al, "init", app, *(["--in-repo"] if c.placement == "inside" else [])], None, 300),
-            Step("scout", [al, "scout", app, "--into", layer, *_agent_flag(c), "--raw"], None, 1800, "agent"),
+            Step("scout", [al, "scout", app, "--into", layer, *_agent_flag(c), *(["--network"] if c.network else []), "--raw"],
+                 None, 1800, "agent"),
             Step("adopt", [al, "adopt", layer, "--app", app], None, 600),
             Step("author", [al, "author", layer, *c.author_flags, "--raw", *_choice_args(c.choices)], None, 3600, "agent"),
             Step("gen", [al, "gen", layer], None, 600), Step("check", [al, "check", layer], None, 600),
@@ -9443,7 +9450,7 @@ def job_summary(job: dict[str, Any]) -> dict[str, Any]:
             "reason": job.get("reason") or "", "created": parse_time(job.get("created")),
             "started": parse_time(job.get("started")), "ended": parse_time(job.get("ended")),
             "layer": job.get("layer_display") or "", "repo_dir": job.get("repo_dir") or "",
-            "placement": job.get("placement") or "",
+            "placement": job.get("placement") or "", "network": bool(job.get("network")),
             "steps": [{"name": s.get("name"), "display": s.get("display"), "status": s.get("status"), "exit": s.get("exit"),
                        "doc": s.get("doc"), "started": parse_time(s.get("started")), "ended": parse_time(s.get("ended")),
                        "reason": s.get("reason") or ""}
@@ -11883,7 +11890,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _action(self) -> None:
         """POST /api/action {"repo": KEY, "action": NAME[, "confirm": NONCE][, "placement": P]}: an
-        allow-listed al action."""
+        allow-listed al action; for create or adopt "network": true to let scout's build and test use the
+        network."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -11896,9 +11904,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(400, "expected a JSON object")
         usage = ('expected {"repo": KEY, "action": NAME}, and "confirm": NONCE to confirm a preview, for create, adopt '
                  'or reauthor "choices": {KEY: VALUE}, for create or adopt "placement": "beside" | "inside", for '
-                 'restore "snapshot": ID and for improve "request": TEXT; nothing else')
+                 'restore "snapshot": ID and for improve "request": TEXT, for create or adopt "network": true to let '
+                 "scout's build and test use the network; nothing else")
         if not isinstance(request, dict) or not set(request) <= ACTION_KEYS or not {"repo", "action"} <= set(request) \
-                or not all(isinstance(v, str) for k, v in request.items() if k != "choices"):
+                or not all(isinstance(v, str) for k, v in request.items() if k not in ("choices", "network")):
             return self._error(400, usage)
         if request["action"] not in ACTIONS:
             return self._error(400, "unknown action")
@@ -11918,6 +11927,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, f"placement is for {' and '.join(PLACEMENT_ACTIONS)} only")
             if placement not in PLACEMENTS:
                 return self._error(400, f"placement: one of {', '.join(PLACEMENTS)}")
+        network = request.get("network")
+        if network is not None:
+            if not isinstance(network, bool):
+                return self._error(400, usage)
+            if request["action"] not in NETWORK_ACTIONS:
+                return self._error(400, f"network is for {' and '.join(NETWORK_ACTIONS)} only")
         param = ACTIONS[request["action"]].param
         snapshot = request.get("snapshot")
         if snapshot is not None and param != "snapshot":
@@ -11946,7 +11961,8 @@ class Handler(BaseHTTPRequestHandler):
         if entry is None:
             return self._error(404, "unknown repository")
         status, answer = model.start_action(entry, request["action"], request.get("confirm") or None, choices,
-                                             placement, snapshot=snapshot or "", request=wanted or "")
+                                             placement, snapshot=snapshot or "", request=wanted or "",
+                                             network=bool(network))
         return self._json(answer, status)
 
     def _retry(self) -> None:
