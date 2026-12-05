@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Sketch pad</title>
+<link rel="icon" href="data:,">
+<style>
+  body { font-family: sans-serif; margin: 24px; background: #fafafa; color: #222; }
+  #pad { border: 1px solid #888; background: #fff; display: block; cursor: crosshair; }
+  #out { min-height: 1.4em; }
+  #out.done { color: #0a6b2d; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Sketch pad</h1>
+<canvas id="pad" width="600" height="300"></canvas>
+<p id="out"></p>
+<button id="clear" type="button">Clear</button>
+<script>
+(function () {
+  var pad = document.getElementById("pad");
+  var out = document.getElementById("out");
+  var ctx = pad.getContext("2d");
+  var drawing = false;
+  var points = 0;
+  function at(event) {
+    var box = pad.getBoundingClientRect();
+    return { x: event.clientX - box.left, y: event.clientY - box.top };
+  }
+  pad.addEventListener("mousedown", function (event) {
+    var p = at(event);
+    drawing = true;
+    points = 1;
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "#1f6feb";
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y);
+  });
+  pad.addEventListener("mousemove", function (event) {
+    if (!drawing) { return; }
+    var p = at(event);
+    points += 1;
+    ctx.lineTo(p.x, p.y);
+    ctx.stroke();
+  });
+  window.addEventListener("mouseup", function () {
+    if (!drawing) { return; }
+    drawing = false;
+    out.textContent = "drawn " + points + " points";
+    out.classList.add("done");
+  });
+  document.getElementById("clear").addEventListener("click", function () {
+    ctx.clearRect(0, 0, pad.width, pad.height);
+    out.textContent = "";
+    out.classList.remove("done");
+  });
+})();
+</script>
+</body>
+</html>

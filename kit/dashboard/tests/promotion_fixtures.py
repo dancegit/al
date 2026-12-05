@@ -171,3 +171,90 @@ def deliver(layer: Path, adw_id: str, name: str, prompt: str, criteria: list[str
     (mock / "build.json").write_text(json.dumps({"files": {name: f"{name.split('.')[0].upper()} = 1\n"}}))
     done = script(layer, "adw_demo.py", prompt, "--class", "feature", "--adw-id", adw_id)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+CHAPTERS_MD = ("# Review video: chapters\n\n| # | Start | Chapter | Kind | Source | Assertions |\n|---|---|---|---|---|---|\n"
+               "| 1 | 0:00 | Add a cart | browser | run 0000c001 | 2/2 |\n"
+               "| 2 | 0:00 | Add search | note | run 0000c002 | – |\n"
+               "| 3 | 0:00 | Add login | note | run 0000c003 | – |\n\n"
+               "## Notes\n\n- `run 0000c002` Add search — assertion failed: (output \"3 found\") is not in the output\n"
+               "- `run 0000c003` Add login — No visual change.\n\n"
+               "## No visual change\n\n- `abc1234` Merge the cart\n- `def5678` Tidy the imports\n")
+NOT_IN_THE_OUTPUT = 'assertion failed: (output "3 found") is not in the output'
+
+
+def add_review_video(site: dict, *, required: bool = False, video: str = "review.webm") -> dict:
+    """What `al demo … --promotion ID` and the promotion's `review-video` step leave for the open
+    promotion of `site`: artefacts/<run>/review-video/ with a short real video (tests/data/tiny.webm.b64,
+    decoded), chapters.json (three chapters), chapters.md and a version 2 manifest (one scene recorded
+    by the demo-author with two assertions, one the recipe wanted recorded that became a note with the
+    reason, one note; two commits in no change); `reviewVideo` on the layer's promotion; the step in
+    the run's definition and `promotion.review_video` in its state. Every name is invented.
+    → {dir, file, sha256, manifest}."""
+    import hashlib
+
+    layer, run = site["layer"], site["run"]
+    relative = f"artefacts/{run}/review-video"
+    folder = layer / relative
+    folder.mkdir(parents=True, exist_ok=True)
+    target = _attach(layer, "tiny.webm.b64", f"{relative}/{video}")
+    sha = hashlib.sha256(target.read_bytes()).hexdigest()
+    chapters = [{"n": 1, "start": 0, "seconds": 0.1, "title": "Add a cart", "scene": "0000c001", "kind": "browser",
+                 "source": {"by": "run", "ref": "0000c001"}, "assertions": {"passed": 2, "of": 2}},
+                {"n": 2, "start": 0.1, "seconds": 0.1, "title": "Add search", "scene": "0000c002", "kind": "note",
+                 "source": {"by": "run", "ref": "0000c002"}, "assertions": {"passed": 0, "of": 0}},
+                {"n": 3, "start": 0.2, "seconds": 0.1, "title": "Add login", "scene": "0000c003", "kind": "note",
+                 "source": {"by": "run", "ref": "0000c003"}, "assertions": {"passed": 0, "of": 0}}]
+    (folder / "chapters.json").write_text(json.dumps({"video": video, "seconds": 0.3, "title_seconds": 0,
+                                                      "chapters": chapters}, indent=2))
+    (folder / "chapters.md").write_text(CHAPTERS_MD)
+
+    def scene(name: str, title: str, **more) -> dict:
+        return {"name": name, "by": "run", "ref": name, "title": title, "klass": "feature", "kind": "note",
+                "wanted": "note", "rule": None, "status": "note", "why": "", "note": "No visual change.",
+                "author": {"by": "none", "attempts": 0, "model": ""}, "sources": [{"what": "diff", "paths": ["login.py"]}],
+                "commits": ["abc1234"], "start": 0, "card_seconds": 0.1, "seconds": 0, "file": "", "sha256": "",
+                "script": f"scripts/{name}.json", "assertions": [], **more}
+
+    manifest = {
+        "version": 2, "layer": "shop", "from": "sprint", "to": "main", "from_branch": SPRINT, "to_branch": "main",
+        "promotion": run, "tree": "export", "range": {"base": "0" * 40, "head": "1" * 40, "commits": 5},
+        "status": "passed", "title_seconds": 0,
+        "video": {"file": video, "sha256": sha, "bytes": target.stat().st_size, "seconds": 0.3, "frames": 3,
+                  "width": 1280, "height": 720},
+        "scenes": [
+            scene("0000c001", "Add a cart", kind="browser", wanted="browser", rule=0, status="recorded", note="",
+                  author={"by": "agent", "attempts": 1, "model": "model-x"},
+                  sources=[{"what": "spec", "path": "specs/plan-0000c001.md", "sha256": "a" * 64},
+                           {"what": "hint", "text": "Interaction: click Add. Where: the shop page. Result: the cart counts 1."},
+                           {"what": "tests", "paths": ["tests/e2e/cart.spec.js"]},
+                           {"what": "diff", "paths": ["cart.py"]}],
+                  seconds=0.1, file="scenes/0000c001.mp4", sha256="b" * 64,
+                  assertions=[{"that": "visible", "value": ".cart", "ok": True}, {"that": "text", "value": "1 item", "ok": True}]),
+            scene("0000c002", "Add search", wanted="terminal", rule=1, why=NOT_IN_THE_OUTPUT,
+                  note="Not recorded: assertion failed: (output \"3 found\") is not in the output",
+                  author={"by": "agent", "attempts": 2, "model": "model-x"}, start=0.1,
+                  sources=[{"what": "diff", "paths": ["search.py"]}],
+                  assertions=[{"that": "exit", "value": 0, "ok": True}, {"that": "output", "value": "3 found", "ok": False}]),
+            scene("0000c003", "Add login", start=0.2)],
+        "notes": [{"commit": "abc1234", "subject": "Merge the cart", "note": "no visual change"},
+                  {"commit": "def5678", "subject": "Tidy the imports", "note": "no visual change"}],
+        "chapters": "chapters.json", "built_at": "2026-11-20T10:00:00+00:00"}
+    (folder / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True))
+    ir_path = layer / "agentic-layer.json"
+    data = json.loads(ir_path.read_text())
+    data["promotions"][0]["reviewVideo"] = "required" if required else "advisory"
+    ir_path.write_text(json.dumps(data, indent=1))
+    state_path = layer / "agents" / run / "state.json"
+    state = json.loads(state_path.read_text())
+    state["promotion"]["review_video"] = {
+        "required": required, "status": "passed", "why": "", "dir": relative, "video": f"{relative}/{video}",
+        "sha256": sha, "seconds": 0.3, "scenes": 1, "note_scenes": 2,
+        "degraded": [{"name": "0000c002", "why": NOT_IN_THE_OUTPUT}], "notes": 2,
+        "chapters_md": f"{relative}/chapters.md", "manifest": f"{relative}/manifest.json"}
+    steps = (state.get("definition") or {}).get("steps") or []
+    if steps and not any(s.get("name") == "review-video" for s in steps):
+        at = next((i for i, s in enumerate(steps) if s.get("name") == "checks"), 0) + 1
+        steps.insert(at, {"kind": "promote", "name": "review-video", "action": "review-video"})
+    state_path.write_text(json.dumps(state, indent=2))
+    return {"dir": relative, "file": f"{relative}/{video}", "sha256": sha, "manifest": manifest}

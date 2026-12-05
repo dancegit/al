@@ -1305,6 +1305,75 @@
     "tokenEnv": ""
   },
   "delivery": null,
+  "demo": {
+    "assertions": [
+      "visible",
+      "text",
+      "exit",
+      "output"
+    ],
+    "fixture": "",
+    "focus": [
+      "The demo site is built by tools/showcase/demo_site.py: its docstring lists the layers, run ids and routes.",
+      "Take routes and selectors from kit/dashboard/tests/test_browser_*.py; start a browser scene with (wait-for #:selector \"#conn.conn-live\").",
+      "A terminal scene may only read: tools/al --help, tools/al explain, tools/al check or tools/al compile on racket/al/examples."
+    ],
+    "maxScenes": 8,
+    "programs": [
+      "tools/al",
+      "racket"
+    ],
+    "readyTimeout": 180,
+    "require": false,
+    "rules": [
+      {
+        "classes": [],
+        "hint": "",
+        "kind": "browser",
+        "paths": [
+          "kit/dashboard/static/**",
+          "kit/dashboard/dashboard.py"
+        ]
+      },
+      {
+        "classes": [],
+        "hint": "Show the command or the compiler sentence the change adds, on racket/al/examples.",
+        "kind": "terminal",
+        "paths": [
+          "tools/al",
+          "tools/al_*.py",
+          "racket/al/**"
+        ]
+      },
+      {
+        "classes": [],
+        "hint": "",
+        "kind": "note",
+        "paths": [
+          "kit/runtime/**",
+          "tests/**",
+          "docs/**"
+        ]
+      }
+    ],
+    "scenes": [],
+    "start": "uv run --quiet tools/showcase/demo_site.py --work {work} --port {port}",
+    "steps": [
+      "navigate",
+      "click",
+      "drag",
+      "type",
+      "key",
+      "wait-for",
+      "pause",
+      "run"
+    ],
+    "url": "http://127.0.0.1:{port}/",
+    "viewport": [
+      1280,
+      720
+    ]
+  },
   "description": "Agentic layer for al, the generator of agentic layers",
   "environments": [
     {
@@ -1486,6 +1555,7 @@
         "acceptance",
         "forge-ci"
       ],
+      "reviewVideo": "advisory",
       "tag": "",
       "to": "main",
       "version": null

@@ -634,6 +634,29 @@ table.tools .why { padding: 4px 8px; }
 .promotion-actions button.refuse { border-color: var(--bad, #e06c6c); }
 .promotion-actions button.approve, .promotion-actions button.accept { border-color: var(--ok, #59b26a); }
 .promotion-decisions ul { margin: .3rem 0 0 1.2rem; padding: 0; }
+/* the review video of a promotion: player, chapters that seek, the scenes and what they were generated from */
+.review-video { border: 1px solid var(--line, #2a3140); border-radius: 8px; padding: .5rem .7rem; margin: .6rem 0; }
+.review-video .card-head h3 { margin: 0 .4rem 0 0; font-size: 1rem; }
+.review-video-body { display: grid; grid-template-columns: minmax(0, 3fr) minmax(12rem, 1fr); gap: .7rem; align-items: start; margin: .5rem 0; }
+.review-video-player { width: 100%; max-height: 420px; background: #000; border-radius: 6px; display: block; }
+.review-video-chapters { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; max-height: 420px; overflow: auto; }
+.review-video-chapters .chapter { display: flex; gap: .5rem; width: 100%; text-align: left; font: inherit; padding: .25rem .45rem; cursor: pointer;
+  background: var(--panel-3); color: var(--text-2); border: 1px solid var(--line, #2a3140); border-radius: 6px; }
+.review-video-chapters .chapter:hover:not(:disabled) { border-color: var(--accent); }
+.review-video-chapters .chapter.k-note { opacity: .8; }
+.review-video-chapters .chapter-title { overflow-wrap: anywhere; }
+.review-video-scenes { list-style: none; margin: .4rem 0 0; padding: 0; display: flex; flex-direction: column; gap: .35rem; }
+.review-video-scene .scene-head { display: flex; flex-wrap: wrap; gap: .45rem; align-items: baseline; }
+.review-video-scene .scene-title { font-weight: 600; overflow-wrap: anywhere; }
+.review-video-scene .scene-why { font-style: italic; margin: .1rem 0 0 .2rem; color: var(--waiting); overflow-wrap: anywhere; }
+.review-video-scene ul.proof { list-style: none; margin: .1rem 0 0 .4rem; padding: 0; font-size: .85em; }
+.review-video-scene ul.proof li.ok { color: var(--ok, #59b26a); }
+.review-video-scene ul.proof li.bad { color: var(--bad, #e06c6c); }
+.review-video-scene .scene-from { margin-left: .2rem; font-size: .85em; }
+.review-video-notes { margin-top: .4rem; }
+.review-video-notes ul { margin: .3rem 0 0 1.2rem; padding: 0; }
+.review-video button.review-video-reviewed { border-color: var(--ok, #59b26a); }
+@media (max-width: 900px) { .review-video-body { grid-template-columns: 1fr; } }
 .promotions-section .promotion-row { display: flex; align-items: center; gap: .5rem; padding: .3rem 0; flex-wrap: wrap; }
 /* Job: outcome card, steps row, a step's activity (journal or log), the author's report */
 .run-head .why.brief { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 4px 8px; }

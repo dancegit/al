@@ -509,6 +509,19 @@ A layer with stages (`(delivery …)` or `(stage …)`) has promotions (`al prom
   state (`open`, `merged`, `closed`; on a forge refreshed through the layer's runtime) and what the last
   cycle did (`opened`, `updated`, `adopted`, …). It comes from `agents/requests/<from>-<to>.json` and the
   run's `state.json`; al never merges it.
+- **The review video** of a promotion (a layer with a `(demo …)` recipe; `al demo`, "The demo video of a
+  promotion" in `docs/GUIDE.md`) is a panel on the promotion card: a player, the chapter list (a click
+  seeks), each scene with `✓ recorded` or `note`, its assertions with their results, why a scene is a note,
+  what it was generated from (`generated from: spec, hint, tests` and `by: demo-author`), and the commits
+  in no change. A badge says `advisory`, `required: not reviewed yet` or `reviewed by NAME`; **Mark
+  reviewed** records, with your name, that you watched exactly this file (`decision: reviewed`, below). The
+  run's graph has the node `review-video`. Everything comes from the promotion's own folder
+  `artefacts/<id>/review-video/` (`manifest.json`, `chapters.json`, the video): the manifest is read
+  through the same check as every served file, the video's name must be a plain `*.mp4` or `*.webm` in
+  that folder and not a symbolic link, and a manifest that names anything else gives no player and the
+  line "the manifest names a file outside the promotion's folder". A source path that is absolute or has
+  `..` is not shown. The video itself is served by `/files/` like every artefact, with `Range`; titles,
+  reasons and commit subjects are set as text.
 - The run card and the runs list carry a badge: `promote sprint → main · 3 changes · waiting for approval`.
 - The pack page is served inline as `text/html` under `Content-Security-Policy: sandbox allow-same-origin;
   default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'`: it may show its own
@@ -924,6 +937,11 @@ characters, `by` is 1–80 printable characters on one line, a comment at most 2
 shell, the dashboard's token not passed on, a 60 s limit) does the rest; a layer without it (no stages, or
 generated before promotions) answers 409 "run `al gen`".
 
+`decision` is `accept`, `refuse`, `approve` or `reviewed`. `reviewed` is the mark of the promotion's review
+video: it takes no change and no `then` (400 "reviewed is for the review video: no changes, no then"), and
+the layer's script refuses it when there is no video to mark. The line it writes carries the video's
+sha256, and the card shows `reviewed by NAME` only for the file that is there now.
+
 ### `GET /api/startable`, `GET /api/layer`: what a layer can run
 
 Both are built from the registry (`load_registry`), so they list the same things. `GET
@@ -1279,7 +1297,13 @@ confirmation; with `AL_DASHBOARD_SHOTS=DIR` it saves `start-form.png`, `start-co
 `start-run.png` to DIR. `tests/test_browser_promotion.py` (Chrome) checks the promotion card, the pack
 page and the layer page's Promotions section; with `AL_DASHBOARD_SHOTS=DIR` it saves
 `promotion-card.png`, `promotion-refused.png`, `promotion-pack.png` and `promotion-layer.png` (the
-layer page's Promotions section with its buttons) to DIR.
+layer page's Promotions section with its buttons) to DIR. `tests/test_promotion_review_video.py` (HTTP) checks
+the review video's model, that the video is served with ranges from the promotion's folder only, path
+traversal, a hostile manifest and the `reviewed` mark; `tests/test_browser_promotion_review_video.py`
+(Chrome) plays the video, seeks by a chapter, reads the scene list and marks it reviewed; with
+`AL_DASHBOARD_SHOTS=DIR` it saves `promotion-review-video.png` and `promotion-review-video-reviewed.png`
+to DIR (`tests/promotion_fixtures.py` `add_review_video` builds the folder; the video is
+`tests/data/tiny.webm.b64`, decoded).
 
 `tests/settle_fixtures.py` builds the runs-list scenario as code: an invented application `orchard/` with
 real git history and its layer `orchard.al/` with 27 runs (five merged, three squash-merged, two

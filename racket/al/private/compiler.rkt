@@ -719,6 +719,267 @@
     (fail "~a: #:max-miss-percent must be 0–100 (got ~a)" who (hash-ref t 'maxMissPercent)))
   t)
 
+;; --- (demo …): the demo video of a promotion ------------------------------------------------
+
+(define demo-step-list "navigate, click, drag, type, key, wait-for, pause (browser) and run (terminal)")
+(define demo-assertion-list "visible, text (browser) and exit, output (terminal)")
+(define demo-loopback-rx #px"^https?://(127\\.0\\.0\\.1|localhost)(:([0-9]{1,5}|\\{port\\}))?([/?#].*)?$")
+
+;; One line of at most LIMIT characters.
+(define (check-demo-line who kw v limit)
+  (when (or (> (string-length v) limit) (regexp-match? #rx"[\r\n]" v))
+    (fail "~a: ~a must be one line of at most ~a characters (got ~a)" who kw limit (string-length v))))
+
+;; A step (VERB arg … #:k v …) of a KIND scene → the demo-step record with `do`.
+(define (compile-demo-step s who kind)
+  (unless (and (list? s) (pair? s) (symbol? (car s)))
+    (fail "~a: bad step ~s; steps are ~a" who s demo-step-list))
+  (define verb (car s))
+  ;; positional arguments, the shape shown in an error, keywords that may be written
+  (define-values (pos-kws shape allowed)
+    (case verb
+      [(navigate) (values '(#:text) "(navigate \"PATH\" [#:caption \"…\"])" '(caption))]
+      [(click) (values '(#:selector) "(click \"SELECTOR\" [#:caption \"…\"])" '(caption))]
+      [(drag) (values '(#:selector #:points) "(drag \"SELECTOR\" ((X Y) (X Y) …) [#:caption \"…\"])" '(caption))]
+      [(type) (values '(#:selector #:text) "(type \"SELECTOR\" \"TEXT\" [#:caption \"…\"])" '(caption))]
+      [(key) (values '(#:text) "(key \"NAME\" [#:caption \"…\"])" '(caption))]
+      [(wait-for) (values '() "(wait-for #:selector \"S\" | #:text \"T\" [#:timeout N] [#:caption \"…\"])"
+                          '(selector text timeout caption))]
+      [(pause) (values '(#:seconds) "(pause SECONDS [#:caption \"…\"])" '(caption))]
+      [(run) (values '(#:text) "(run \"COMMAND\" [#:exit N] [#:caption \"…\"])" '(exit caption))]
+      [else (fail "~a: unknown step ~a; steps are ~a" who verb demo-step-list)]))
+  (define step-kind (if (eq? verb 'run) "terminal" "browser"))
+  (unless (equal? kind step-kind)
+    (if (equal? kind "note")
+        (fail "~a: a note scene has no steps and no assertions: it is a card with #:note" who)
+        (fail "~a: (~a …) is a step of a ~a scene; this is a ~a scene, whose steps are ~a" who verb step-kind kind
+              (if (equal? kind "browser") "navigate, click, drag, type, key, wait-for and pause" "(run \"COMMAND\") only"))))
+  (define swho (format "~a (~a …)" who verb))
+  (define-values (pos kws) (split-kwargs (cdr s) swho))
+  (unless (= (length pos) (length pos-kws))
+    (fail "~a: expected ~a, got ~s" who shape s))
+  (define fields (rec-fields 'demo-step))
+  ;; only the keywords of this verb may be written: the "unknown field" sentence over that subset
+  (compile-fields (filter (lambda (f) (memq (field-name f) allowed)) fields) kws swho)
+  (define st
+    (compile-fields fields (append (map cons pos-kws pos) kws) swho
+                    #:init (hasheq 'do (symbol->string verb))))
+  (check-demo-line swho '#:caption (hash-ref st 'caption) 90)
+  (define (non-empty key what)
+    (when (string=? (string-trim (hash-ref st key)) "")
+      (fail "~a: ~a is empty; expected ~a" swho what shape)))
+  (case verb
+    [(navigate)
+     (define t (hash-ref st 'text))
+     (when (and (regexp-match? #px"^[A-Za-z][A-Za-z0-9+.-]*:" t) (not (regexp-match? demo-loopback-rx t)))
+       (fail "~a: navigate stays on 127.0.0.1 or localhost: give a path such as \"/#/page\" or a loopback URL (got ~s)" swho t))]
+    [(click) (non-empty 'selector "the selector")]
+    [(type) (non-empty 'selector "the selector")]
+    [(key) (non-empty 'text "the key name")]
+    [(run) (non-empty 'text "the command")]
+    [(drag)
+     (non-empty 'selector "the selector")
+     (define pts (hash-ref st 'points))
+     (for ([pt (in-list pts)])
+       (unless (and (= (length pt) 2) (andmap (lambda (n) (>= n 0)) pt))
+         (fail "~a: a point is (X Y), two integers ≥ 0 (got ~s)" swho pt)))
+     (when (< (length pts) 2)
+       (fail "~a: drag needs at least two (X Y) points: where the mouse is pressed and where it is released (got ~a)"
+             swho (length pts)))]
+    [(wait-for)
+     (define given (filter (lambda (k) (not (string=? (hash-ref st k) ""))) '(selector text)))
+     (unless (= (length given) 1)
+       (fail "~a: wait-for takes exactly one of #:selector and #:text (got ~a)" swho
+             (if (null? given) "neither" "both")))
+     (unless (<= 1 (hash-ref st 'timeout) 300)
+       (fail "~a: #:timeout must be 1–300 seconds (got ~a)" swho (hash-ref st 'timeout)))]
+    [(pause)
+     (define sec (hash-ref st 'seconds))
+     (unless (and (> sec 0) (<= sec 30))
+       (fail "~a: pause must be above 0 and at most 30 seconds (got ~a)" swho sec))])
+  st)
+
+;; An assertion (visible "S") | (text "T") | (exit N) | (output "T") of a KIND scene.
+(define (compile-demo-expect e who kind)
+  (unless (and (list? e) (pair? e) (symbol? (car e)))
+    (fail "~a: bad assertion ~s; assertions are ~a" who e demo-assertion-list))
+  (define head (car e))
+  (define-values (kw shape)
+    (case head
+      [(visible) (values '#:selector "(visible \"SELECTOR\")")]
+      [(text) (values '#:text "(text \"TEXT\")")]
+      [(exit) (values '#:code "(exit N)")]
+      [(output) (values '#:text "(output \"TEXT\")")]
+      [else (fail "~a: unknown assertion ~a; assertions are ~a" who head demo-assertion-list)]))
+  (define expect-kind (if (memq head '(visible text)) "browser" "terminal"))
+  (unless (equal? kind expect-kind)
+    (if (equal? kind "note")
+        (fail "~a: a note scene has no steps and no assertions: it is a card with #:note" who)
+        (fail "~a: (~a …) is an assertion of a ~a scene; this is a ~a scene, whose assertions are ~a" who head expect-kind kind
+              (if (equal? kind "browser") "visible and text" "exit and output"))))
+  (unless (= (length e) 2) (fail "~a: expected ~a, got ~s" who shape e))
+  (define ewho (format "~a (~a …)" who head))
+  (define ex (compile-fields (rec-fields 'demo-expect) (list (cons kw (cadr e))) ewho
+                             #:init (hasheq 'that (symbol->string head))))
+  (when (and (not (eq? head 'exit)) (string=? (hash-ref ex (if (eq? head 'visible) 'selector 'text)) ""))
+    (fail "~a: expected ~a with words in it, got ~s" who shape e))
+  (when (and (eq? head 'exit) (not (<= 0 (hash-ref ex 'code) 255)))
+    (fail "~a: an exit code is 0–255 (got ~a)" ewho (hash-ref ex 'code)))
+  ex)
+
+;; A pinned scene of the recipe RECIPE (its compiled #:fields): held to the recipe's #:steps,
+;; #:assertions and #:programs like a generated script; the launch is the recipe's.
+(define (compile-demo-scene x recipe)
+  (define name (symbol->string (cadr x)))
+  (define who (format "(demo …) scene ~a" name))
+  (define-values (pos kws) (split-kwargs (cddr x) who))
+  (define (sub head)
+    (define found (filter (lambda (p) (and (pair? p) (eq? (car p) head))) pos))
+    (when (> (length found) 1) (fail "~a: (~a …) is given twice; write one" who head))
+    (cond [(null? found) #f]
+          [(list? (car found)) (cdar found)]
+          [else (fail "~a: unexpected ~s; a scene holds #:fields, (steps …) and (expect …)" who (car found))]))
+  (for ([p (in-list pos)])
+    (unless (and (pair? p) (memq (car p) '(steps expect)))
+      (fail "~a: unexpected ~s; a scene holds #:fields, (steps …) and (expect …)" who p)))
+  (define steps-form (sub 'steps))
+  (define expect-form (sub 'expect))
+  (define sc (compile-fields (rec-fields 'demo-scene) kws who #:init (hasheq 'name name)))
+  (define kind (hash-ref sc 'kind))
+  (define (given? k) (not (string=? (string-trim (hash-ref sc k)) "")))
+  ;; every scene: the title, the source
+  (unless (given? 'shows) (fail "~a: #:shows is empty; say in one line what the scene shows" who))
+  (check-demo-line who '#:shows (hash-ref sc 'shows) 64)
+  (check-demo-line who '#:note (hash-ref sc 'note) 90)
+  (define src (hash-ref sc 'source))
+  (define ref (hash-ref src 'ref))
+  (case (hash-ref src 'by)
+    [("run") (unless (regexp-match? #px"^[0-9a-f]{8}$" ref)
+               (fail "~a: #:source (run \"ID\") takes a run id of 8 hexadecimal characters, e.g. (run \"0a1b2c3d\") (got ~s)" who ref))]
+    [("pr") (unless (regexp-match? #px"^[0-9]+$" ref)
+              (fail "~a: #:source (pr \"N\") takes the number in digits, e.g. (pr \"42\") (got ~s)" who ref))])
+  ;; per kind: what it needs of the recipe and what it has not
+  (case kind
+    [("note")
+     (when (or steps-form expect-form)
+       (fail "~a: a note scene has no steps and no assertions: it is a card with #:note" who))
+     (unless (given? 'note)
+       (fail "~a: a note scene needs #:note, the sentence under the title" who))]
+    [else (check-demo-kind who kind recipe)])
+  (define steps (for/list ([s (in-list (or steps-form '()))]) (compile-demo-step s who kind)))
+  (define expects (for/list ([e (in-list (or expect-form '()))]) (compile-demo-expect e who kind)))
+  (for ([st (in-list steps)])
+    (define verb (hash-ref st 'do))
+    (unless (member verb (hash-ref recipe 'steps))
+      (fail "~a: step ~a is not among the recipe's #:steps (~a)" who verb (string-join (hash-ref recipe 'steps) ", ")))
+    (when (equal? verb "run")
+      (define swho (format "~a (run …)" who))
+      (define words (string-split (hash-ref st 'text)))
+      (for ([w (in-list words)])
+        (when (or (member w demo-shell-operators) (regexp-match? #rx"^[$][(]|`" w))
+          (fail "~a: a command is one program with its arguments, no shell operators (got `~a`)" swho w)))
+      (unless (member (car words) (hash-ref recipe 'programs))
+        (fail "~a: `~a` is not one of the recipe's #:programs (~a)" swho (car words)
+              (string-join (hash-ref recipe 'programs) ", ")))))
+  (for ([ex (in-list expects)])
+    (unless (member (hash-ref ex 'that) (hash-ref recipe 'assertions))
+      (fail "~a: assertion ~a is not among the recipe's #:assertions (~a)" who (hash-ref ex 'that)
+            (string-join (hash-ref recipe 'assertions) ", "))))
+  (unless (equal? kind "note")
+    (when (null? steps)
+      (fail "~a: a ~a scene needs at least one step: ~a" who kind
+            (if (equal? kind "browser") "(steps (navigate \"/\") …)" "(steps (run \"COMMAND\"))")))
+    (when (null? expects)
+      (fail "~a: a ~a scene needs at least one assertion, so the video proves something: ~a" who kind
+            (if (equal? kind "browser")
+                "(expect (visible \"SELECTOR\") (text \"TEXT\"))"
+                "(expect (exit 0) (output \"TEXT\"))"))))
+  (hash-set* sc 'steps steps 'expect expects))
+
+(define demo-shell-operators '(";" "|" "&" "&&" "||" ">" "<" ">>"))
+
+;; What a scene of KIND (browser | terminal) needs of the recipe; WHO is the rule or the pinned scene.
+(define (check-demo-kind who kind recipe)
+  (define (has? key . names) (andmap (lambda (n) (member n (hash-ref recipe key))) names))
+  (define (any? key . names) (ormap (lambda (n) (member n (hash-ref recipe key))) names))
+  (case kind
+    [("browser")
+     (when (string=? (string-trim (hash-ref recipe 'url)) "")
+       (fail "~a: a browser scene needs #:url, the address opened first, e.g. (demo #:url \"http://127.0.0.1:{port}/\" …)" who))
+     (unless (has? 'steps "navigate" "wait-for")
+       (fail "~a: a browser scene needs navigate and wait-for among #:steps (got ~a)" who
+             (string-join (hash-ref recipe 'steps) ", ")))
+     (unless (any? 'assertions "visible" "text")
+       (fail "~a: a browser scene needs visible or text among #:assertions" who))]
+    [("terminal")
+     (unless (has? 'steps "run")
+       (fail "~a: a terminal scene needs run among #:steps (got ~a)" who (string-join (hash-ref recipe 'steps) ", ")))
+     (when (null? (hash-ref recipe 'programs))
+       (fail "~a: a terminal scene needs at least one of #:programs, the programs a (run …) step may start, e.g. (demo #:programs (\"node\") …)" who))
+     (unless (any? 'assertions "exit" "output")
+       (fail "~a: a terminal scene needs exit or output among #:assertions" who))]
+    [else (void)]))
+
+;; (demo #:k v … (show KIND …) … [(scene NAME …) …]) → the recipe with its rules and pinned scenes,
+;; both in the order written.
+(define (compile-demo d)
+  (define who "(demo …)")
+  (define-values (pos kws) (split-kwargs (cdr d) who))
+  (define (rule? x) (and (list? x) (>= (length x) 2) (eq? (car x) 'show)))
+  (define (scene? x) (and (list? x) (>= (length x) 2) (eq? (car x) 'scene) (symbol? (cadr x))))
+  (for ([x (in-list pos)])
+    (unless (or (rule? x) (scene? x))
+      (fail "~a: unexpected ~s; a recipe holds #:fields, (show KIND …) rules and (scene NAME …)" who x)))
+  (define base (compile-fields (rec-fields 'demo) kws who))
+  ;; the recipe's own fields
+  (define url (hash-ref base 'url))
+  (define start? (not (string=? (string-trim (hash-ref base 'start)) "")))
+  (unless (string=? (string-trim url) "")
+    (unless (regexp-match? demo-loopback-rx url)
+      (fail "~a: #:url must be on 127.0.0.1 or localhost, e.g. \"http://127.0.0.1:{port}/\": the scenes are recorded on this machine (got ~s)" who url))
+    (when (and start? (not (regexp-match? #rx"{port}" url)))
+      (fail "~a: #:url needs {port} when #:start is given: the application is started on a free port" who)))
+  (define vp (hash-ref base 'viewport))
+  (unless (and (= (length vp) 2) (<= 320 (car vp) 1920) (<= 240 (cadr vp) 1080))
+    (fail "~a: #:viewport must be (WIDTH HEIGHT) within 320–1920 by 240–1080 (got ~s)" who vp))
+  (unless (<= 1 (hash-ref base 'readyTimeout) 600)
+    (fail "~a: #:ready-timeout must be 1–600 seconds (got ~a)" who (hash-ref base 'readyTimeout)))
+  (unless (<= 1 (hash-ref base 'maxScenes) 100)
+    (fail "~a: #:max-scenes must be 1–100 (got ~a)" who (hash-ref base 'maxScenes)))
+  (for ([p (in-list (hash-ref base 'programs))])
+    (unless (regexp-match? #px"^[^\\s;|&<>$`]+$" p)
+      (fail "~a: #:programs holds program names, one word each (got ~s)" who p)))
+  (for ([s (in-list (hash-ref base 'focus))])
+    (when (regexp-match? #rx"[\r\n]" s)
+      (fail "~a: a #:focus sentence must be one line (got ~s)" who s)))
+  ;; the rules, in the order written
+  (define rules
+    (for/list ([x (in-list (filter rule? pos))] [n (in-naturals 1)])
+      (define rwho (format "~a rule ~a (show ~a …)" who n (cadr x)))
+      (define-values (rpos rkws) (split-kwargs (cddr x) rwho))
+      (unless (null? rpos)
+        (fail "~a: unexpected ~s; a rule is (show KIND #:paths (GLOB …) #:classes (CLASS …) #:hint \"…\")" rwho (car rpos)))
+      (define r (compile-fields (rec-fields 'demo-rule) (cons (cons '#:kind (cadr x)) rkws) rwho))
+      (for ([g (in-list (hash-ref r 'paths))])
+        (when (outside-repository? g)
+          (fail "~a: #:paths glob ~s must be relative, without `..` or a leading `/`" rwho g)))
+      (when (regexp-match? #rx"[\r\n]" (hash-ref r 'hint))
+        (fail "~a: #:hint must be one line" rwho))
+      (check-demo-kind rwho (hash-ref r 'kind) base)
+      r))
+  ;; the pinned scenes
+  (define scene-forms (filter scene? pos))
+  (define dup (check-duplicates (map cadr scene-forms)))
+  (when dup (fail "~a: scene ~a is pinned twice; scene names are unique" who dup))
+  (define scenes (for/list ([x (in-list scene-forms)]) (compile-demo-scene x base)))
+  (for ([s (in-list scenes)] [i (in-naturals)])
+    (for ([other (in-list (take scenes i))])
+      (when (equal? (hash-ref s 'source) (hash-ref other 'source))
+        (fail "~a: scenes ~a and ~a are pinned to the same #:source (~a ~s); one scene per run or pull request" who
+              (hash-ref other 'name) (hash-ref s 'name)
+              (hash-ref (hash-ref s 'source) 'by) (hash-ref (hash-ref s 'source) 'ref)))))
+  (hash-set* base 'rules rules 'scenes scenes))
+
 ;; --- whole layer ------------------------------------------------------------------------
 
 ;; --- dashboard ----------------------------------------------------------------------------
@@ -773,8 +1034,9 @@
     (define hosts '())
     (define registry #f)
     (define testing #f)
+    (define demo #f)
     (define clause-heads
-      (append (map family-name (all-families)) '(codebase command hop expert adw stage delivery promotion host registry testing include)))
+      (append (map family-name (all-families)) '(codebase command hop expert adw stage delivery promotion host registry testing demo include)))
 
     (for ([c (in-list clauses)])
       (parameterize ([current-clause (car c)])
@@ -851,6 +1113,10 @@
            (when testing (fail "(testing …): only one (testing …) may be declared"))
            (hash-set! clause-of 'testing-clause (car c))
            (set! testing (compile-testing d))]
+          [(eq? (car d) 'demo)
+           (when demo (fail "(demo …): only one (demo …) may be declared"))
+           (hash-set! clause-of 'demo-clause (car c))
+           (set! demo (compile-demo d))]
           [(eq? (car d) 'adw) (set! adw-clauses (cons c adw-clauses))]
           [(eq? (car d) 'include) (fail include-unexpanded)]
           [else (fail "unknown clause (~a …); clauses are: ~a" (car d) (names clause-heads))])))
@@ -1156,6 +1422,9 @@
     ;; ---- delivery: stages and the cycle ----------------------------------------------------
     (define stage-list (reverse stages))
     (define (stage-by-name n) (findf (lambda (st) (equal? (hash-ref st 'name) n)) stage-list))
+    (when (and demo (null? stage-list))
+      (parameterize ([current-clause (hash-ref clause-of 'demo-clause #f)])
+        (fail "(demo …) needs declared stages: add (stage …) clauses or a (delivery PRESET …) clause")))
     (define (in-stage name thunk)
       (parameterize ([current-clause (hash-ref clause-of (cons 'stage name) #f)]) (thunk)))
     (define cyc (let ([c (opts 'cycle)]) (and (pair? c) (not (equal? (hash-ref (car c) 'kind) "none")) (car c))))
@@ -1317,7 +1586,7 @@
     (when (and (pair? promotions) (null? stage-list))
       (parameterize ([current-clause (hash-ref clause-of (cons 'promotion (hash-ref (last promotions) 'from)) #f)])
         (fail "(promotion …) needs declared stages: add (stage …) clauses or a (delivery PRESET …) clause")))
-    (define promotion-list
+    (define declared-or-default-promotions
       (for/list ([st (in-list stage-list)] #:unless (string=? (stage-next st) ""))
         (define name (hash-ref st 'name))
         (define declared (findf (lambda (pr) (equal? (hash-ref pr 'from) name)) promotions))
@@ -1330,6 +1599,12 @@
                                                          (list (cons '#:from name) (cons '#:to (stage-next st)))
                                                          (format "(promotion ~a -> ~a)" name (stage-next st))))
                         (hash-set (check-promotion defaults) 'origin "default"))))))
+    ;; with (demo …), every promotion says whether it needs a reviewed demo video
+    (define promotion-list
+      (if demo
+          (for/list ([pr (in-list declared-or-default-promotions)])
+            (hash-set pr 'reviewVideo (if (hash-ref demo 'require) "required" "advisory")))
+          declared-or-default-promotions))
     ;; a declared promotion out of the final stage is not in the list above: report it
     (for ([pr (in-list promotions)])
       (define st (stage-by-name (hash-ref pr 'from)))
@@ -1626,4 +1901,6 @@
                      'promotions promotion-list)))
     ;; no (testing …): exactly the IR of before (no testing key; every check runs its full form)
     (define ir* (if (null? toolchains) ir (hash-set ir 'toolchains toolchains)))
-    (if testing (hash-set ir* 'testing testing) ir*)))
+    (define ir** (if testing (hash-set ir* 'testing testing) ir*))
+    ;; no (demo …): exactly the IR of before (no demo key, no reviewVideo on a promotion)
+    (if demo (hash-set ir** 'demo demo) ir**)))

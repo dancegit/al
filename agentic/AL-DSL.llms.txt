@@ -18,6 +18,7 @@
   (stage NAME #:branch "…" #:from STAGE #:into STAGE …) …   ; where work is delivered, see record `stage`
   (delivery PRESET #:param value …)          ; at most one; stands for stage and cycle clauses, see Delivery presets
   (promotion FROM -> TO #:approval human …)   ; how a stage moves into the next (al promote)
+  (demo #:require #f #:start "…" #:url "…" (show KIND #:paths (…)) …)   ; at most one; the recipe of a promotion's demo video (al demo), see record `demo`
   (placement auto #:hosts (…) …)              ; at most one; where runs may execute, see family `placement`
   (include "FILE") …)                       ; more clauses from FILE, e.g. what `al adopt` wrote
 ```
@@ -90,6 +91,9 @@ pairs, e.g. `#:models ((fast "claude-haiku-5-5") (heavy "claude-fable-5-2" #:eff
 - (cmd … #:targeted T): T contains {tests}, {files} or {packages} and no other {…} placeholder; `path-map` in #:select needs #:path-map, `command` needs #:select-cmd (and #:select-cmd needs `command`), `coverage` needs #:record-coverage; #:max-targeted is at least 1; #:record-coverage other than none needs #:coverage-run and #:coverage-file; #:test-root, #:coverage-file and #:path-map patterns are relative, without `..` or a leading `/`, and path-map patterns use only {name} and {dir}.
 - (testing …) is declared at most once; #:escalate items are (paths G …), (diff-lines N), (files N), (lockfile), (layer), (unmapped), (class C …); #:batch items are (every N) and (after-hours H), N and H at least 1; an item and the field it stands for are not both given; #:max-miss-percent is 0–100.
 - Without (testing …) every check runs its full form. A zero-touch ADW (review auto with #:ship merge or deploy) whose runs can land on the final stage (no stages, or a class routed to the final stage) at a #:per-run depth other than full needs #:batch-every or #:batch-after-hours: the full suites must be proven per batch on that branch.
+- (demo …) is declared at most once and needs declared stages. A (show browser …) rule or a pinned browser scene needs #:url on 127.0.0.1 or localhost (with {port} when #:start is given) and the steps navigate and wait-for among #:steps; a (show terminal …) rule or a pinned terminal scene needs run among #:steps and at least one of #:programs. #:viewport is (WIDTH HEIGHT) within 320–1920 by 240–1080; #:ready-timeout is 1–600; #:max-scenes is 1–100; #:paths globs are relative, without `..` or a leading `/`; a #:hint and a #:focus sentence are one line.
+- A scene script, generated or pinned, has a kind, #:shows of at most 64 characters, steps and assertions: a browser scene uses navigate, click, drag, type, key, wait-for and pause and at least one of the assertions visible and text; a terminal scene uses run only (one program of #:programs with its arguments, no shell operators) and at least one of exit and output; a note has #:note of at most 90 characters and neither steps nor assertions. drag takes at least two (X Y) points of integers ≥ 0; wait-for takes exactly one of #:selector and #:text; pause is above 0 and at most 30 seconds; a caption is one line of at most 90 characters.
+- Pinned (scene NAME …) names are unique, and so are their #:source; (run "ID") has 8 hexadecimal characters, (pr "N") digits. With (demo …), every promotion carries reviewVideo: "required" when #:require is #t, else "advisory".
 
 ## Option families
 
@@ -816,6 +820,61 @@ A reservation of (placement … #:reserve …), written as pairs: ((host ID) (cl
   - `#:host` (symbol; default REQUIRED) — The reserved host: one of #:hosts, not `home`.
   - `#:classes` (list of chore | bug | feature | patch; default REQUIRED) — Work classes the host is kept for; at least one.
 
+### `demo`
+
+(demo #:k v … (show KIND …) … [(scene NAME …) …]): the recipe of the demo video of a promotion, written once per repository. `al demo LAYER --from FROM --to TO` finds the runs and pull requests among the commits FROM has and TO lacks, picks a kind of scene for each by the (show …) rules, has the demo-author agent write a scene script from the run's own material, checks the script against #:steps, #:assertions and #:programs, records it and joins one review video with a chapter per run. Declared at most once; needs declared stages.
+  - `#:require` (boolean; default #f) — #f: the video is advisory. #t: a promotion merges only after the video exists and a person marked it reviewed (al decide LAYER FROM TO reviewed --by NAME).
+  - `#:fixture` (string; default "") — Shell command that makes the demo data, run before each recorded scene in a checkout of FROM's head; {work} is the scene's own empty folder. It must exit 0.
+  - `#:start` (string; default "") — Shell command that starts the application; it runs during a scene and is stopped after it. {port} is a free local port, {work} the scene's folder.
+  - `#:url` (string; default "") — The address a browser scene opens first, on 127.0.0.1 or localhost; {port} as in #:start. Needed when a (show browser …) rule or a pinned browser scene exists.
+  - `#:ready-timeout` (integer; default 60) — Seconds to wait for #:url to answer after #:start, 1–600.
+  - `#:viewport` (list of integer; default (1280 720)) — Width and height of the page in CSS pixels, 320–1920 by 240–1080. The review video is always 1280×720; another shape is fitted with bars.
+  - `#:steps` (list of navigate | click | drag | type | key | wait-for | pause | run; default (navigate click drag type key wait-for pause run)) — The steps a generated scene may use; see record demo-step. A script with another step is refused.
+  - `#:assertions` (list of visible | text | exit | output; default (visible text exit output)) — The assertions a generated scene may use; see record demo-expect.
+  - `#:programs` (list of string; default ()) — The programs a (run …) step of a generated terminal scene may start: the first word of its command must be one of these. Needed when a (show terminal …) rule exists.
+  - `#:max-scenes` (integer; default 12) — At most this many scenes are authored and recorded per video, newest runs first, 1–100; further runs become notes that say so.
+  - `#:focus` (list of string; default ()) — Sentences for the demo-author about this repository's demo: what the demo data holds, which routes exist, where the browser tests are.
+
+### `demo-rule`
+
+(show KIND #:paths (GLOB …) #:classes (CLASS …) #:hint "…"): a rule of (demo …). A run whose changed paths match one of #:paths (and whose class is one of #:classes, when given) gets a scene of KIND. Rules are tried in the order written; the first that matches wins; a run no rule matches gets a note.
+  - `#:kind` (browser | terminal | note; default REQUIRED) — browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording (also the way to show a test's output); note: a title card with one sentence, nothing recorded and no agent asked.
+  - `#:paths` (list of string; default ()) — Globs over the run's changed paths, relative, as in (testing … #:escalate (paths …)); empty: any path.
+  - `#:classes` (list of chore | bug | feature | patch; default ()) — Work classes; empty: any class.
+  - `#:hint` (string; default "") — One sentence for the demo-author about scenes of this rule, e.g. which command shows such a change.
+
+### `demo-scene`
+
+(scene NAME #:source (run|pr "…") #:kind browser|terminal|note #:shows "…" … (steps …) (expect …)): a pinned, hand-written scene for one run or pull request; it is used instead of a generated one. The exception: write a rule, not scenes.
+  - `#:kind` (browser | terminal | note; default REQUIRED) — browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording; note: a title card with #:note, nothing recorded.
+  - `#:shows` (string; default REQUIRED) — The title card and chapter name: one line of at most 64 characters.
+  - `#:source` ((BY REF [#:field value …]), see record `demo-source`; default REQUIRED) — The run or pull request the scene is pinned to: (run "ID") or (pr "N").
+  - `#:note` (string; default "") — note: the sentence under the title, one line of at most 90 characters.
+
+### `demo-source`
+
+The run or pull request a pinned scene is for: (run "ID") = the run with the id ID (8 hexadecimal characters); (pr "N") = the pull request number N (digits).
+  - `#:by` (run | pr; default REQUIRED) — run or pr.
+  - `#:ref` (string; default REQUIRED) — The run id or the pull request number, in double quotes.
+
+### `demo-step`
+
+A step of a scene script (generated by the demo-author as JSON `{"do": …}`, or written in a pinned scene's (steps …)). browser: (navigate "PATH"), (click "SELECTOR"), (drag "SELECTOR" ((X Y) (X Y) …)), (type "SELECTOR" "TEXT"), (key "NAME"), (wait-for #:selector "S") or (wait-for #:text "T"), (pause SECONDS). terminal: (run "COMMAND"). Every step takes #:caption; a caption stays until the next one.
+  - `#:selector` (string; default "") — click, drag, type, wait-for: a CSS selector.
+  - `#:text` (string; default "") — navigate: a path or fragment appended to #:url, or a full loopback URL; type: the text typed; key: the key name, e.g. Enter or Control+a; wait-for: text that must appear; run: the command, one program with its arguments, no shell operators.
+  - `#:points` (list of list of integer; default ()) — drag: at least two (X Y) points in CSS pixels from the element's top-left corner; the mouse is pressed at the first, moves through each and is released at the last.
+  - `#:seconds` (number ≥ 0, e.g. 5 or 2.5; default 0) — pause: how long, above 0 and at most 30.
+  - `#:timeout` (integer; default 15) — wait-for: seconds to wait, 1–300.
+  - `#:exit` (integer; default 0) — run: the exit code the command must end with.
+  - `#:caption` (string; default "") — One line of at most 90 characters shown at the bottom from this step on.
+
+### `demo-expect`
+
+An assertion of a scene script (generated by the demo-author as JSON `{"that": …}`, or written in a pinned scene's (expect …)), checked after its steps; a scene with a failed assertion records nothing. browser: (visible "SELECTOR"), (text "TEXT"). terminal: (exit N) for the last command, (output "TEXT") for the scene's whole output.
+  - `#:selector` (string; default "") — visible: a CSS selector that must match a visible element.
+  - `#:text` (string; default "") — text, output: words that must be present.
+  - `#:code` (integer; default 0) — exit: the exit code.
+
 ## Delivery presets
 
 `(delivery PRESET #:param value …)` stands for the (stage …) and (cycle …) clauses below. A (stage NAME …)
@@ -896,7 +955,7 @@ Expands to (defaults):
 (stage main #:branch "main" #:accepts () #:agents-may-merge #f)
 ```
 
-## Examples (both compile)
+## Examples (all compile)
 
 ### minimal.rkt
 
@@ -1071,4 +1130,36 @@ Expands to (defaults):
       (check test #:cmd test #:resolve resolve-test #:collect (junit))
       (review)
       (ship))))
+```
+
+### demo.rkt
+
+```racket
+#lang al
+;; The recipe of the demo video of a promotion, written once: how the application is started on
+;; demo data and which kind of change gets which kind of scene. The scenes themselves are generated
+;; per run by `al demo LAYER --from integration --to main` and reviewed on the promotion's page.
+(agentic-layer #:name "chart-app"
+  (codebase #:root "../chart-app" #:languages (javascript)
+    (cmd test "npm test"))
+  (command plan #:template plan-feature #:output path)
+  (adw plan
+    (steps
+      (run plan #:command plan #:args ("$prompt"))))
+  (stage integration #:branch "integration" #:from main)
+  (stage main #:branch "main" #:accepts () #:agents-may-merge #f)
+  (demo #:require #f
+    #:fixture "node scripts/demo-data.js {work}"
+    #:start "node server.js --port {port} --data {work}"
+    #:url "http://127.0.0.1:{port}/"
+    #:viewport (1280 720)
+    #:programs ("node")
+    #:focus ("The demo data holds one symbol, DEMO, with 300 daily bars; its chart is at /#/chart/DEMO."
+             "Browser tests are under test/e2e; reuse their selectors.")
+    (show browser #:paths ("src/ui/**" "public/**")
+          #:hint "Show the interaction itself, e.g. drag on #chart to draw a tool.")
+    (show terminal #:paths ("cli/**") #:hint "Run the command the change adds or fixes.")
+    (show terminal #:paths ("src/server/**") #:classes (bug)
+          #:hint "Run the test that proves the fix: node --test FILE.")
+    (show note #:paths ("docs/**"))))
 ```

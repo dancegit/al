@@ -390,6 +390,24 @@ dashboard page of every run. The `approval` step raises `StepWaiting` until the 
 the run ends `waiting` (exit 75) and `al promote` again (or the dashboard's Continue) resumes it; one
 promotion per FROM → TO is open (`agents/promotions/<from>-<to>.json`).
 
+**The demo video of a promotion.** `(demo …)` is one record clause, compiled like `(testing …)`: a recipe
+(how the application starts on demo data, `(show KIND #:paths … #:classes …)` rules, the steps, assertions
+and programs a scene may use, `#:require`) and, as the exception, pinned scenes. The IR's `demo` key exists
+only with the clause; each promotion then carries `reviewVideo` (`advisory` or `required`) and gets the
+step `review-video` after `checks`. Scenes are not declared: `al demo` (`tools/al_demo.py`) groups the
+commits of the range into runs and pull requests, picks a kind per unit by the rules, and asks the
+**demo-author** for a scene script per unit, from the run's spec, document (its `## Demo hint`), tests,
+screenshots and diff. The demo-author is the layer's own agent, called through `agents.run_prompt` with a
+command the tool holds itself and the prompt `meta/commands/demo-author.md` (the pattern of the stand-in's
+decider: model tiers, budget, transcript and the mock agent come with it). A script is validated against
+the recipe, asked for once more when it is not valid, and recorded by `tools/showcase/review.py` with the
+showcase's machinery (real Playwright video, the privacy check before and after every step, the abort on a
+page error); a scene that cannot be recorded is a note in the video with the reason, never a failed video.
+`adw_modules/reviewvideo.py` reads the promotion's folder `artefacts/<id>/review-video/` (`status`), and
+answers the gate of a required video: the video exists and a person recorded `reviewed` for exactly that
+file (the decision carries its sha256). The runtime never records itself: the step calls the layer's
+`bin/al demo`, and a sandboxed promotion says which command a person runs.
+
 **Decisions are files of the layer**: `promotions/<id>/acceptance.jsonl`, one JSON object per decision
 (`at`, `by`, `kind` human|agent|forge, `scope`, `decision`, `then`, `comment`, `source`), append-only and
 rendered as `sign-off.md`; `promotion.json` records the closed promotion. `promotions/` is committed. Per
@@ -1253,6 +1271,7 @@ to its check, a re-check and the reviewers to the review step).
 | `promotion.decision` | `by`, `kind` (human / agent / forge), `scope`, `decision`, `then`, `comment`, `source`; also appended by `al decide` while the run waits |
 | `promotion.excluded` | `change`, `by`, `comment`, `then`, `revert` (the revert commit), `patch_run` |
 | `promotion.waiting` / `promotion.approved` | `why`, `needed`, `have`, `undecided` / `approved_by`, `refused` |
+| `promotion.review-video` | `status` (passed / empty / missing / unavailable), `required`, `scenes` (recorded; a scene that could not be recorded is a note in the video), `seconds` |
 | `promotion.merged` | `method`, `result`, `to_branch`, `staged` |
 | `promotion.forge-ci` | `commit`, `branch`, `outcome` (passed / failed / cancelled / timeout / missing), `runs` (name, state, url) |
 | `promotion.tagged` / `promotion.deployed` | `tag`, `commit` / `environment`, `exit` |

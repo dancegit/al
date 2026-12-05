@@ -2852,9 +2852,61 @@
       stopped,
       p.request ? h("div", { class: "promotion-request" }, h("span", { class: "dim", text: "delivery request " }), requestLine(p.request, layerKey)) : null,
       (p.notes || []).length ? h("ul", { class: "issues" }, p.notes.map((n) => h("li", { text: n }))) : null,
+      p.review_video ? reviewVideoPanel(p.review_video, layerKey, send, can) : null,
       h("div", { class: "promotion-changes" }, rows),
       p.can_decide ? actions : null,
       decisions.length ? h("details", { class: "promotion-decisions", open: true }, h("summary", { text: `decisions (${decisions.length})` }), h("ul", {}, decisions)) : null);
+  }
+
+  /** The review video of a promotion (al demo): the player, chapters that seek, each scene with its
+   * assertions and what it was generated from, the commits in no change, and the reviewed mark. The
+   * video comes from the promotion's own folder through /files; every text is set as text. */
+  function reviewVideoPanel(rv, layerKey, send, can) {
+    const clock = (t) => `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, "0")}`;
+    const src = rv.video ? `/files/${enc(layerKey)}/${rv.video.split("/").map(enc).join("/")}` : "";
+    const video = rv.video ? h("video", { class: "review-video-player", src, preload: "metadata", "aria-label": "review video" }) : null;
+    if (video) video.controls = true;
+    const mark = rv.reviewed ? h("span", { class: "badge ok review-video-mark", text: `reviewed by ${rv.reviewed.by}`, title: rv.reviewed.at })
+      : rv.required ? h("span", { class: "badge warn review-video-mark", text: "required: not reviewed yet" })
+        : h("span", { class: "badge review-video-mark", text: "advisory" });
+    const seek = (start) => { if (!video) return; video.currentTime = start; const playing = video.play(); if (playing && playing.catch) playing.catch(() => {}); };
+    const chapters = (rv.chapters || []).map((c) => h("li", {},
+      h("button", { type: "button", class: `chapter k-${c.kind === "note" ? "note" : "recorded"}`, "data-start": String(c.start),
+        disabled: !video, onclick: () => seek(c.start) },
+      h("span", { class: "mono", text: clock(c.start) }), h("span", { class: "chapter-title", text: c.title || c.scene }))));
+    const author = { agent: "demo-author", pinned: "pinned", scripts: "scripts" };
+    const scenes = (rv.scenes || []).map((sc) => {
+      const recorded = sc.status === "recorded";
+      const from = [...new Set((sc.sources || []).map((x) => x.what).filter(Boolean))];
+      const checks = (sc.assertions || []).map((a) => h("li", { class: a.ok ? "ok" : "bad", text: `${a.ok ? "✓" : "✗"} ${a.that} ${a.value}` }));
+      return h("li", { class: `review-video-scene s-${recorded ? "recorded" : "note"}`, "data-scene": sc.name },
+        h("div", { class: "scene-head" },
+          h("span", { class: `badge ${recorded ? "ok" : ""}`, text: recorded ? "✓ recorded" : "note" }),
+          h("span", { class: "scene-title", text: sc.title || sc.name }),
+          h("span", { class: "mono dim", text: [sc.by, sc.ref].filter(Boolean).join(" ") || sc.name }),
+          h("span", { class: "badge", text: recorded || !sc.wanted || sc.wanted === sc.kind ? sc.kind : `${sc.wanted} → note` })),
+        !recorded && (sc.why || sc.note) ? h("div", { class: "scene-why", text: sc.why || sc.note }) : null,
+        checks.length ? h("ul", { class: "proof" }, checks) : null,
+        h("div", { class: "faint scene-from" },
+          from.length ? h("span", { text: `generated from: ${from.join(", ")}` }) : null,
+          author[sc.author] ? h("span", { text: `${from.length ? " · " : ""}by: ${author[sc.author]}` }) : null));
+    });
+    const total = rv.notes_total || (rv.notes || []).length;
+    const notes = total ? h("details", { class: "review-video-notes" },
+      h("summary", { text: `${total} commit${total === 1 ? "" : "s"} without a change: no visual change` }),
+      h("ul", {}, (rv.notes || []).map((n) => h("li", {}, h("span", { class: "mono dim", text: n.commit }), ` ${n.subject}`)))) : null;
+    return h("div", { class: "review-video", "data-status": rv.status },
+      h("div", { class: "card-head" }, h("h3", { text: "Review video" }), mark,
+        rv.video && rv.seconds ? h("span", { class: "faint", text: clock(rv.seconds) }) : null,
+        !rv.video && rv.why ? h("span", { class: "dim review-video-why", text: rv.why }) : null,
+        rv.refused ? h("span", { class: "badge warn review-video-refused", text: rv.refused }) : null,
+        h("span", { class: "spacer" }),
+        h("button", { type: "button", class: "toggle approve review-video-reviewed", text: "Mark reviewed", disabled: !(can && rv.video),
+          title: "you watched this video; your name goes with the mark",
+          onclick: () => send({ action: "decide", decision: "reviewed", changes: [] }, () => "marked reviewed") })),
+      video ? h("div", { class: "review-video-body" }, video, chapters.length ? h("ol", { class: "review-video-chapters" }, chapters) : null) : null,
+      scenes.length ? h("ul", { class: "review-video-scenes" }, scenes) : null,
+      notes);
   }
 
   const settleForm = new Map();   // run key -> {as, by, note}: kept while the card is rebuilt
