@@ -4305,6 +4305,7 @@
         panel.appendChild(h("div", { class: `discipline ${ok ? "good" : "warn"}`, text: record.discipline.text }));
       }
       if (record.fallback) panel.appendChild(h("div", { class: "fallback warn", title: record.fallback.reason, text: record.fallback.text }));
+      if (record.bash_limit) panel.appendChild(h("div", { class: "bash-limit", title: "the longest one Bash call of this step's agent may run, and the limit of a call that names none", text: record.bash_limit.text }));
       if (type === "review" && detail.review && detail.review.rounds.length) {
         panel.appendChild(h("div", { class: "step-rounds" }, reviewRounds(detail.review)));
       }
@@ -5571,7 +5572,7 @@
   function GenerateView(main, crumbs, route) {
     const STEPS = [["repo", "Repository"], ["placement", "Placement"], ["options", "Options"], ["review", "Review"]];
     const state = { step: "repo", repo: route.parts[1] || "", adopt: true, placement: "", detail: null,
-      preview: null, previewKey: "", form: null, diff: "", detecting: "", error: null };
+      preview: null, previewKey: "", form: null, diff: "", detecting: "", error: null, network: false };
     let serial = 0;        // the latest preview asked for: an older answer is dropped
     let loading = 0;       // the latest GET /api/repo of the placement step
     let pending = null;    // the preview job still running (one job per repository at a time)
@@ -5654,6 +5655,7 @@
         radio.addEventListener("change", () => {
           if (!radio.checked) return;
           state.repo = repo.key;
+          state.network = false;
           history.replaceState(null, "", `#/generate/${enc(repo.key)}`);   // the address keeps the repository
           replace(crumbs, h("a", { href: "#/repos", text: "repos" }), " / ", h("span", { text: "generate a layer" }), " / ", h("span", { text: repo.key }));
           showAdopt();
@@ -5719,6 +5721,10 @@
       if (state.preview && state.previewKey === key && state.form) {
         panel("options", "Options", "What al author will declare, each with the fact that supports it. Change any; unchanged ones keep the detected value.",
           state.form.el,
+          h("label", { class: "wizard-network" },
+            h("input", { type: "checkbox", "data-role": "network", checked: state.network, onchange: (event) => { state.network = event.target.checked; } }),
+            " Allow network for build and test (downloads dependencies)"),
+          h("div", { class: "dim", "data-role": "network-note", text: "Lets scout run the detected build and test commands that download packages or dependencies; same safety rules as al scout --network (once, in a throwaway worktree, with a time limit). Off: they are skipped and stay UNVERIFIED." }),
           state.diff ? [h("h4", { text: "What the dry run would write" }), h("div", { class: "preview-diff" }, renderDiff(state.diff))] : null);
         next.disabled = false;
         return;
@@ -5781,6 +5787,7 @@
           const request = { repo: state.repo, action: actionName(), placement: state.placement, confirm: preview.nonce };
           const changed = state.form.changed();
           if (Object.keys(changed).length) request.choices = changed;
+          if (state.network) request.network = true;
           const answer = await api.post("/api/action", request);
           go(`#/job/${enc(answer.job)}`);
         } catch (error) {   // the confirmation is spent: only a new preview can start it
@@ -5796,7 +5803,8 @@
           row("placement", "placement", h("strong", { text: PLACEMENT_LABEL[placed.name] || placed.name }), " → ", h("span", { class: "mono", text: placed.path })),
           state.form.rows().map((choice) => row(`choice-${choice.key}`, choice.key === "repo" ? "forge repository" : CHOICE_LABEL[choice.key] || choice.key,
             h("span", { class: "mono", text: choice.value || "—" }),
-            choice.changed ? [" ", h("span", { class: "badge warn changed-mark", text: "changed" })] : null)))),
+            choice.changed ? [" ", h("span", { class: "badge warn changed-mark", text: "changed" })] : null)),
+          row("network", "network", state.network ? "allowed for build and test (scout runs with --network)" : "off"))),
         h("h4", { text: "It runs" }), h("div", { class: "commands" }, preview.commands.map((line) => h("code", { class: "cmd", text: line }))),
         h("h4", { text: "It writes" }), h("ul", { class: "writes" }, (preview.writes.length ? preview.writes : ["nothing outside the jobs directory"]).map((path) => h("li", { class: "mono", text: path }))),
         status);
@@ -5812,7 +5820,7 @@
       accepts: (r) => r.view === "generate",
       route(r) {
         const key = r.parts[1] || "";
-        if (key !== state.repo) { state.repo = key; state.step = "repo"; }
+        if (key !== state.repo) { state.repo = key; state.step = "repo"; state.network = false; }
         render();
       },
       back() {
@@ -5883,6 +5891,7 @@
             text: `needs a person: ${job.needs_person}` }) : null),
         h("div", { class: "dim" }, h("span", { class: "mono", text: job.repo_dir }), job.layer ? [" · layer ", h("span", { class: "mono", text: job.layer })] : null,
           job.placement ? [" · ", h("span", { "data-role": "placement", text: `placement: ${PLACEMENT_LABEL[job.placement] || job.placement}` })] : null,
+          job.network ? [" · ", h("span", { "data-role": "network", text: "network: allowed for build and test" })] : null,
           ` · started ${fmt.time(job.started || job.created)} · `,
           job.status === "running" && job.started ? h("span", { dataset: { since: job.started }, text: fmt.dur(duration) }) : fmt.dur(duration),
           job.output_bytes ? [" · ", h("a", { href: fileUrl("output.log"), download: true, "data-role": "download-output", text: "Download full output" })] : null),

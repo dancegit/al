@@ -17,6 +17,7 @@ COMPILE: tools/al compile $2 >/dev/null
 
 ## Instructions
 
+- Tools: read files with the Read tool (Grep and Glob to search), run git only as `git -C <path> …`, and run one command per call. Never `cd` before git and never chain commands (`;`, `&&`, `|`): such a call is refused.
 - Read DSL_REFERENCE in full before writing. It is the whole language: any form, kind, field or value not in it does not exist. Its `full.rkt` example is the model for shape and ordering.
 - Read LLM_TXT in full. It is the only source of facts about the codebase. Do not read the application repository, and do not add a fact that LLM_TXT does not state.
 - The only file you write is OUTPUT: `#lang al`, then exactly one `(agentic-layer …)` form with `#:name`, `#:description` and `#:llm-txt`.

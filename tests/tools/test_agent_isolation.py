@@ -1,11 +1,13 @@
 """Every agent al starts runs without the account's personal settings, hooks, instructions and plugins, and
 may write only inside the layer: the real `al author` and `al scout --into` run a fake `claude` program
 (set through AL_CLAUDE) that records its argv and what its environment points at. AL_AGENT_PERSONAL=1
-brings the personal setup back."""
+brings the personal setup back. The scout and author agents may read al's meta/ and the application
+(`--add-dir`) and run a fixed list of read-only commands (al_tools.read_rules); their prompts say how."""
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -76,10 +78,13 @@ def allowed(argv: list[str]) -> list[str]:
     return argv[argv.index("--allowedTools") + 1].split(",")
 
 
-def assert_isolated(world, argv: list[str], env: dict, layer: Path) -> None:
+def assert_isolated(world, argv: list[str], env: dict, layer: Path, dirs: list[str]) -> None:
     assert argv[argv.index("--setting-sources") + 1] == "project"
     assert "--strict-mcp-config" in argv
-    assert "--add-dir" not in argv                                    # nothing outside the layer is opened up
+    opened = argv[argv.index("--add-dir") + 1:]
+    assert opened[:len(dirs)] == dirs                                  # al's meta/ and the application, for reading
+    assert opened[len(dirs)].startswith("--")                          # an option follows the variadic flag
+    assert argv.count("--add-dir") == 1
     writes = [t for t in allowed(argv) if t.startswith(("Edit", "Write"))]
     assert sorted(writes) == sorted([f"Edit(/{layer.resolve()}/**)", f"Write(/{layer.resolve()}/**)"])
     config = env["CLAUDE_CONFIG_DIR"]
@@ -94,8 +99,10 @@ def test_author_agent_runs_without_personal_settings(app, world):
     cp = run_al(world, "author", layer)
     assert "agentic.rkt compiles" in cp.stdout
     argv, env = recorded(world)
-    assert_isolated(world, argv, env, layer)
+    assert_isolated(world, argv, env, layer, [str(ROOT / "meta"), str(app.resolve())])
     assert f"Bash({ROOT}/tools/al compile:*)" in allowed(argv)
+    assert sorted(t for t in allowed(argv) if not t.startswith(("Edit", "Write"))) == sorted(
+        ["Read", "Grep", "Glob", f"Bash({ROOT}/tools/al compile:*)", *al_tools.read_rules(app.resolve())])
     assert argv[argv.index("--permission-mode") + 1] == "default"
     assert status(app) == ""
 
@@ -116,8 +123,57 @@ def test_scout_agent_is_isolated_too(app, world):
     run_al(world, "init", app)
     run_al(world, "scout", app, "--into", layer, "--agent", "claude-code", "--timeout", "60")
     argv, env = recorded(world)
-    assert_isolated(world, argv, env, layer)
+    assert_isolated(world, argv, env, layer, [str(ROOT / "meta"), str(app.resolve())])
     assert sorted(t for t in allowed(argv) if not t.startswith(("Edit", "Write"))) == sorted(
-        ["Read", "Grep", "Glob", f"Bash(git -C {app.resolve()}:*)"])
+        ["Read", "Grep", "Glob", *al_tools.read_rules(app.resolve())])
+    assert f"Bash(git -C {app.resolve()}:*)" not in allowed(argv)      # no blanket git rule: it allowed writing too
     assert status(app) == "" and "scout-" not in subprocess.run(
         ["git", "-C", str(app), "worktree", "list"], capture_output=True, text=True).stdout
+
+
+def test_the_read_rules_are_the_read_only_commands_and_nothing_that_writes():
+    rules = al_tools.read_rules(Path("/w/fern"))
+    assert rules == [
+        "Bash(git -C /w/fern status:*)", "Bash(git -C /w/fern ls-files:*)", "Bash(git -C /w/fern log:*)",
+        "Bash(git -C /w/fern diff:*)", "Bash(git -C /w/fern rev-parse:*)", "Bash(git -C /w/fern show:*)",
+        "Bash(git -C /w/fern remote get-url:*)",
+        "Bash(git -C /w/fern remote)", "Bash(git -C /w/fern remote -v)",
+        "Bash(git -C /w/fern symbolic-ref HEAD)", "Bash(git -C /w/fern symbolic-ref --short HEAD)",
+        "Bash(cat:*)", "Bash(ls:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)", "Bash(rg:*)", "Bash(echo:*)"]
+    assert al_tools.read_rules(None) == rules[11:]                     # without a codebase: no git rule at all
+
+    def matches(rule: str, command: str) -> bool:
+        """Whether the permission rule allows the command: `X:*` is a prefix of whole words, else exact."""
+        body = rule.removeprefix("Bash(").removesuffix(")")
+        if body.endswith(":*"):
+            return command == body[:-2] or command.startswith(body[:-2] + " ")
+        return command == body
+
+    for writing in ("commit -m x", "push", "push origin main", "checkout main", "add .", "reset --hard",
+                    "remote add evil https://example.org/x.git", "symbolic-ref HEAD refs/heads/other"):
+        command = f"git -C /w/fern {writing}"
+        assert not any(matches(rule, command) for rule in rules), command
+    assert not any(re.search(r"git -C /w/fern (commit|push|checkout|add|reset|remote add|symbolic-ref HEAD refs)", rule)
+                   for rule in rules)
+    assert not any(rule.startswith("Bash(git -C /w/fern:") or rule.startswith("Bash(git:") for rule in rules)
+    names = {rule.removeprefix("Bash(").split(":")[0].split(" ")[0] for rule in rules}
+    assert names == {"git", "cat", "ls", "head", "tail", "wc", "rg", "echo"}
+    assert not names & {"rm", "mv", "cp", "tee", "curl", "wget", "sh", "bash", "python", "python3"}
+    for reading in ("status --short", "ls-files", "log -3 --format=%h", "remote -v", "remote get-url origin",
+                    "symbolic-ref --short HEAD", "rev-parse --symbolic --branches --remotes"):
+        assert any(matches(rule, f"git -C /w/fern {reading}") for rule in rules), reading
+
+
+TOOL_RULE = ("- Tools: read files with the Read tool (Grep and Glob to search), run git only as `git -C <path> …`, and "
+             "run one command per call. Never `cd` before git and never chain commands (`;`, `&&`, `|`): such a call "
+             "is refused.")
+
+
+def test_the_templates_pin_how_the_agent_reads_and_runs_git():
+    for name in ("scout-codebase.md", "author-layer.md"):
+        text = (ROOT / "meta" / "commands" / name).read_text(encoding="utf-8")
+        assert TOOL_RULE in text.splitlines(), name
+        assert text.split("## Instructions\n\n", 1)[1].splitlines()[0] == TOOL_RULE, name      # the first instruction
+    scout = (ROOT / "meta" / "commands" / "scout-codebase.md").read_text(encoding="utf-8")
+    assert "for-each-ref" not in scout                                  # not among the pre-allowed commands
+    assert "`git -C APP_DIR rev-parse --symbolic --branches --remotes`" in scout
