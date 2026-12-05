@@ -202,6 +202,76 @@ def test_guided_generation_walks_four_steps_and_starts_the_job(tmp_path, workspa
         stop_server(running)
 
 
+NETWORK = f'{STEP.format("options")} [data-role="network"]'
+
+
+def to_options(page, repo: str) -> None:
+    open_(page, f"/generate/{repo}")
+    step(page, "repo")
+    page.wait_for_selector(f'.wizard-repo[data-repo="{repo}"] input:checked')
+    page.locator(NEXT).click()
+    step(page, "placement").locator('.placement[data-placement="beside"] input:checked').wait_for()
+    page.locator(NEXT).click()
+    step(page, "options")
+    page.wait_for_selector(f'{STEP.format("options")} .choices select[data-choice="forge"]')
+
+
+def test_guided_generation_network_checkbox_is_off_and_passes_network(tmp_path, workspace, tab):
+    al = wf.fake_al(tmp_path / "bin" / "al", choices=wf.FORGEJO_CHOICES,
+                    writes={"author": {"{arg2}/agentic.rkt": "#lang al\n"}})
+    running = serve(tmp_path, workspace, al)
+    try:
+        page = tab(running)
+        sent = posts(page)
+
+        to_options(page, "fern")                              # left unticked: nothing about the network is sent
+        panel = step(page, "options")
+        assert page.locator(NETWORK).count() == 1 and not page.locator(NETWORK).is_checked()
+        assert "Allow network for build and test (downloads dependencies)" in panel.inner_text()
+        note = panel.locator('[data-role="network-note"]').inner_text()
+        assert "same safety rules as al scout --network" in note and "stay UNVERIFIED" in note
+        page.locator(NEXT).click()
+        panel = step(page, "review")
+        assert panel.locator('.wizard-summary [data-row="network"]').inner_text().endswith("off")
+        page.locator(START).click()
+        until(page, "location.hash.startsWith('#/job/')")
+        until(page, "document.querySelector('.run-head .pill') && document.querySelector('.run-head .pill').textContent === 'passed'", 30000)
+        assert page.locator('.run-head [data-role="network"]').count() == 0
+        record = job_record(tmp_path, page)
+        assert record["network"] is False and not any("--network" in s["argv"] for s in record["steps"])
+        assert all("network" not in body for _path, body in sent)
+
+        del sent[:]
+        to_options(page, "quill")                             # ticked: the review, the request and the job say so
+        assert not page.locator(NETWORK).is_checked()         # another repository starts unticked again
+        page.locator(NETWORK).check()
+        page.locator(NETWORK).scroll_into_view_if_needed()
+        shot(page, "generate-wizard-network.png")
+        no_personal_paths(page)
+        page.locator(NEXT).click()
+        panel = step(page, "review")
+        row = panel.locator('.wizard-summary [data-row="network"]').inner_text()
+        assert "allowed for build and test" in row and "--network" in row
+        page.locator(BACK).click()                            # going back keeps the answer
+        step(page, "options")
+        assert page.locator(NETWORK).is_checked()
+        page.locator(NEXT).click()
+        step(page, "review")
+        page.locator(START).click()
+        until(page, "location.hash.startsWith('#/job/')")
+        page.wait_for_selector('.run-head [data-role="network"]')
+        assert page.locator('.run-head [data-role="network"]').inner_text() == "network: allowed for build and test"
+        until(page, "document.querySelector('.run-head .pill') && document.querySelector('.run-head .pill').textContent === 'passed'", 30000)
+        shot(page, "job-network.png")
+        no_personal_paths(page)
+        record = job_record(tmp_path, page)
+        scout = next(s for s in record["steps"] if s["name"] == "scout")
+        assert record["network"] is True and scout["argv"][-2:] == ["--network", "--raw"]
+        assert [body.get("network") for _path, body in sent] == [None, True]      # the preview, then Start
+    finally:
+        stop_server(running)
+
+
 def test_guided_generation_back_keeps_the_answers_and_a_new_placement_asks_again(tmp_path, workspace, tab):
     al = wf.fake_al(tmp_path / "bin" / "al")
     running = serve(tmp_path, workspace, al)
