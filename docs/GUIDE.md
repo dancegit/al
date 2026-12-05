@@ -2511,7 +2511,10 @@ then does this:
 1. **Units.** It reads the commits FROM has and TO lacks and groups them: a run is any `[adw ID]` in a
    message, or a run id in a merge subject that the layer knows (its folder `agents/ID` or its spec); a
    merge commit that names a run brings the commits it merged; a commit naming a pull request (`(#7)`) and
-   no run belongs to that pull request. Every other commit is listed as "no visual change".
+   no run belongs to that pull request. Every other commit is listed as "no visual change". A unit's
+   title is its document's heading, else its spec's, else its commit subject, else its request's first
+   line, always without a requester's preamble such as `FEATURE (who, where): `, and `Change ID` when
+   nothing is left.
 2. **Kind.** Each unit's changed paths and class are matched against the rules. No rule matches: a note.
 3. **Material.** For a run: its spec, its document with the demo hint (below), its request, the tests
    that changed with it, its screenshots and recordings, and its diff. For a pull request: its commits and
@@ -2523,7 +2526,8 @@ then does this:
 5. **Validation.** The script is checked against the recipe: only its steps and assertions, a `run` only
    of a program in `#:programs` and without a shell, `navigate` only on the application's own host, the
    lengths. A script that is not valid is asked for once more with the validator's sentence; if it still
-   is not, the scene becomes a note that says why.
+   is not, the scene becomes a note that says why on its card (`Not recorded: …`); so does a unit over
+   `#:max-scenes`, and a note the demo-author answers with its reason.
 6. **Recording.** Each scene is recorded for real (`tools/showcase/review.py`): a browser scene in Chrome
    or Chromium with Playwright, a terminal scene by running the commands. A page or console error, private
    text on the page (a home folder, an address) or a failed assertion records nothing: the scene becomes a
