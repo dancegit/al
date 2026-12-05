@@ -2477,6 +2477,63 @@ checked out in your working tree: a target branch you have checked out gets `al/
 `would set version …`, `would tag …`) without changing a branch, a tag or a record. A stage whose
 `{date}` branch pattern matches several open branches needs `--branch`.
 
+### Check evidence: the forge's CI or the local checks
+
+A stage's check matrix can take long, and the forge's CI usually ran it already. So before any local check
+runs, the `checks` step asks the forge for the workflow runs of the pinned commit (the stage head the
+promotion opened on). When every job of them succeeded **on that exact commit**, the matrix is not run
+again. A smoke runs instead: `al check` on the layer, and the `#:smoke` form of each check cmd that has one
+(a cmd without one is not run: the forge's CI is its evidence). pytest's temp files of the smoke go under
+`agents/<id>/smoke-tmp`, one kept at most, and are removed afterwards.
+
+```
+checks on sprint/2026-s47 at cd991ef: forge CI passed (run 101; 6 jobs); smoke: al check=0, test=0
+```
+
+Anything else (no run for that commit, a run for another commit, a job that failed or is still running, no
+network) and the full local checks run, as without a forge:
+
+```
+forge CI on cd991ef: failed: tools (3.12) (run 101)=failure; running the local checks
+checks on sprint/2026-s47 at cd991ef: test=0
+```
+
+`al promote LAYER FROM TO --checks MODE` chooses, and the environment variable `AL_PROMOTE_CHECKS` sets the
+default of a new promotion; a continued promotion keeps the mode it was opened with unless you pass the
+option again.
+
+| `--checks` | what the `checks` step does |
+|---|---|
+| `ci-or-local` (the default) | a green forge CI run on the exact commit and the smoke; else the full local checks |
+| `ci-required` | a green forge CI run on the exact commit and the smoke; else it stops, and no local check runs |
+| `local` | the full local checks; the forge is never asked |
+
+With `ci-required` the promotion stops with the commit, the run and the jobs, and nothing is merged:
+
+```
+promotion:ci-required: the promotion requires a green forge CI on cd991ef4a1b2 (sprint/2026-s47): failed: tools (3.12) (run 101)=failure; no local check was run; push the commit or wait for its CI, then run `al promote` again (or pass --checks ci-or-local)
+```
+
+Which jobs must be green: every job of the workflow runs the forge reports for the commit. A job that was
+`skipped` is not required. Runs started by a push and by a pull request both count; per workflow a fully
+green run is taken, else its newest run decides. If only a small workflow ran on the commit, it alone
+would decide, so name the jobs that must be there with `--ci-jobs runtime,tools,docs` (or
+`AL_PROMOTE_CI_JOBS`): each must be present and successful (`tools` matches the matrix jobs `tools (3.12)`
+and `tools (3.15)`), else the line says `missing jobs: docs` and the run does not count.
+
+The token is the one the forge declares (`#:token-env`), else `GH_TOKEN`, else `GITHUB_TOKEN`, from the
+environment or the layer's private env files; without one the calls are unauthenticated, which is enough
+for a public repository. It is sent as a request header only and never printed or stored. Workflow runs
+are read from GitHub only for now: a layer without a forge, or with a Forgejo forge, runs the local
+checks as before (and `ci-required` refuses). After a refused change is reverted, the stage head is a new
+commit the forge has not seen, so the local checks run on it, whatever the mode. Every other gate is as
+before: the approval, and `#:requires forge-ci` on the commit that enters TO.
+
+Which path was taken is recorded: `artefacts/<id>/pack/summary.md` has a line `Check evidence: forge CI on
+…` with the run ids and each job's conclusion (or `Check evidence: local checks (forge CI on …: …)`), the
+pack page lists the jobs under the checks, and `promotions/<id>/promotion.json` has the key `checks`
+(`path`: `ci` or `local`, `mode`, `commit`, `runs`, `jobs`).
+
 ### The demo video of a promotion
 
 A team that accepts a stage wants to watch what the promotion brings: one video with a chapter per

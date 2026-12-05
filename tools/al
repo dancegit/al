@@ -122,10 +122,12 @@
   al cycle  LAYER status|start|close [--name N] [--version V] [--push] [--json]
                                    the layer's (cycle …): open the next stage branch from its source (git branch,
                                    nothing checked out; --push publishes it), close the open one (never merges)
-  al promote LAYER FROM TO [--dry-run] [--branch B] [--json]
+  al promote LAYER FROM TO [--dry-run] [--branch B] [--checks MODE] [--ci-jobs A,B] [--json]
                                    promote stage FROM into TO: the stage's checks, a presentation pack, a pull
                                    request or approval item; waits (exit 75) for the declared approval, then on the
-                                   next call merges, versions, tags, deploys and merges back
+                                   next call merges, versions, tags, deploys and merges back; `--checks ci-or-local`
+                                   (default: a green forge CI run on the exact commit replaces the local check
+                                   matrix by a smoke), `ci-required`, `local`
   al demo   LAYER --from FROM --to TO [--promotion ID] [--worktree DIR] [--out DIR] [--scripts DIR] [--list] [--json]
                                    generate the demo video of a promotion from the layer's (demo …) recipe: find the
                                    runs and pull requests among the commits FROM has and TO lacks, have the
@@ -3571,6 +3573,7 @@ def promote_cli(a: argparse.Namespace) -> int:
     layer = a.layer.resolve()
     promotion = layer_promotion_module(layer)
     argv = ["run", a.from_, a.to, *(["--dry-run"] if a.dry_run else []), *(["--branch", a.branch] if a.branch else []),
+            *(["--checks", a.checks] if a.checks else []), *(["--ci-jobs", a.ci_jobs] if a.ci_jobs else []),
             *(["--json"] if a.json else [])]
     return promotion.main(layer, argv, prog="al ")
 
@@ -4688,6 +4691,12 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("to", metavar="TO", help="the stage it goes into, e.g. main")
     p.add_argument("--dry-run", action="store_true", help="build the pack and say what would happen; change nothing")
     p.add_argument("--branch", help="FROM's branch, when its pattern matches several (e.g. hotfix/{date})")
+    p.add_argument("--checks", choices=("ci-or-local", "ci-required", "local"),
+                   help="where the check evidence comes from: a green forge CI run on the promoted commit, else the "
+                        "local checks (ci-or-local, the default; AL_PROMOTE_CHECKS sets another default); ci-required "
+                        "refuses without a green CI run; local never asks the forge")
+    p.add_argument("--ci-jobs", metavar="A,B", help="CI jobs that must be present and successful, besides every job "
+                                                    "the workflow runs report (default: AL_PROMOTE_CI_JOBS)")
     p.add_argument("--json", action="store_true", help="print the run's result as JSON at the end")
     p = sub.add_parser("decide", help="record a decision on the open promotion FROM -> TO")
     p.add_argument("layer", type=Path)
