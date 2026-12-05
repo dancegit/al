@@ -270,6 +270,24 @@ def test_dashboard_steps_equal_the_command_line_sequence(tmp_path, flags, choice
         assert [s.timeout for s in steps] == [t for _, _, t in al_create.sequence("al", "a", "l", flags, choices)]
 
 
+def test_dashboard_network_steps_equal_the_sequence_with_the_flag(tmp_path):
+    dashboard = load_dashboard()
+    app = ff.bare_repo(tmp_path)
+    entry = dashboard.RepoEntry(key="fern", name="fern", path=app, root=tmp_path)
+    flags = ["--agent", "claude-code"]
+    layer = str(dashboard.layer_of(entry))
+    expected = [(name, argv[1:]) for name, argv, _ in
+                al_create.sequence("/x/al", os.path.realpath(app), layer, flags, {}, scout_flags=["--network"], raw=True)]
+    for build in (dashboard._steps_create, dashboard._steps_adopt):
+        steps = build(entry, dashboard.ActionConfig(Path("/x/al"), flags, {}, network=True), tmp_path / "docs")
+        assert [(s.name, s.argv[1:]) for s in steps] == expected
+        scout = next(s.argv for s in steps if s.name == "scout")
+        assert scout[-2:] == ["--network", "--raw"]
+        plain = build(entry, dashboard.ActionConfig(Path("/x/al"), flags, {}), tmp_path / "docs")
+        assert not any("--network" in s.argv for s in plain)
+        assert [s.argv for s in steps if s.name != "scout"] == [s.argv for s in plain if s.name != "scout"]
+
+
 def test_sequence_without_raw_has_no_raw_flag():
     plain = al_create.sequence("al", "a", "l", ["--agent", "mock"], {"forge": "none"})
     assert not any("--raw" in argv for _, argv, _ in plain)

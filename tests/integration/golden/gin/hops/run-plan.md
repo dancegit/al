@@ -86,6 +86,23 @@ Protected paths:
 4. On any failure: read the output, find the cause, fix the code, re-run from the first command. Repeat until every command exits 0.
 5. Re-read PLAN_FILE and confirm each step and each checkable result is satisfied by the diff.
 
+## Long commands
+
+A Bash call that reaches this step's time limit is killed, and what it ran starts again from nothing. Run a command that may take more than a few minutes (a full test suite) in the background, then wait for it in the foreground with a loop that has no timeout of its own:
+
+```sh
+( COMMAND; echo $? > ${scratch_dir}/NAME.done ) > ${scratch_dir}/NAME.log 2>&1 &
+echo "pid $!  log ${scratch_dir}/NAME.log"
+```
+
+```sh
+until [ -f ${scratch_dir}/NAME.done ] || ! kill -0 PID 2>/dev/null; do sleep 15; done; cat ${scratch_dir}/NAME.done; tail -n 40 ${scratch_dir}/NAME.log
+```
+
+- Before you wait, state the pid, the log path and when you expect it to end (from its last duration, where you know it).
+- If the wait is cut off, run it again: the command is still running. `NAME.done` holds its exit code; without it the command was killed.
+- Use a new NAME for every start. Never split a suite into chunks by hand to fit the limit, and never finish while a command is running.
+
 ## Validation Commands
 
 All must exit 0 before you report.

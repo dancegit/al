@@ -89,6 +89,7 @@ class Scheduler:
         self.reap()
         started = 0
         self.poll_answers()
+        self.sweep_standin()
         refused = self.day_limit_reached()
         if refused:
             if refused != getattr(self, "_refused", None):
@@ -126,6 +127,20 @@ class Scheduler:
             decide.poll_mail(self.layer, out=self.out)
         except Exception as exc:  # noqa: BLE001 — poll_mail never raises; a mailbox never stops the poller
             self.out(f"decide mail: {type(exc).__name__}")
+
+    def sweep_standin(self) -> None:
+        """A standing delegation (delegation.py): offer one stuck run to the stand-in again. Does
+        nothing unless the layer's local setting says `delegate`; never raises."""
+        from adw_modules import decide, delegation
+        try:
+            if not decide.delegation_of(decide.read_setting(Path(self.layer.layer_dir)))[0]:
+                return
+            result = delegation.sweep(self.layer, limit=1)
+            for item in result.get("considered") or []:
+                self.out(f"stand-in sweep: {item['run']} {item['status']}"
+                         + (f" ({item['action']})" if item.get("action") else ""))
+        except Exception as exc:  # noqa: BLE001 — the sweep never stops the poller
+            self.out(f"stand-in sweep: {type(exc).__name__}")
 
     def reap(self) -> None:
         still = []

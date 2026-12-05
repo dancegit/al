@@ -32,6 +32,9 @@ candidates (`eligible`). A decider call that fails leaves the run and its hand-o
 
 The scope (standin.py). A layer may declare which decisions the stand-in takes alone
 (`(stand-in auto #:may (…))`); without a declaration that is `resume` only, the behaviour of before.
+The local setting (agents/settings/decider.json) may replace that list for this machine, also with
+a kind beyond the declaration, never with a #:never kind, and may set the two limits (`per_run`,
+`per_hour`) in the declaration's place.
 In `auto` mode a resume starts only when `resume` is in that scope, the stand-in is not paused and
 no limit is reached; otherwise the decision is a suggestion. The decisions beyond a resume (restart,
 answer, integrate, land, settle, promote, retry-job: ALL_ACTIONS) are made outside the run by
@@ -59,12 +62,13 @@ import ssl
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.parse
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import events, localenv, notify, state as state_module
+from . import events, localenv, notify, state as state_module, usage
 from .errors import LayerError, StepFailed
 
 MODES = ("off", "suggest", "auto")
@@ -73,6 +77,14 @@ STOP_ACTIONS = ACTIONS
 # every action of the contract; the ones beyond STOP_ACTIONS are offered by standin.consider only
 ALL_ACTIONS = ("resume", "resume-with", "restart", "answer", "integrate", "land", "settle", "promote", "retry-job",
                "abandon", "ask-human")
+# offered only under a standing delegation (delegation.py); kept apart so ALL_ACTIONS stays the vocabulary's
+DELEGATED_ACTIONS = ("approve", "bugfix", "escalate")
+QUESTION_MAX = 200
+SWEEP_MINUTES = 30            # the delegation's default: a stuck item is offered again after this many minutes
+SWEEP_RANGE = (5, 1440)
+# the compiler's own bounds for #:max-actions-per-run and #:max-per-hour (racket/al/private/compiler.rkt)
+PER_RUN_RANGE = (1, 20)
+PER_HOUR_RANGE = (1, 1000)
 SETTLE_AS = ("landed", "superseded", "abandoned")
 PROMOTE = ("approve", "refuse")
 KEEP: Any = object()   # write_setting: leave this key as it is
@@ -170,9 +182,13 @@ def _checked_may(may: Any) -> list[str]:
     return sorted(set(kinds))
 
 
-def render_setting(mode: str, may: Any = None, paused: bool = False) -> str:
+def render_setting(mode: str, may: Any = None, paused: bool = False, delegate: bool = False,
+                   sweep_minutes: int | None = None, per_run: int | None = None,
+                   per_hour: int | None = None) -> str:
     """The one format of agents/settings/decider.json. `may` (the kinds the stand-in may take alone
-    on this machine) and `paused` are written only when set, so a plain mode is the file of before."""
+    on this machine), `paused`, `delegate` (the standing delegation, delegation.py),
+    `sweep_minutes` and the limits `per_run` and `per_hour` are written only when set, so a plain
+    mode is the file of before."""
     data: dict[str, Any] = {"version": 1}
     if mode:
         data["mode"] = mode
@@ -180,11 +196,40 @@ def render_setting(mode: str, may: Any = None, paused: bool = False) -> str:
         data["may"] = _checked_may(may)
     if paused:
         data["paused"] = True
+    if delegate:
+        data["delegate"] = True
+    if sweep_minutes is not None:
+        data["sweep_minutes"] = _checked_minutes(sweep_minutes)
+    if per_run is not None:
+        data["per_run"] = _checked_limit("per_run", per_run, PER_RUN_RANGE)
+    if per_hour is not None:
+        data["per_hour"] = _checked_limit("per_hour", per_hour, PER_HOUR_RANGE)
     return json.dumps(data, indent=2, sort_keys=True) + "\n"
 
 
+def _checked_minutes(value: Any) -> int:
+    low, high = SWEEP_RANGE
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"sweep minutes must be a whole number from {low} to {high}, got {value!r}")
+    return int(value)
+
+
+def _checked_limit(name: str, value: Any, bounds: tuple[int, int]) -> int:
+    low, high = bounds
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise ValueError(f"{name} must be a whole number from {low} to {high}, got {value!r}")
+    return int(value)
+
+
+def delegation_of(setting: dict[str, Any]) -> tuple[bool, int]:
+    """(delegate, sweep_minutes) of a read_setting result, with their defaults."""
+    return bool(setting.get("delegate", False)), int(setting.get("sweep_minutes") or SWEEP_MINUTES)
+
+
 def read_setting(layer_dir: Path) -> dict[str, Any]:
-    """The layer's local setting: {"mode": "" | off | suggest | auto, "may": [kind…] | None, "paused": bool};
+    """The layer's local setting: {"mode": "" | off | suggest | auto, "may": [kind…] | None, "paused": bool},
+    plus "delegate" and "sweep_minutes" when the file sets them (delegation_of gives their defaults)
+    and the limits "per_run" and "per_hour" when it sets them (else the declaration's apply);
     mode "" and no keys when there is no file. A broken file raises LayerError with its path."""
     path = Path(layer_dir) / SETTINGS_FILE
     fix = "fix or remove it (al decider LAYER --reset)"
@@ -199,7 +244,7 @@ def read_setting(layer_dir: Path) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         raise LayerError(f"{path}: not JSON ({exc.msg}); {fix}") from exc
     mode = data.get("mode") if isinstance(data, dict) else None
-    more = isinstance(data, dict) and ("may" in data or "paused" in data)
+    more = isinstance(data, dict) and any(key in data for key in ("may", "paused", "delegate", "sweep_minutes", "per_run", "per_hour"))
     if mode not in MODES and not (more and mode in (None, "")):
         raise LayerError(f'{path}: expected {{"version": 1, "mode": "{"|".join(MODES)}"}}, got mode {mode!r}; {fix}')
     may = data.get("may")
@@ -212,12 +257,31 @@ def read_setting(layer_dir: Path) -> dict[str, Any]:
             raise LayerError(f'{path}: "may" must be a list of decision kinds ({exc}); {fix}') from exc
     if not isinstance(data.get("paused", False), bool):
         raise LayerError(f'{path}: "paused" must be true or false; {fix}')
-    return {"mode": str(mode or ""), "may": may, "paused": bool(data.get("paused", False))}
+    found: dict[str, Any] = {"mode": str(mode or ""), "may": may, "paused": bool(data.get("paused", False))}
+    if "delegate" in data:
+        if not isinstance(data["delegate"], bool):
+            raise LayerError(f'{path}: "delegate" must be true or false; {fix}')
+        found["delegate"] = data["delegate"]
+    if "sweep_minutes" in data:
+        try:
+            found["sweep_minutes"] = _checked_minutes(data["sweep_minutes"])
+        except ValueError as exc:
+            raise LayerError(f'{path}: "sweep_minutes": {exc}; {fix}') from exc
+    for key, bounds in (("per_run", PER_RUN_RANGE), ("per_hour", PER_HOUR_RANGE)):
+        if key in data:
+            try:
+                found[key] = _checked_limit(key, data[key], bounds)
+            except ValueError as exc:
+                raise LayerError(f'{path}: "{key}": {exc}; {fix}') from exc
+    return found
 
 
-def write_setting(layer_dir: Path, *, mode: Any = KEEP, may: Any = KEEP, paused: Any = KEEP) -> Path:
+def write_setting(layer_dir: Path, *, mode: Any = KEEP, may: Any = KEEP, paused: Any = KEEP, delegate: Any = KEEP,
+                  sweep_minutes: Any = KEEP, per_run: Any = KEEP, per_hour: Any = KEEP) -> Path:
     """Change the given keys of the local setting and write it atomically. An empty mode removes the
-    mode, `may=None` the local scope; a setting with no mode, no scope and not paused removes the file."""
+    mode, `may=None` the local scope, `delegate=False` the delegation, `sweep_minutes=None` its own
+    interval, `per_run=None` and `per_hour=None` the local limit (the declaration's applies again);
+    a setting with nothing set at all removes the file. ValueError for a value out of its bounds."""
     path = Path(layer_dir) / SETTINGS_FILE
     try:
         current = read_setting(layer_dir)
@@ -231,7 +295,17 @@ def write_setting(layer_dir: Path, *, mode: Any = KEEP, may: Any = KEEP, paused:
         current["may"] = None if may is None else _checked_may(may)
     if paused is not KEEP:
         current["paused"] = bool(paused)
-    if not current["mode"] and current["may"] is None and not current["paused"]:
+    if delegate is not KEEP:
+        current["delegate"] = bool(delegate)
+    if sweep_minutes is not KEEP:
+        current["sweep_minutes"] = None if sweep_minutes is None else _checked_minutes(sweep_minutes)
+    if per_run is not KEEP:
+        current["per_run"] = None if per_run is None else _checked_limit("per_run", per_run, PER_RUN_RANGE)
+    if per_hour is not KEEP:
+        current["per_hour"] = None if per_hour is None else _checked_limit("per_hour", per_hour, PER_HOUR_RANGE)
+    if (not current["mode"] and current["may"] is None and not current["paused"] and not current.get("delegate")
+            and current.get("sweep_minutes") is None and current.get("per_run") is None
+            and current.get("per_hour") is None):
         path.unlink(missing_ok=True)
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -239,7 +313,11 @@ def write_setting(layer_dir: Path, *, mode: Any = KEEP, may: Any = KEEP, paused:
                                          prefix=".decider.", suffix=".tmp")
     try:
         with handle:
-            handle.write(render_setting(current["mode"], current["may"], current["paused"]))
+            handle.write(render_setting(current["mode"], current["may"], current["paused"],
+                                        bool(current.get("delegate")), current.get("sweep_minutes"),
+                                        current.get("per_run"), current.get("per_hour")))
+        stamp = time.time_ns()                  # the wall clock, not the file system's coarser one: _since reads it
+        os.utime(handle.name, ns=(stamp, stamp))
         os.replace(handle.name, path)
     except BaseException:
         Path(handle.name).unlink(missing_ok=True)
@@ -283,7 +361,17 @@ def mode_for(layer: Any, flag: str | None) -> tuple[str, str]:
 
 
 def per_run(layer: Any) -> int:
-    """Most actions the stand-in takes on one run: the declaration's #:max-actions-per-run, else MAX_AUTO_ROUNDS."""
+    """Most actions the stand-in takes on one run: the local setting's `per_run`, else the
+    declaration's (declared_per_run). A broken settings file is the declaration's value."""
+    try:
+        local = read_setting(Path(layer.layer_dir)).get("per_run")
+    except (LayerError, AttributeError, TypeError):
+        local = None
+    return int(local) if local is not None else declared_per_run(layer)
+
+
+def declared_per_run(layer: Any) -> int:
+    """The declaration's #:max-actions-per-run, else MAX_AUTO_ROUNDS."""
     declared = (getattr(layer, "ir", None) or {}).get("standIn") or {}
     try:
         return int(declared.get("maxActionsPerRun") or MAX_AUTO_ROUNDS)
@@ -310,7 +398,8 @@ def eligible(layer: Any, state: Any, adw: dict[str, Any], mode: str | None = Non
         return "the workflow changes the layer (a person always approves)"
     if (state.budget or {}).get("stopped"):
         return "a spending limit stopped the run (money is a person's decision)"
-    if (state.usage or {}).get("stopped"):
+    if (state.usage or {}).get("stopped") and not usage.on_fallback(state.usage, state.steps):
+        # a stop on a model with a fallback (Fable) is resumed on the fallback (Opus 5.5)
         return "a subscription usage limit stopped the run (a person's decision)"
     if state.status == "waiting":
         return "the run is waiting, not stopped"
@@ -427,6 +516,21 @@ def validate(obj: Any, names: list[str], allowed: Any = STOP_ACTIONS) -> dict[st
         if obj.get("promote") not in PROMOTE:
             raise bad(f"promote needs promote, one of {', '.join(PROMOTE)}")
         fields["promote"] = str(obj["promote"])
+    if action == "bugfix" and not fields["instructions"]:
+        raise bad("bugfix needs instructions: the defect, as the bug request's text")
+    if action == "escalate":
+        from . import delegation
+
+        reserved = obj.get("reserved")
+        if reserved not in (*delegation.CLASS_IDS, "none"):
+            raise bad(f"escalate needs reserved, one of {', '.join((*delegation.CLASS_IDS, 'none'))}")
+        question = obj.get("question", "")
+        if not isinstance(question, str):
+            raise bad("question must be a string")
+        question = question.strip()
+        if "\n" in question or len(question) > QUESTION_MAX or (not question and reserved != "none"):
+            raise bad(f"escalate needs question: one line of 1 to {QUESTION_MAX} characters")
+        fields["reserved"], fields["question"] = str(reserved), question
     return fields
 
 
@@ -580,6 +684,12 @@ def _consider(layer: Any, state: Any, adw: dict[str, Any], stack: Any, mode: str
     if stopped.get("party") == "approver":
         return _ask_approver(layer, state, mode, source, previous, stopped)
     scope = standin.scope(layer, mode)
+    if scope.get("delegate") and mode == "auto":   # one path decides: the stand-in's sweep (delegation.py)
+        why = "delegated: the stand-in's sweep decides this stop"
+        state.decision = {**previous, "skipped": why}
+        events.say(f"[adw {state.adw_id}] decider: not used: {why}", "decision", mode=mode, status="skipped", reason=why)
+        _save(layer, state)
+        return ""
     why = eligible(layer, state, adw, mode) or ("the stand-in is paused" if scope["paused"] else "")
     if why:
         state.decision = {**previous, "skipped": why}
@@ -596,7 +706,12 @@ def _consider(layer: Any, state: Any, adw: dict[str, Any], stack: Any, mode: str
     found: dict[str, Any] = {}
 
     def work() -> None:
-        output = agents.run_prompt(layer, state, STEP, COMMAND, prompt, scope["model_set"], stack)
+        kept = state.overrides
+        state.overrides = standin.call_overrides(layer, state, scope["model_set"])   # for this call only
+        try:
+            output = agents.run_prompt(layer, state, STEP, COMMAND, prompt, scope["model_set"], stack)
+        finally:
+            state.overrides = kept
         found.update(validate(json.loads(output), names))
 
     try:
@@ -884,7 +999,7 @@ def answer(layer: Any, adw_id: str, kind: str, text: str, via: str, code: str | 
         return _refused("bad-answer", "alter needs the changes as text")
     adw = state.definition or layer.adw(state.adw)
     action = str(decision.get("action") or "")
-    beyond = standin.KIND_OF.get(action) not in (None, "resume")   # not a resume: standin.apply performs it
+    beyond = standin.kind_of(action) not in ("", "resume")   # not a resume: standin.apply performs it
     if beyond and kind == "alter" and action in ("land", "promote"):
         return _refused("bad-answer", f"alter does not apply to {action}; answer go or reject")
     who = " ".join(str(who or "").split())[:80]

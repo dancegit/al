@@ -47,6 +47,17 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
+# The model an agent call is retried on, once, when the CLI refuses the call at a usage or rate limit
+# of the model it was routed to (see agents.run_prompt). A fallback is never below Opus 5.5: the
+# Opus 5.5 floor holds for every route and for FALLBACK_MODELS. The only exception is
+# LIMIT_FALLBACK_AGENTS, reached only after an Opus 5.5 call was refused at a limit (the project
+# owner's decision, request 9747).
+FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
+# A call routed to a key model that is refused at a limit is retried once on the layer's declared
+# agent with that id, on that agent's strongest tier (strongest_tier); never selected by normal routing.
+LIMIT_FALLBACK_AGENTS = {"claude-opus-5-5": "grok"}
+GROK_FALLBACK_NOTE = "grok (opus usage limit)"   # the step record's ranOnFallback for the Grok hop
+MODEL_FROM_FALLBACK = "fallback"
 SOURCES = ("--model", "AL_MODELS", "local setting", "layer", "built-in default")
 
 
@@ -60,6 +71,16 @@ def agent_tiers(agent: Mapping[str, Any]) -> dict[str, dict[str, str]] | None:
         return {"base": {"model": str(agent.get("modelBase") or ""), "effort": "default"},
                 "heavy": {"model": str(agent.get("modelHeavy") or ""), "effort": "default"}}
     return None
+
+
+def strongest_tier(agent: Mapping[str, Any]) -> str:
+    """"heavy" when the agent has a non-empty heavy model, else "base" when it has a non-empty base
+    model, else "" (no tier to run a limit fallback on)."""
+    tiers = agent_tiers(agent) or {}
+    for tier in ("heavy", "base"):
+        if (tiers.get(tier) or {}).get("model"):
+            return tier
+    return ""
 
 
 def declared_tiers(layer: Any) -> list[str]:
@@ -253,7 +274,7 @@ class Choice:
     tier: str
     tier_from: str      # override | request | step | command
     model: str
-    model_from: str     # agent | local | override
+    model_from: str     # agent | local | override | fallback
     effort: str         # default | low | medium | high | xhigh | max
 
     def as_record(self) -> dict[str, str]:
@@ -266,6 +287,8 @@ class Choice:
             return text + " with its model overridden for this run"
         if self.model_from == "local":
             return text + " with its model from the layer's local setting"
+        if self.model_from == MODEL_FROM_FALLBACK:
+            return text + " on the fallback model after a usage limit"
         return text
 
 

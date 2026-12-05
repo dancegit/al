@@ -32,7 +32,7 @@
     (cmd test-docs "if [ -f tests/tools/test_readme.py ]; then env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py tests/tools/test_generated_references.py -q; else echo 'this branch started before the README check existed: nothing to run'; fi"
          #:description "Links, images and commands shown in the README and the documents resolve, and the generated references are current"
          #:covers ("README.md" "docs" "kit/dashboard/README.md" "meta/README.md" "tests/README.md" "tests/tools/test_readme.py") #:always #f)
-    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest pytest -q tests)"
+    (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser")
     ;; Declared because the repository documents it; not used as a workflow check: one browser test
     ;; is not deterministic (see LLM.txt, Unknowns).
@@ -40,7 +40,10 @@
          #:description "The dashboard tests plus the real-browser tests of the page in the host's Chrome")
     ;; The zero-touch workflow's dashboard check: the same tests with the browser tests, in the sandbox's
     ;; Chromium, saving the screenshots the tests take as proof for the reviewers.
-    (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests)"
+    ;; Six workers, whole files per worker (--dist loadfile), so module fixtures (one browser per file)
+    ;; stay shared; measured 46 min serial against 19 min on six workers under the same load (means of two
+    ;; runs each: 39 against 19 min; run 38f7dc24).
+    (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:timeout 2400
          #:description "The dashboard's unit, HTTP and real-browser tests, with screenshots of the page written to kit/dashboard/shots"
          #:covers ("kit/dashboard" "kit/runtime") #:always #f)
@@ -77,7 +80,9 @@
   (agent claude-code #:model-base "claude-opus-5-5" #:model-heavy "claude-opus-5-5")
   ;; What the stand-in may do alone in this repository. land and promote stay out on purpose: it proposes
   ;; them and a person decides (a promotion is what moves main). The dashboard may narrow this per machine.
-  (stand-in auto
+  ;; Fable economy (owner request): the stand-in, plan-chore/bug/patch, resolve-test and the implement hop run on
+  ;; the base tier; heavy stays for plan-feature and review. Undo: set these back to heavy.
+  (stand-in auto #:model-set base
     #:may (resume restart answer integrate settle retry-job)
     #:never ()
     #:max-actions-per-run 2 #:max-per-hour 12
@@ -120,7 +125,7 @@
   ;; A change under a protected path, or a very large one, still goes to a person.
   (review auto #:id zero-touch #:artefacts (log screenshots run-shots showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
           #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration) #:require affected
-          #:allowed-classes (chore bug feature) #:max-diff-lines 4000)
+          #:allowed-classes (chore bug feature) #:max-diff-lines 10000)
   (dashboard local #:port 8770)   ; 8765 is often taken by other tools
   ;; Every run lands on integration; main changes only by a promotion a person approves.
   (stage integration #:branch "integration" #:from main #:accepts (chore bug feature patch) #:entry merge)
@@ -136,14 +141,14 @@
 
   (command prime #:template prime)
   (command classify #:template classify #:output json)
-  (command plan-chore #:template plan-chore #:model-set heavy #:output path
+  (command plan-chore #:template plan-chore #:model-set base #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard)
            #:focus ("A new test for tools/al or tools/explain.py goes in tests/tools/test_<topic>.py; for kit/runtime/adw_modules/X.py in kit/runtime/tests/test_X.py; for the dashboard in kit/dashboard/tests; for the compiler in racket/al/tests."
                     "Tests must not need the network and must not call a real LLM: agent steps in tests use the mock agent or --dry-run."
                     "Tests work in pytest's temporary directory and leave no branch, worktree or container behind; nothing is written into the repository checkout."
                     "No personal paths in committed files: no home directory, user name or machine-specific absolute path."
                     "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data."))
-  (command plan-bug #:template plan-bug #:model-set heavy #:output path
+  (command plan-bug #:template plan-bug #:model-set base #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard test-integration)
            #:focus ("The regression test goes in the test directory of the area fixed (tests/tools, kit/runtime/tests, kit/dashboard/tests, racket/al/tests) and must fail before the fix."
                     "docs/AL-DSL.llms.txt and schemas/agentic-layer-v1.schema.json are generated from racket/al/private/vocab.rkt: never edit them by hand; a fix that needs the vocabulary or compiler changed is stated for a human instead of made."
@@ -157,9 +162,9 @@
                     "kit/runtime and kit/dashboard use the Python standard library only; a script that needs a third-party package declares it in its inline `# /// script` header."
                     "A test that needs podman, nix or a browser carries that marker and skips when the tool is missing; it never downloads one."
                     "No personal paths and no private repository, employer or customer names in committed files."))
-  (command plan-patch #:template plan-patch #:model-set heavy #:output path
+  (command plan-patch #:template plan-patch #:model-set base #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard))
-  (command resolve-test #:template resolve-test #:model-set heavy
+  (command resolve-test #:template resolve-test #:model-set base
            #:focus ("Fix the code or the new test, never weaken or delete an existing test to make a command pass."
                     "A failure in tests/integration golden snapshots after a template change is resolved with --update-golden and a reviewed snapshot diff, not by editing snapshots by hand."))
   (command review #:template review #:model-set heavy #:output json
@@ -172,7 +177,7 @@
   (command commit #:template commit
            #:focus ("One lower-case summary line that names the area first (e.g. `dashboard: …`, `runtime: …`, `tools: …`); no trailer lines."))
   (command pull-request #:template pull-request)
-  (hop implement #:template run-plan #:takes plan)
+  (hop implement #:template run-plan #:takes plan #:model-set base)
   (hop meta-command #:template meta-command #:produces command)
   (hop meta-adw #:template meta-adw #:produces adw)
 

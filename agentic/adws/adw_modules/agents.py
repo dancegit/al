@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -14,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import budget, discipline, events, gitsafe, models, slots, storage, usage
+from . import bashlimit, budget, discipline, events, gitsafe, localenv, models, slots, storage, usage
 from .errors import LayerError, StepFailed
 from .templates import render
 
@@ -272,6 +273,58 @@ def parse_stream_json_result(stdout: str, step: str) -> str:
     return result
 
 
+# A transient API error of the agent CLI (the final result event's `api_error`) is retried in the call
+# path: first by resuming the session, then by running the step again. tools/al_tools.py holds the same
+# values for scout and author (a tools test keeps the two equal).
+TRANSIENT_API_ERRORS = ("connection_failed",)
+TRANSIENT_RETRIES = 2
+TRANSIENT_BACKOFF = (5.0, 20.0)   # seconds before the first and the second retry
+RETRY_ENV = "AL_AGENT_RETRY_SECONDS"
+RESUME_PROMPT = ("The connection to the API was lost while you were working on this task. Continue from where "
+                 "you stopped and finish it exactly as first instructed. Do not start over.")
+
+
+def retry_seconds(n: int) -> float:
+    """The pause before retry `n` (1-based): TRANSIENT_BACKOFF, or AL_AGENT_RETRY_SECONDS (a number >= 0)
+    for every pause."""
+    try:
+        value = float(os.environ.get(RETRY_ENV, ""))
+    except ValueError:
+        value = -1.0
+    if value >= 0 and value != float("inf"):
+        return value
+    return TRANSIENT_BACKOFF[min(max(n, 1), len(TRANSIENT_BACKOFF)) - 1]
+
+
+def last_result(raw_path: Path) -> dict[str, Any] | None:
+    """The last `result` event of a stream-json transcript, or None."""
+    try:
+        with raw_path.open("rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, handle.tell() - 262144))
+            lines = handle.read().splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if b'"result"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            return event
+    return None
+
+
+def transient_api_error(event: Any) -> str:
+    """The `api_error` of a result event that is retried (one of TRANSIENT_API_ERRORS on an `is_error`
+    result), else ""."""
+    if isinstance(event, dict) and event.get("is_error") is True and event.get("api_error") in TRANSIENT_API_ERRORS:
+        return str(event["api_error"])
+    return ""
+
+
 ISOLATED_ENV = "AL_AGENT_ISOLATED"   # "1" (set by `al improve`): no personal settings, hooks, CLAUDE.md or plugins
 ISOLATED_ARGV = ["--setting-sources", "project", "--strict-mcp-config"]
 CREDENTIALS = ".credentials.json"
@@ -296,11 +349,19 @@ def clean_config_dir(directory: Path) -> Path:
     return config
 
 
-def _claude_env(env_stack: Any, step_directory: Path | None = None) -> dict[str, str]:
+def _claude_env(env_stack: Any, step_directory: Path | None = None,
+                bash_limit: dict[str, Any] | None = None, keep: bool = False) -> dict[str, str]:
+    """The environment of a `claude` process. `bash_limit` (bashlimit.resolve) sets BASH_MAX_TIMEOUT_MS
+    and, where a default applies, BASH_DEFAULT_TIMEOUT_MS: the Bash tool's time limit for this call.
+    `keep` (a resumed call) reuses an existing isolated configuration folder, because a fresh one
+    would not hold the session to resume."""
     env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
     env.update(env_stack.env)
+    env.update(bashlimit.env(bash_limit))
     if isolated() and step_directory is not None:
-        env["CLAUDE_CONFIG_DIR"] = str(clean_config_dir(step_directory))
+        config = Path(step_directory) / "claude-config"
+        env["CLAUDE_CONFIG_DIR"] = str(config if keep and config.is_dir() and not config.is_symlink()
+                                       else clean_config_dir(step_directory))
     return env
 
 
@@ -331,9 +392,26 @@ def _wait_for_new_login(before: tuple[float, int] | None) -> float | None:
     return None
 
 
-def claude_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, cap: float | None) -> list[str]:
+# An agent that runs inside the run's container has no git configuration; its own `git commit` gets the
+# identity the host-side commits use. Environment variables are used (not GIT_CONFIG_*) because they
+# win over any `user.*` configuration, so the commit always carries this identity.
+SANDBOX_IDENTITY = ("GIT_AUTHOR_NAME=adw", "GIT_AUTHOR_EMAIL=adw@localhost",
+                    "GIT_COMMITTER_NAME=adw", "GIT_COMMITTER_EMAIL=adw@localhost")
+
+
+def agent_argv(env_stack: Any, argv: list[str]) -> list[str]:
+    """`argv` of an agent, with SANDBOX_IDENTITY in front when the agent runs inside the container.
+    A host agent and an unsandboxed run keep their argv and their own identity."""
+    if getattr(env_stack, "agent_inside", False):
+        return ["env", *SANDBOX_IDENTITY, *argv]
+    return list(argv)
+
+
+def claude_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, cap: float | None,
+                resume: str = "") -> list[str]:
     """The `claude -p` command line. --effort and --max-budget-usd are the CLI's own flags. With
-    AL_AGENT_ISOLATED=1 the account's settings, hooks and MCP servers are not loaded."""
+    AL_AGENT_ISOLATED=1 the account's settings, hooks and MCP servers are not loaded. `resume` is the
+    session id a retried call continues (`--resume`)."""
     argv = ["claude", "-p", "--output-format", "stream-json", "--verbose"]
     if choice.model:
         argv += ["--model", choice.model]
@@ -349,21 +427,29 @@ def claude_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, cap: f
         argv.append("--safe-mode")
     if isolated():
         argv += ISOLATED_ARGV
+    if resume:
+        argv += ["--resume", resume]
     return argv
 
 
 def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path,
-                env_stack: Any, step: str, raw_path: Path, cap: float | None = None) -> str:
+                env_stack: Any, step: str, raw_path: Path, cap: float | None = None,
+                bash_limit: dict[str, Any] | None = None, resume: str = "") -> str:
     # The prompt goes in on stdin: templates start with `---` front matter, which the CLI would
     # parse as an option, and long prompts would hit the argv size limit.
     tag = f"{step}-{uuid.uuid4().hex[:12]}"
-    # `env` reaches the CLI on the host, under nix and inside the container alike
+    # `env` reaches the CLI on the host, under nix and inside the container alike. The Bash time limit
+    # is repeated here (it is in the subprocess environment too) because an agent inside the container
+    # or under a pure nix shell does not inherit the subprocess environment.
     argv = ["env", f"{CALL_TAG_ENV}={tag}", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
-            *claude_argv(layer, agent, choice, cap)]
+            *(f"{key}={value}" for key, value in bashlimit.env(bash_limit).items()),
+            *claude_argv(layer, agent, choice, cap, resume)]
     for attempt in range(1, LOGIN_ATTEMPTS + 1):
         login_before = _login_stamp()
         try:
-            stdout = _run_process(env_stack.wrap_agent(argv), cwd=cwd, env=_claude_env(env_stack, raw_path.parent),
+            stdout = _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
+                                  env=_claude_env(env_stack, raw_path.parent, bash_limit,
+                                                  **({"keep": True} if resume else {})),
                                   stdin_text=prompt,
                                   timeout=int(agent["timeout"]), step=step, raw_path=raw_path,
                                   result_tag=tag, env_stack=env_stack)
@@ -398,8 +484,9 @@ def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[
 
 def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
                step: str, raw_path: Path) -> str:
-    return _run_process(env_stack.wrap_agent(codex_argv(agent, choice, cwd)), cwd=cwd, env=env_stack.process_env(),
-                        stdin_text=prompt, timeout=int(agent["timeout"]), step=step, raw_path=raw_path)
+    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, codex_argv(agent, choice, cwd))), cwd=cwd,
+                        env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
+                        raw_path=raw_path)
 
 
 def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
@@ -408,7 +495,7 @@ def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: 
     if not template:
         raise LayerError(f"custom agent {agent.get('id')!r} has an empty command")
     shell_command = template.replace("{model}", choice.model).replace("{cwd}", str(cwd))
-    return _run_process(env_stack.wrap_agent(["bash", "-c", shell_command]), cwd=cwd,
+    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, ["bash", "-c", shell_command])), cwd=cwd,
                         env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]),
                         step=step, raw_path=raw_path)
 
@@ -668,14 +755,107 @@ Run every command in the foreground with a timeout; never start one in the backg
 `run_in_background`). Leave long test suites to the run's own checks, which run after you. Commands \
 still running when you finish are stopped.
 """
+# The rule of a prompt that carries the "Long commands" section (build, test and check prompts): the
+# one background command that section describes is allowed, everything else stays as above.
+LONG_COMMAND_HEADING = "## Long commands"
+LONG_COMMAND_RULE = """## This step ends when your turn ends
+
+Nothing runs after your final message, and no later turn reads what a background command prints. \
+Run every command in the foreground, except a long suite started and waited for as "Long commands" \
+below says; never use `run_in_background`. Commands still running when you finish are stopped.
+"""
+# Added (after rendering, so no ${…} variables) to a step that may commit when the agent runs inside
+# the run's container: what git shows there is the sandbox's design, not a defect of the run.
+SANDBOXED_COMMIT_NOTE = """## Committing in this sandbox
+
+This run is sandboxed. All of the following is expected; none of it is a problem to fix or to report:
+
+- HEAD is detached and the run's branch does not exist here yet. "The branch you are on" means this \
+detached HEAD: commit on it.
+- The shared repository (its refs and `packed-refs`) is read-only here, and new objects go to this \
+run's own object store. After this step the host checks the commit, imports it and creates the run's \
+branch when the run ships.
+- `git commit` may print `error: Unable to create '…/packed-refs.lock': Read-only file system`. git \
+prints it while clearing a leftover marker after the commit is made; the commit is complete. Confirm \
+with `git log -1`.
+- The identity `adw <adw@localhost>` is already set. Do not set a name or an email and do not pass \
+`--author`.
+- Never run `git branch`, `git switch -c`, `git checkout -b` or `git update-ref`, and do not try to \
+make anything writable.
+
+In your report give the commit hash and subject and say that the host creates the run's branch at \
+ship. Do not list anything above as a warning.
+"""
 _FRONT_MATTER = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
 
 
-def with_rules(prompt: str) -> str:
-    """`prompt` with NO_BACKGROUND_RULE right after its front matter, or at its start without one."""
+def with_rules(prompt: str, note: str = "") -> str:
+    """`prompt` with the rule right after its front matter, or at its start without one: LONG_COMMAND_RULE
+    when a line of the prompt is LONG_COMMAND_HEADING (it carries the "Long commands" section, so the
+    two never contradict), else NO_BACKGROUND_RULE; a non-empty `note` (SANDBOXED_COMMIT_NOTE) follows
+    the rule."""
     match = _FRONT_MATTER.match(prompt)
     at = match.end() if match else 0
-    return prompt[:at] + NO_BACKGROUND_RULE + "\n" + prompt[at:]
+    extra = note + "\n" if note else ""
+    rule = LONG_COMMAND_RULE if LONG_COMMAND_HEADING in prompt.splitlines() else NO_BACKGROUND_RULE
+    return prompt[:at] + rule + "\n" + extra + prompt[at:]
+
+
+# ---------------------------------------------------------------- the Grok limit fallback
+
+GROK_KEY_NAMES = ("XAI_API_KEY", "GROK_API_KEY")
+REDACTED = "<redacted>"
+
+
+def limit_fallback_agent(layer: Any, model: str) -> dict[str, Any] | None:
+    """The declared agent a call routed to `model` is retried on after a limit
+    (models.LIMIT_FALLBACK_AGENTS), or None: the layer declares no such agent, it is a claude-code
+    or mock agent, or it has no non-empty model to run on."""
+    agent_id = models.LIMIT_FALLBACK_AGENTS.get(model)
+    if not agent_id:
+        return None
+    try:
+        agent = layer.option("agents", agent_id)
+    except LayerError:
+        return None
+    if str(agent.get("kind") or "") in ("claude-code", "mock") or not models.strongest_tier(agent):
+        return None
+    return agent
+
+
+def grok_env_file() -> Path:
+    return Path.home() / ".claude" / ".env"
+
+
+def grok_secrets() -> tuple[str, ...]:
+    """The non-empty values of the Grok key names, from the environment and from ~/.claude/.env.
+    Only used to redact them; never stored and never put into os.environ."""
+    found = [os.environ.get(name, "") for name in GROK_KEY_NAMES]
+    try:
+        values = localenv.parse(grok_env_file().read_text(encoding="utf-8", errors="replace"))[0]
+    except (OSError, ValueError):
+        values = {}
+    found += [values.get(name, "") for name in GROK_KEY_NAMES]
+    return tuple(sorted({v for v in found if v}, key=len, reverse=True))
+
+
+def _scrub(text: str, secrets: tuple[str, ...]) -> str:
+    for secret in secrets:
+        text = text.replace(secret, REDACTED)
+    return text
+
+
+def _scrub_files(paths: list[Path], secrets: tuple[str, ...]) -> None:
+    """Rewrite each existing file that holds a secret with the secret redacted; never raises."""
+    if not secrets:
+        return
+    for path in paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if any(secret in text for secret in secrets):
+                path.write_text(_scrub(text, secrets), encoding="utf-8")
+        except OSError:
+            pass
 
 
 def run_agent(layer: Any, state: Any, step_name: str, command_name: str, args: list[str],
@@ -692,61 +872,201 @@ def run_agent(layer: Any, state: Any, step_name: str, command_name: str, args: l
 
 def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], prompt: str, model_set: str,
                env_stack: Any, agent_id: str = "", tier_from: str = "command", args: list[str] | None = None,
-               directory: Path | None = None) -> str:
+               directory: Path | None = None, fallback: dict[str, str] | None = None,
+               retry: dict[str, Any] | None = None) -> str:
     """Run an already rendered `prompt` on the ADW's agent (mock when dry-run) and return the
     processed output. `command` gives the output type and the template (a declared command, or one
     the runtime holds itself, such as the decider's: see decide.py). Budget, usage, events and the
     transcript are exactly those of run_agent. `directory` is where prompt.md, raw.jsonl and
-    output.txt go (default: the step's directory in the run), for a call that has no run."""
+    output.txt go (default: the step's directory in the run), for a call that has no run.
+
+    A Claude Code call routed to a model with a fallback (models.FALLBACK_MODELS: Fable → Opus 5.5)
+    that the CLI refuses at a usage or rate limit is retried once on the fallback (`fallback` is
+    set on that retry); a known reset time is remembered (usage.remember), so later calls go
+    straight to the fallback until then.
+
+    An Opus 5.5 call (the original route or the Fable fallback) refused at a limit is retried once
+    on the layer's declared agent named by models.LIMIT_FALLBACK_AGENTS (`grok`), on its strongest
+    tier (`fallback` then has `agent`; the run's model overrides are not applied to it). That call
+    is not a claude-code call, so it has no further fallback: a limit or any error on it stops the
+    step as before. Without a declared grok agent an Opus limit stops the run as before. The
+    values of the Grok keys are redacted from that call's error, raw.jsonl, stderr.log and
+    output.txt before anything is recorded.
+
+    A Claude Code call whose final result names a transient API error (TRANSIENT_API_ERRORS: a lost
+    connection) is retried, at most TRANSIENT_RETRIES times, after a pause (TRANSIENT_BACKOFF, or
+    AL_AGENT_RETRY_SECONDS): first by resuming its session with RESUME_PROMPT (`--resume`), and when
+    the resume ends without a usable result, by running the step again from its prompt. `retry` is
+    set on such a call (`{"n": retries so far, "session": the session to resume or ""}`). Each attempt
+    is a recorded agent call whose cost is counted, its transcript is kept as raw.retry-<n>.jsonl, and
+    an `agent.retry` event says what was done. A limit refusal, a budget stop, an agent of another
+    kind and every other error are never retried this way."""
     args = list(args or [])
+    as_given = prompt  # the retry on the fallback gets the prompt before with_rules, so the rules are added once
     if directory is None:
         directory = step_dir(layer, state, step_name)
     else:
         directory = Path(directory)
         directory.mkdir(parents=True, exist_ok=True)
-    prompt = with_rules(prompt)  # prompt.md and the agent's stdin are the same text
-    (directory / "prompt.md").write_text(prompt, encoding="utf-8")
+    # a step that may commit, run by an agent inside the container, is told what the sandbox looks like
+    note = SANDBOXED_COMMIT_NOTE if getattr(env_stack, "agent_inside", False) and (
+        command.get("template") == "commit" or bool(command.get("mayCommit", False))) else ""
+    prompt = with_rules(prompt, note)  # prompt.md and the agent's stdin are the same text
+    retries = int((retry or {}).get("n") or 0)
+    session = str((retry or {}).get("session") or "")
+    if session:
+        prompt = with_rules(RESUME_PROMPT)   # a resumed session has the step's prompt already; prompt.md keeps it
+    else:
+        (directory / "prompt.md").write_text(prompt, encoding="utf-8")
     raw_path = directory / "raw.jsonl"
     # A step may name its own agent (`#:agent`), e.g. a cheaper model for a commit step or a
     # different vendor for an independent look; otherwise the ADW's agent runs it.
     agent = layer.option("agents", agent_id or layer.adw(state.adw)["agent"])
     kind = "mock" if state.dry_run else agent["kind"]
-    choice = models.choose(agent, model_set, tier_from, state.overrides)
+    grok_hop = bool(fallback and fallback.get("agent"))
+    choice = models.choose(agent, model_set, tier_from, None if grok_hop else state.overrides)
+    can_fall_back = kind == "claude-code"   # no fallback for the mock, codex or custom agents
+    if fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
+        held = usage.remembered(layer.layer_dir, choice.model)
+        if held is not None:
+            fallback = {"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
+                        "reason": str(held.get("reason") or ""), "until": str(held.get("until") or "")}
+    if fallback:
+        choice = dataclasses.replace(choice, model=fallback["to"], model_from=models.MODEL_FROM_FALLBACK)
     used = {"agent": str(agent["id"]), "agent_kind": kind, "model": "" if state.dry_run else choice.model}
     why = {"tier": choice.tier, "tier_from": choice.tier_from, "model_from": choice.model_from,
            "effort": choice.effort}
     owner = next((r for r in reversed(state.steps) if r.get("status") == "running"), None)
     if owner is not None:
         owner.update(used, **why)  # the step record names the agent, the tier and the model actually used
+    ran_on = {"from": fallback["from"], "to": fallback["to"], "reason": fallback["reason"]} if fallback else None
+    if ran_on and grok_hop:
+        ran_on["agent"] = str(fallback["agent"])
+    if owner is not None and ran_on:
+        owner["ranOnFallback"] = models.GROK_FALLBACK_NOTE if grok_hop else dict(ran_on)
     span = {"step": step_name, "owner": str(owner.get("name")) if owner else "", **used, "model_set": choice.tier, **why}
     usage.before_call(layer, state, step_name)  # stops or waits at the layer's subscription usage threshold
     cap = budget.before_call(layer, state, step_name)  # raises when today's limit is reached: no call starts
     state.budget["cap_from"] = budget.cap_source(state, layer) if cap is not None else ""
     call = {"step": step_name, "owner": span["owner"], **used, **why, "status": "running", "cost": None}
+    if ran_on:
+        call["ranOnFallback"] = dict(ran_on)
+    # The Bash time limit of a Claude Code call: the owning step's, the layer's, the environment's or
+    # the built-in default (see bashlimit.py). The step record carries the last call's.
+    limit = None
+    if kind == "claude-code":
+        declared = None
+        if owner is not None:
+            try:
+                declared = next((s for s in layer.adw(state.adw).get("steps", [])
+                                 if isinstance(s, dict) and s.get("name") == owner.get("name")), None)
+            except LayerError:
+                declared = None
+        limit = bashlimit.resolve(agent, declared, command, str(owner.get("kind") or "") if owner else "",
+                                  {**os.environ, **getattr(env_stack, "env", {})})
+        if owner is not None:
+            owner["bashLimit"] = dict(limit)
+        call["bashLimit"] = dict(limit)
     state.agent_calls.append(call)
+    if ran_on:
+        events.say(f"[adw {state.adw_id}] step {step_name}: running on the fallback model {ran_on['to']} "
+                   f"({ran_on['from']}: {ran_on['reason']})", "model.fallback", step=step_name,
+                   **{"from": ran_on["from"], "to": ran_on["to"]}, reason=ran_on["reason"],
+                   until=fallback.get("until") if fallback else None,
+                   **({"agent": ran_on["agent"]} if "agent" in ran_on else {}))
     events.emit("agent.start", **span)
     started = time.monotonic()
     try:
         result = _call_agent(layer, state, agent, kind, step_name, command, prompt, args, choice, env_stack,
-                             raw_path, directory, cap)
+                             raw_path, directory, cap, bash_limit=limit, resume=session)
     except BaseException as exc:
+        error, secrets = str(exc), ()
+        if grok_hop:
+            secrets = grok_secrets()
+            _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
+            error = _scrub(error, secrets)
         totals = transcript_totals(raw_path)
         found = usage.record(layer, state, step_name, span["owner"], raw_path)
         call.update(status="failed", cost=totals.get("cost"), billing=found["billing"])
         events.emit("agent.end", **span, status="failed", seconds=round(time.monotonic() - started, 3),
-                    error=str(exc)[:500], billing=found["billing"], **totals)
+                    error=error[:500], billing=found["billing"], **totals)
         if isinstance(exc, (StepFailed, LayerError)):
             hit = usage.rejection(found)
+            limit = f"limit:{hit['window']}" if hit else ("limit:provider" if usage.provider_limit(str(exc)) else "")
+            if (type(exc) is StepFailed and kind == "claude-code" and not limit and hit is None
+                    and retries < TRANSIENT_RETRIES):
+                ended = last_result(raw_path)
+                reason = transient_api_error(ended)
+                if reason or (session and (ended is None or ended.get("is_error") is True)):
+                    # the API connection was lost (or the session it was lost in could not be resumed): the
+                    # work is not wrong. Resume the session, else run the step again; the call is still counted
+                    budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                    again = str((ended or {}).get("session_id") or "") if reason else ""
+                    try:
+                        raw_path.replace(raw_path.with_name(f"raw.retry-{retries + 1}.jsonl"))  # keep the transcript
+                    except OSError:
+                        pass  # the transcript is gone or cannot be moved; the retry writes its own
+                    wait = retry_seconds(retries + 1)
+                    events.say(f"[adw {state.adw_id}] step {step_name}: the API connection was lost "
+                               f"({reason or 'the session could not be resumed'}); retry {retries + 1} of "
+                               f"{TRANSIENT_RETRIES} in {wait:g}s, "
+                               + ("resuming the session" if again else "running the step again"), "agent.retry",
+                               step=step_name, attempt=retries + 1, of=TRANSIENT_RETRIES,
+                               reason=reason or "resume-failed", mode="resume" if again else "rerun", wait=wait)
+                    time.sleep(wait)
+                    return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
+                                      tier_from, args, directory, fallback=fallback,
+                                      retry={"n": retries + 1, "session": again})
+            if limit and fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
+                # the model this call was routed to refused it at a limit: retry it once on the
+                # fallback (never below Opus 5.5); the refused call is still counted
+                budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                if hit and hit.get("resets_at"):
+                    usage.remember(layer.layer_dir, choice.model, str(hit["resets_at"]), limit, state.adw_id,
+                                   step_name)
+                try:
+                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                except OSError:
+                    pass  # the transcript is gone or cannot be moved; the retry writes its own
+                return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
+                                  tier_from, args, directory,
+                                  fallback={"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
+                                            "reason": limit})
+            if (limit and can_fall_back and choice.model in models.LIMIT_FALLBACK_AGENTS
+                    and (grok := limit_fallback_agent(layer, choice.model)) is not None):
+                # an Opus 5.5 call refused at a limit goes on, once, to the layer's grok agent on its
+                # strongest tier (the owner's exception to the Opus 5.5 floor, request 9747); the
+                # refused call is still counted, and nothing is remembered for Opus
+                budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                try:
+                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                except OSError:
+                    pass
+                tier = models.strongest_tier(grok)
+                target = (models.agent_tiers(grok) or {}).get(tier, {}).get("model", "")
+                return run_prompt(layer, state, step_name, command, as_given, tier, env_stack, str(grok["id"]),
+                                  tier_from, args, directory,
+                                  fallback={"from": choice.model, "to": target, "reason": limit,
+                                            "agent": str(grok["id"])})
             if hit is not None:
                 # the CLI refused the call or cut it off at a subscription limit: that, not the
                 # agent error it ended with, is the reason a person needs to see
                 budget.add_cost(state, agent, totals.get("cost"), found["billing"])
-                raise usage.reached(state, step_name, hit) from exc
+                stop = usage.reached(state, step_name, hit)
+                if choice.model and not state.dry_run:
+                    state.usage["stopped"]["model"] = choice.model
+                raise stop from exc
             # a call stopped by the CLI's own budget cap, or one that went over a limit and then
             # failed, is a budget stop: that is the reason a person needs to see
             budget.after_call(state, step_name, agent, totals.get("cost"), failed=True,
                               native_stop=_stopped_by_cap(raw_path, cap), billing=found["billing"])
+        if type(exc) is StepFailed and error != str(exc):   # a RunStopped keeps its type
+            raise StepFailed(exc.step, _scrub(exc.reason, secrets)) from None
         raise
+    if grok_hop:
+        secrets = grok_secrets()
+        _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
+        result = _scrub(result, secrets)
     totals = transcript_totals(raw_path)
     found = usage.record(layer, state, step_name, span["owner"], raw_path)
     call.update(status="passed", cost=totals.get("cost"), billing=found["billing"])
@@ -767,39 +1087,26 @@ def _stopped_by_cap(raw_path: Path, cap: float | None) -> bool:
 def transcript_totals(raw_path: Path) -> dict[str, Any]:
     """cost / turns / duration_ms from the last `result` event of a stream-json transcript (if any)."""
     totals: dict[str, Any] = {}
-    try:
-        with raw_path.open("rb") as handle:
-            handle.seek(0, os.SEEK_END)
-            handle.seek(max(0, handle.tell() - 262144))
-            lines = handle.read().splitlines()
-    except OSError:
-        return totals
-    for line in reversed(lines):
-        if b'"result"' not in line:
-            continue
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(event, dict) and event.get("type") == "result":
-            for key, name in (("total_cost_usd", "cost"), ("num_turns", "turns"), ("duration_ms", "duration_ms")):
-                if isinstance(event.get(key), (int, float)) and not isinstance(event.get(key), bool):
-                    totals[name] = event[key]
-            if isinstance(event.get("subtype"), str) and event.get("subtype") != "success":
-                totals["subtype"] = event["subtype"]
-            break
+    event = last_result(raw_path)
+    if event is not None:
+        for key, name in (("total_cost_usd", "cost"), ("num_turns", "turns"), ("duration_ms", "duration_ms")):
+            if isinstance(event.get(key), (int, float)) and not isinstance(event.get(key), bool):
+                totals[name] = event[key]
+        if isinstance(event.get("subtype"), str) and event.get("subtype") != "success":
+            totals["subtype"] = event["subtype"]
     return totals
 
 
 def _call_agent(layer: Any, state: Any, agent: dict[str, Any], kind: str, step_name: str, command: dict[str, Any],
                 prompt: str, args: list[str], choice: models.Choice, env_stack: Any, raw_path: Path, directory: Path,
-                cap: float | None = None) -> str:
+                cap: float | None = None, bash_limit: dict[str, Any] | None = None, resume: str = "") -> str:
     cwd = work_dir(layer, state)
     if kind == "mock":
         output = _run_mock(layer, state, agent, step_name, command, args, raw_path, env_stack)
     elif kind == "claude-code":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
-            output = _run_claude(layer, agent, prompt, choice, cwd, env_stack, step_name, raw_path, cap)
+            output = _run_claude(layer, agent, prompt, choice, cwd, env_stack, step_name, raw_path, cap,
+                                 bash_limit, resume=resume)
     elif kind == "codex":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_codex(agent, prompt, choice, cwd, env_stack, step_name, raw_path)

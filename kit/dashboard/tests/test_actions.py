@@ -77,13 +77,15 @@ def start(running: Running, repo: str, action: str) -> str:
     return body["job"]
 
 
-def confirmed(running: Running, repo: str, action: str, choices: dict | None = None) -> str:
+def confirmed(running: Running, repo: str, action: str, choices: dict | None = None,
+              network: bool | None = None) -> str:
     status, preview = post(running, {"repo": repo, "action": action})
     assert status == 200 and preview["nonce"], preview
     if preview.get("job"):          # create and adopt: the preview job (choices, dry run) ends first
         wait_job(running, preview["job"])
     status, body = post(running, {"repo": repo, "action": action, "confirm": preview["nonce"],
-                                  **({"choices": choices} if choices is not None else {})})
+                                  **({"choices": choices} if choices is not None else {}),
+                                  **({"network": network} if network is not None else {})})
     assert status == 202, body
     return body["job"]
 
@@ -427,12 +429,13 @@ def test_preflight_stops_the_job_before_any_step(ws, tmp_path, workspace_server)
     sentence = "racket is missing: al looked at AL_RACKET (not set), PATH; install Racket."
     al = wf.fake_al(tmp_path / "bin" / "al", fail={"doctor": (4, sentence)})
     running = workspace_server(ws, al=al)
-    began = time.monotonic()
     job_id = adopt_job(running)
     view = wait_job(running, job_id)
     record = job_file(tmp_path / "jobs", job_id)
     assert view["status"] == "failed" and record["ended"]
-    assert time.monotonic() - began < 2 + 1      # the confirmation round trip aside
+    # the confirmed job from its start to its end (the stamps of its record), without the preview job
+    # and the two requests before it
+    assert d.parse_time(record["ended"]) - d.parse_time(record["started"]) < 2 + 1
     assert wf.calls(al) == []                       # no step ran: neither the preview's dry run nor init
     doctor = wf.calls(al, preflight=True)[-1:]
     assert all(c[0] == "doctor" for c in wf.calls(al, preflight=True))
@@ -574,6 +577,41 @@ def test_choices_are_validated(ws, al, tmp_path, workspace_server, action, choic
     repo = "pantry" if action == "gen" else "fern"
     status, _answer = post(running, {"repo": repo, "action": action, "confirm": "x", "choices": choices})
     assert status == 400
+    assert wf.calls(al) == [] and not list((tmp_path / "jobs").glob("*/job.json"))
+
+
+def test_network_reaches_the_scout_step_and_the_job_record(ws, al, tmp_path, workspace_server):
+    running = workspace_server(ws, al=al)
+    job_id = confirmed(running, "fern", "create", network=True)
+    view = wait_job(running, job_id)
+    assert view["status"] == "passed" and view["network"] is True
+    record = job_file(tmp_path / "jobs", job_id)
+    scout = next(s for s in record["steps"] if s["name"] == "scout")
+    assert scout["argv"][-2:] == ["--network", "--raw"] and record["network"] is True
+    assert next(c for c in wf.calls(al) if c[0] == "scout")[-2:] == ["--network", "--raw"]
+    assert "--network" in next(s for s in view["steps"] if s["name"] == "scout")["display"]
+    plain_id = confirmed(running, "comet", "adopt")                      # without it: no flag, no record
+    plain_view = wait_job(running, plain_id)
+    plain = job_file(tmp_path / "jobs", plain_id)
+    assert plain["network"] is False and plain_view["network"] is False
+    assert not any("--network" in s["argv"] for s in plain["steps"])
+    assert not any("--network" in c for c in wf.calls(al) if real(ws / "comet") in c)
+
+
+@pytest.mark.parametrize("action, network", [
+    ("create", "yes"),
+    ("create", 1),
+    ("create", ["true"]),
+    ("gen", True),
+    ("reauthor", True),
+])
+def test_network_is_validated(ws, al, tmp_path, workspace_server, action, network):
+    running = workspace_server(ws, al=al)
+    repo = "fern" if action == "create" else "pantry"
+    status, answer = post(running, {"repo": repo, "action": action, "confirm": "x", "network": network})
+    assert status == 400, answer
+    if network is True:
+        assert answer == {"error": "network is for create and adopt only"}
     assert wf.calls(al) == [] and not list((tmp_path / "jobs").glob("*/job.json"))
 
 

@@ -3,11 +3,12 @@ git, temporary repositories): every row of the table of adw_modules/assign.py th
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
-from adw_modules import assign, integrate, ir, state as state_module
+from adw_modules import assign, decide, integrate, ir, state as state_module
 from assign_fixtures import (BLOCKER, FIXED_BOTH, FIXED_STOCK, LOGIN, PERSON_BLOCKER, PLAN_COMMANDS, PROMPT, RUN,
                              assign_main, conflict_run, failed_check_run, fix_scripts, login_run, nothing_changed_run,
                              person_run, proof_run, record, rejected_run, reviewers, script)
@@ -28,6 +29,21 @@ def _prompt_of(layer: Path, run: str, step: str) -> str:
 
 def _attempts(layer: Path, run: str = RUN) -> list[dict]:
     return assign.attempts(ir.load(layer), run)
+
+
+def _run_flag(layer: Path, run: str, mode: str | None) -> None:
+    """The `decider` of the run's state.json: what `--decider MODE` recorded when the run was started;
+    None removes it (the fixtures start their runs with `--decider off`, which outranks the setting)."""
+    path = layer / "agents" / run / "state.json"
+    state = json.loads(path.read_text(encoding="utf-8"))
+    state.pop("decider", None)
+    if mode:
+        state["decider"] = mode
+    path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
+def _runs(layer: Path) -> list[str]:
+    return sorted(p.parent.name for p in (layer / "agents").glob("*/state.json"))
 
 
 def test_blockers_land_through_the_gate(make_layer, app_repo):
@@ -259,8 +275,31 @@ def test_nothing_changed_starts_again(make_layer, app_repo, monkeypatch):
     assert record(layer)["attempts"][0]["run"] == new and record(layer)["attempts"][0]["kind"] == "start-again"
 
 
+def test_start_again_keeps_the_class_label(make_layer, app_repo, monkeypatch):
+    from adw_modules import runner
+
+    labelled = "# BUGFIX run for the demo layer\n\nThe total ignores a negative discount."
+    layer, run = nothing_changed_run(make_layer, app_repo, prompt=labelled)
+    first = state_of(layer, run)
+    assert (first["klass"], first["class_fixed"], first["class_from"]) == ("bug", True, "request-label")
+    spawned = []
+    monkeypatch.setattr(assign, "_spawn", lambda argv, **kw: spawned.append(argv))
+    code, out = assign_main(layer, "give", run, "--detach", "--json")
+    assert code == 0, out
+    result = json.loads(out.strip().splitlines()[-1])
+    new = result["run_id"]
+    assert result["kind"] == "start-again" and new != run
+    request = (layer / "agents" / new / "request.md").read_text()
+    assert request.strip() == labelled, "the request is reused verbatim: the label is still its first line"
+    assert runner.request_label(request)[0] == "bug"
+    argv = spawned[0]
+    assert argv[argv.index("--class") + 1] == "bug" and argv[argv.index("--replaces") + 1] == run
+
+
 def test_stand_in_gives_a_restarted_request_once_over_the_runs_it_replaces(make_layer, app_repo, monkeypatch):
     layer, run = nothing_changed_run(make_layer, app_repo)
+    decide.write_setting(layer, mode="auto")
+    _run_flag(layer, run, None)                                    # as a run started without --decider
     spawned = []
     monkeypatch.setattr(assign, "_spawn", lambda argv, **kw: spawned.append(argv))
     code, out = assign_main(layer, "give", run, "--by", "decider", "--detach", "--json")
@@ -293,6 +332,83 @@ def test_stand_in_gives_a_restarted_request_once_over_the_runs_it_replaces(make_
     assert code == 0, out
     found = json.loads(out.strip().splitlines()[-1])
     assert found["kind"] != "none" and found["blocked"] == ""
+
+
+def test_stand_in_starts_nothing_unless_its_mode_is_auto(make_layer, app_repo, monkeypatch, tmp_path):
+    monkeypatch.delenv("AL_DECIDER", raising=False)
+    layer, run = nothing_changed_run(make_layer, app_repo)
+    _run_flag(layer, run, None)                                    # as a run started without --decider
+    spawned = []
+    monkeypatch.setattr(assign, "_spawn", lambda argv, **kw: spawned.append(argv))
+    before = _runs(layer)
+
+    def refused(mode: str, source: str) -> None:
+        code, out = assign_main(layer, "give", run, "--by", "decider", "--detach", "--json")
+        assert code == 3, (mode, source, out)
+        refusal = json.loads(out.strip().splitlines()[0])
+        assert refusal["reason"] == "needs-a-person", (mode, source, out)
+        assert refusal["error"] == (f"the stand-in's mode is {mode} ({source}), not auto: run {run} is not given to "
+                                    "an agent without a person's answer; it stays with a person")
+        assert f"assign: needs-a-person: the stand-in's mode is {mode} " in out
+        assert spawned == [], (mode, source)
+        assert not (layer / "agents" / run / "assign.json").exists(), "a refused give records no attempt"
+        assert _runs(layer) == before, "no run was started"
+
+    refused("off", "default")                                      # (a) no setting at all
+    decide.write_setting(layer, mode="off")
+    refused("off", "local setting")                                # (b)
+    decide.write_setting(layer, mode="suggest")
+    refused("suggest", "local setting")                            # (c)
+    decide.write_setting(layer, mode="auto")
+    monkeypatch.setenv("AL_DECIDER", "suggest")
+    refused("suggest", "AL_DECIDER")                               # (d) the environment outranks the setting
+    monkeypatch.delenv("AL_DECIDER")
+    for flag in ("suggest", "off"):
+        _run_flag(layer, run, flag)
+        refused(flag, "--decider")                                 # (e) the run's own --decider outranks both
+    _run_flag(layer, run, None)
+    assert [event["type"] for event in events_of(layer, run)].count("assign.attempt") == 0
+    # a person's answer is not gated: in suggest the person's give starts (on a copy of the runs)
+    decide.write_setting(layer, mode="suggest")
+    kept = tmp_path / "agents-before"
+    shutil.copytree(layer / "agents", kept, symlinks=True)
+    code, out = assign_main(layer, "give", run, "--by", "dashboard", "--detach", "--json")
+    assert code == 0, out
+    result = json.loads(out.strip().splitlines()[-1])
+    assert (result["status"], result["kind"]) == ("started", "start-again") and len(spawned) == 1
+    assert [a["by"] for a in record(layer)["attempts"]] == ["dashboard"]
+    shutil.rmtree(layer / "agents")
+    shutil.copytree(kept, layer / "agents", symlinks=True)
+    spawned.clear()
+    refused("suggest", "local setting")
+    # in auto, with no override, the stand-in starts and its attempt is recorded
+    decide.write_setting(layer, mode="auto")
+    code, out = assign_main(layer, "give", run, "--by", "decider", "--detach", "--json")
+    assert code == 0, out
+    result = json.loads(out.strip().splitlines()[-1])
+    new = result["run_id"]
+    assert (result["status"], result["kind"]) == ("started", "start-again") and new not in before
+    assert len(spawned) == 1 and state_of(layer, new)["replaces"] == run
+    [attempt] = record(layer)["attempts"]
+    assert (attempt["by"], attempt["kind"], attempt["run"], attempt["outcome"]) == ("decider", "start-again", new,
+                                                                                    "started")
+
+
+def test_after_run_gives_nothing_in_suggest_or_off(make_layer, app_repo, monkeypatch, capsys):
+    monkeypatch.delenv("AL_DECIDER", raising=False)
+    layer, run = rejected_run(make_layer, app_repo, settings={"decider": True})
+    loaded, state = ir.load(layer), state_module.load(layer, run)
+    spawned = []
+    spawn = lambda argv, **kw: spawned.append(argv)   # noqa: E731
+    for mode in ("suggest", "off"):
+        assign.after_run(loaded, state, SimpleNamespace(decider=mode), spawn=spawn)
+    decide.write_setting(layer, mode="suggest")                    # no flag: the local setting decides
+    assign.after_run(loaded, state, SimpleNamespace(decider=None), spawn=spawn)
+    assign.after_run(loaded, state, None, spawn=spawn)
+    assert spawned == [] and integration_runs(layer) == []
+    assert not (layer / "agents" / run / "assign.json").exists()
+    assert "given to an agent" not in capsys.readouterr().out
+    assert state_of(layer, run)["status"] == "handed-over"
 
 
 def test_person_item_then_continue(make_layer, app_repo):
@@ -340,6 +456,7 @@ def test_give_all_starts_in_order(make_layer, app_repo):
 
 def test_stand_in_gives_a_rejected_run_once(make_layer, app_repo, capsys):
     layer, run = rejected_run(make_layer, app_repo, settings={"decider": True})
+    _run_flag(layer, run, "auto")                                  # as a run started with --decider auto
     loaded, state = ir.load(layer), state_module.load(layer, run)
     spawned = []
     spawn = lambda argv, **kw: spawned.append(argv)   # noqa: E731

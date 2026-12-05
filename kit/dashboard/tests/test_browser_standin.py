@@ -83,10 +83,10 @@ def test_panel_in_each_mode(opened, bare):
     kinds = box.locator(".kind-row")
     assert [kinds.nth(i).get_attribute("data-kind") for i in range(kinds.count())] == [
         "resume", "restart", "answer", "integrate", "settle", "land", "retry-job"]      # promote is in #:never
-    for kind, checked, enabled in (("resume", True, True), ("settle", True, True), ("land", False, False)):
+    for kind, checked, enabled in (("resume", True, True), ("settle", True, True), ("land", False, True)):
         box_ = box.locator(f'.kind-row[data-kind="{kind}"] input')
         assert (box_.is_checked(), box_.is_enabled()) == (checked, enabled), kind
-    assert box.locator('.kind-row[data-kind="land"]').get_attribute("title") == "not in the layer's #:may"
+    assert box.locator('.kind-row[data-kind="land"]').get_attribute("title") == "beyond the layer's declaration (local setting)"
     assert "never (neither taken nor proposed): promote" in box.inner_text()
     assert box.locator(".limits-text").inner_text() == "at most 4 actions per run · 12 per hour"
     assert box.locator(".counts").inner_text() == "handled today 0 · waiting on you 0"
@@ -157,6 +157,42 @@ def test_a_suggestion_and_its_three_actions(opened, bare):
     until(page, "document.querySelector('[data-count=\"needs-you\"]').hidden", timeout=30000)   # the header count drops
     until(page, "document.querySelector('.decisions-card') !== null", timeout=30000)
     assert "answer: go" in page.locator(".decisions-card").inner_text()
+
+
+def test_an_open_change_field_survives_new_run_data(opened, bare):
+    """The run page builds its overview again whenever the run's detail changes. A person who opened
+    "Yes, with this change" and typed must keep the open field and the text across that."""
+    sf.mock_decision(bare, "resume", summary="The check waits for the site; run it again once it is ready.",
+                     explanation="The check `ready` failed because the site was not up. Nothing in the plan needs a person.")
+    page, running = opened()
+    assert post(running, {"layer": "bare", "mode": "suggest"}, path="/api/decider")[0] == 200
+    status, data = post(running, {"layer": "bare", "target": {"kind": "workflow", "name": "stops"},
+                                  "prompt": "Add a note about the orchard", "request_key": key()}, path="/api/start")
+    assert status == 202, data
+    run = data["run_id"]
+    sf.wait_for(lambda: (r := sf.run_row(running, "bare", run)) and r.get("suggestion"), why="a suggestion")
+    open_(page, f"/run/bare/{run}")
+    card = page.locator(".suggestion-card")
+    card.wait_for(timeout=10000)
+    card.locator("button.with-change").click()                    # the text field opens; nothing is sent yet
+    field = card.locator("textarea.suggestion-change")
+    field.wait_for(state="visible", timeout=10000)
+    field.fill("use the staging site")
+    # the run's data changes while the person types (here its request text); the suggestion stays as it was
+    address = f"/api/run?layer=bare&run={run}"
+    before = sf.wait_for(lambda: (a := running.json(address)) == running.json(address) and a, why="a run detail at rest")
+    rendered = int(page.locator("#main").get_attribute("data-rendered"))
+    path = bare / "agents" / run / "state.json"
+    rewritten = path.with_name("state.json.rewritten")
+    rewritten.write_text(json.dumps({**sf.state_of(bare, run), "prompt": "Add a note about the orchard and its plum trees"}, indent=1))
+    os.replace(rewritten, path)
+    after = sf.wait_for(lambda: (a := running.json(address)) != before and a, why="a changed run detail")
+    assert after["summary"]["suggestion"] == before["summary"]["suggestion"]
+    until(page, f"Number(document.querySelector('#main').dataset.rendered) > {rendered}", timeout=30000)   # rendered again
+    assert page.locator(".suggestion-card").count() == 1
+    field = page.locator(".suggestion-card textarea.suggestion-change")
+    assert field.is_visible()
+    assert field.input_value() == "use the staging site"
 
 
 def test_decisions_on_the_run_page(opened, bare):

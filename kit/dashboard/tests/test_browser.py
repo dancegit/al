@@ -155,7 +155,8 @@ def test_transcript_filters_search_and_raw_json(page):
     page.select_option("select[aria-label='tool']", "")
     page.keyboard.press("/")
     page.keyboard.type("Item")
-    until(page, "document.querySelectorAll('.feed mark').length > 0")
+    # wait for the whole query, not the first keystroke: "I" alone already highlights, before the filter is "Item"
+    until(page, "location.href.includes('q=Item') && document.querySelectorAll('.feed mark').length > 0")
     assert all("item" in t.lower() for t in page.locator(".ev:not(.hidden)").all_inner_texts())
     assert "q=Item" in page.url
     page.fill("input[aria-label='search transcript']", "")

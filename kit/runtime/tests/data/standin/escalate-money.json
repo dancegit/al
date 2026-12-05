@@ -1,0 +1,3 @@
+{
+  "output": "I read what a person would read.\n\n```json\n{\n \"summary\": \"This spends money: the person decides.\",\n \"explanation\": \"EXPLANATION-MARKER the request buys a licence.\",\n \"instructions\": \"\",\n \"from_step\": \"\",\n \"confidence\": 0.8,\n \"action\": \"escalate\",\n \"reserved\": \"money\",\n \"question\": \"May the run buy the licence it needs?\"\n}\n```\n"
+}

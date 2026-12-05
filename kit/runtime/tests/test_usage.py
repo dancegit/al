@@ -398,7 +398,10 @@ def test_a_claude_call_cut_off_at_the_limit_is_a_limit_stop(make_layer, transcri
     data = _state(layer_dir)
     plan = next(r for r in data["steps"] if r["name"] == "plan")
     assert REFUSED in plan["detail"] and "agent exited 1" not in plan["detail"]
-    assert len(data["agent_calls"]) == 1
+    # the Fable call is refused at the limit and retried once on Opus 5.5 (request 9706); the Opus call is refused
+    # too, so the run stops at the limit with exactly these two calls and no further retry; this layer declares
+    # no `grok` agent, so there is no Grok hop (request 9747)
+    assert [c.get("model") for c in data["agent_calls"]] == ["claude-fable-5-2", "claude-opus-5-5"]
     assert data["usage"]["stopped"]["cause"] == "reached"
     # a failed call whose transcript has no `rejected` report stays an ordinary agent error
     transcript_claude("subscription.jsonl", exit_code=1)
