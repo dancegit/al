@@ -183,6 +183,26 @@ def _first_line(text: str) -> str:
     return next((" ".join(line.split()) for line in text.splitlines() if line.strip()), "")
 
 
+PREAMBLE = re.compile(r"^\s*(?:[A-Z][A-Z-]+|(?i:bugfix|bug|fix|hotfix|feature|chore|patch))\s*\(")
+
+
+def _without_preamble(text: str) -> str:
+    """A request line or commit subject without a requester's provenance in front
+    (`FEATURE (who, where): the request` gives `the request`); empty when the line was cut inside it."""
+    found = PREAMBLE.match(text)
+    if not found:
+        return text
+    depth = 0
+    for at in range(found.end() - 1, len(text)):
+        if text[at] == "(":
+            depth += 1
+        elif text[at] == ")":
+            depth -= 1
+            if depth == 0:
+                return re.sub(r"^\s*[:—–-]*\s*", "", text[at + 1:]).strip()
+    return ""
+
+
 def cut(text: str, limit: int = 64) -> str:
     """One line of at most `limit` characters, cut at a word."""
     text = " ".join(str(text).split())
@@ -262,8 +282,14 @@ def units(app: Path, layer: Path, range_commits: list[Mapping[str, Any]]) -> tup
                 klass = str(state["klass"])
             elif spec is not None and spec.name.split("-")[0] in CLASSES:
                 klass = spec.name.split("-")[0]
-            title = (_heading(_read(document)) if document else "") or _first_line(_read(layer / "agents" / ref / "request.md"))
-        title = title or re.sub(r"\s*\(#\d+\)\s*$", "", CLASS_PREFIX.sub("", ADW.sub("", subject)).strip()) or subject
+            plans = [p for p in (layer / "specs").glob(f"*-{ref}-*.md") if not p.name.startswith("patch-")] \
+                if (layer / "specs").is_dir() else []
+            planned = _newest(plans) or spec                  # a run's newest spec is often a patch plan
+            title = (_heading(_read(document)) if document else "") or (_heading(_read(planned)) if planned else "")
+        title = title or _without_preamble(re.sub(r"\s*\(#\d+\)\s*$", "", CLASS_PREFIX.sub("", ADW.sub("", subject)).strip()))
+        if not title and by == "run":
+            title = _without_preamble(_first_line(_read(layer / "agents" / ref / "request.md")))
+        title = title or (f"Change {ref}" if by == "run" else f"Change pr-{ref}")     # a raw subject is never a title
         found.append({"id": ref if by == "run" else f"pr-{ref}", "by": by, "ref": ref,
                       "commits": [c["sha"] for c in members], "title": cut(title), "klass": klass,
                       "files": sorted(files)})
@@ -398,7 +424,7 @@ def sources(mat: Mapping[str, Any], author: str) -> list[dict[str, Any]]:
         if mat.get("hint"):
             out.append({"what": "hint", "text": _private(str(mat["hint"]))})
         if mat.get("request"):
-            out.append({"what": "request", "text": _private(_first_line(str(mat["request"]))[:200])})
+            out.append({"what": "request", "text": _private(_without_preamble(_first_line(str(mat["request"])))[:200])})
         if mat.get("tests"):
             out.append({"what": "tests", "paths": list(mat["tests"])})
         if mat.get("screenshots"):
@@ -594,7 +620,11 @@ def validate(script: Any, recipe: Mapping[str, Any], kind: str) -> list[str]:
 
 
 def note(unit: Mapping[str, Any], sentence: str = "", why: str = "") -> dict[str, Any]:
-    """The script of a note scene: a title card with one sentence, nothing recorded."""
+    """The script of a note scene: a title card with one sentence, nothing recorded. A note that
+    replaces a wanted recording (`why` and no sentence) says so on its card, `Not recorded: ` and the
+    reason up to its first `: `; a note the recipe decides keeps its sentence."""
+    if not sentence and why:
+        sentence = "Not recorded: " + _first_line(why).split(": ")[0]
     return {"kind": "note", "shows": str(unit.get("title") or _words(unit)), "note": cut(sentence or NOTE_SENTENCE, 90),
             "why": why}
 
@@ -795,7 +825,8 @@ def generate(helpers: Any, layer: Path, loaded: Any, recipe: Mapping[str, Any], 
     """One scene per unit of the plan (`rows`: a unit with its kind, rule, author and material), oldest
     first: {unit, script, by, attempts, model}. A pinned scene is taken as written; a unit of kind
     note, or one over the recipe's #:max-scenes, is a note nobody is asked for; `scripts` takes each
-    script from DIR/<unit id>.json; else the demo-author writes it."""
+    script from DIR/<unit id>.json; else the demo-author writes it. A note that is answered for a
+    unit that wanted a recording, with its reason (`why`), says that reason on its card."""
     rules = list(recipe.get("rules") or [])
     out = []
     for row in rows:
@@ -817,6 +848,9 @@ def generate(helpers: Any, layer: Path, loaded: Any, recipe: Mapping[str, Any], 
             if say:
                 say(f"demo-author: {_words(unit)} ({kind}) — {unit.get('title', '')}")
             made = author(helpers, layer, loaded, recipe, unit, kind, rule, row.get("material") or {}, tree, where)
+        script = made["script"]
+        if kind != "note" and script.get("kind") == "note" and str(script.get("why") or "").strip():
+            made["script"] = {**script, "note": note(unit, why=str(script["why"]))["note"]}
         out.append({"unit": unit, **made})
     return out
 

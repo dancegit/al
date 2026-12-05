@@ -478,12 +478,42 @@ def test_the_author_is_asked_once_per_recorded_unit_and_invalid_is_asked_again_o
     assert made["by"] == "agent" and made["attempts"] == 2
     assert made["script"]["kind"] == "note" and made["script"]["shows"] == "Draw on the pad"
     assert made["script"]["why"].startswith("the demo-author's script was not valid: " + fault)
+    assert made["script"]["note"] == "Not recorded: the demo-author's script was not valid"
     # a valid answer: one attempt, the script as written
     shutil.rmtree(tmp_path / "authors")
     good = ask(tmp_path, app, layer, PAD_SCRIPT)
     assert good["script"] == PAD_SCRIPT and good["by"] == "agent" and good["attempts"] == 1
     assert sorted(p.name for p in folder.iterdir()) == ["attempt-1", "diff.patch"]
     assert git(app, "status", "--porcelain", "--untracked-files=all") == before          # the author only read
+
+
+def test_a_note_that_replaces_a_recording_says_why_on_its_card(promoted, tmp_path):
+    app, layer, _scripts = promoted
+    pad_unit = al_demo.units(app, layer, al_demo.commits(app, "main", "dev"))[0][0]
+    # a script that is not valid: the card says so, the fault itself stays in `why`
+    bad = write_scripts(tmp_path, r0000aaaa={**PAD_SCRIPT, "steps": [{"do": "fly", "text": "/"}]})
+    made = al_demo._from_scripts(bad, pad_unit, recipe_of(layer), "browser")
+    assert al_demo._scene_job({"unit": pad_unit, **made}, recipe_of(layer))["note"] == \
+        "Not recorded: the script in --scripts was not valid"
+    assert "unknown step fly" in made["script"]["why"]
+    # a unit over the recipe's limit of recorded scenes
+    rows = [{**pad_unit, "kind": "browser", "rule": 0, "author": "none", "over_limit": True, "material": {}}]
+    rec = {**recipe_of(layer), "maxScenes": 1}
+    scenes = al_demo.generate(None, layer, None, rec, rows, tmp_path, tmp_path / "authors")
+    assert al_demo._scene_job(scenes[0], rec)["note"] == "Not recorded: over the recipe's limit of 1 recorded scenes"
+    assert scenes[0]["script"]["why"] == "over the recipe's limit of 1 recorded scenes"
+    # a note answered instead of a wanted recording, with its reason: the card says the reason
+    answered = {"kind": "note", "shows": "The pad", "note": "The pad draws faster.", "why": "the demo data holds no drawing"}
+    rows = [{**pad_unit, "kind": "browser", "rule": 0, "author": "agent", "material": {}}]
+    for script in (answered, {k: v for k, v in answered.items() if k != "why"}):
+        scene = al_demo.generate(None, layer, None, recipe_of(layer), rows, tmp_path, tmp_path / "authors",
+                                 write_scripts(tmp_path, r0000aaaa=script))[0]
+        assert scene["script"]["note"] == ("Not recorded: the demo data holds no drawing" if "why" in script
+                                           else "The pad draws faster.")
+        assert scene["script"]["shows"] == "The pad" and scene["script"].get("why", "") == script.get("why", "")
+    # a note the recipe decides keeps its own sentence
+    assert al_demo.note(pad_unit)["note"] == "No visual change."
+    assert al_demo.note(pad_unit, "Only the cache changed.")["note"] == "Only the cache changed."
 
 
 def test_chapters_start_after_the_title_card():
@@ -616,6 +646,58 @@ def test_three_unrelated_runs_give_one_video_with_no_scene_written_by_hand(promo
     assert lines[5] == "1 commit without a change: no visual change"
     assert re.fullmatch(r"video: .*review\.mp4 \(\d+\.\d s, sha256 [0-9a-f]{12}…\)", lines[6]), lines[6]
     assert json.loads(lines[-1])["status"] == "passed"                   # --json: the manifest as the last line
+
+
+def test_a_requester_preamble_never_becomes_a_title(tmp_path):
+    app, layer = make_layer(tmp_path)
+    git(app, "checkout", "-q", "dev")
+    (app / "lib" / "draw.py").write_text("DRAW = 1\n")
+    commit(app, "feature: FEATURE (Ada Example, Chat 123, via the OTHER layer): draw on the pad [adw 0000dddd]")
+    (app / "lib" / "fix.py").write_text("FIX = 1\n")
+    commit(app, "bug: BUGFIX (Ada, Chat 1, 2026-01-01, via the OTHER… (stopped at build; needs a human) [adw 0000eeee]")
+    (app / "lib" / "tidy.py").write_text("TIDY = 1\n")
+    commit(app, "chore: CHORE (Ada, Chat 2, via the OTHER… [adw 0000ffff]")
+    (app / "lib" / "sort.py").write_text("SORT = 1\n")
+    commit(app, "feature: FEATURE (Ada, Chat 3, via the OTHER… [adw 0000abab]")
+    git(app, "checkout", "-q", "work")
+    for run, request in (("0000dddd", "FEATURE (Ada Example, Chat 123, via the OTHER layer): draw on the pad\n\nWith the mouse.\n"),
+                         ("0000eeee", "BUGFIX (Ada, Chat 1, 2026-01-01, via the OTHER repo): fix the cache\n")):
+        (layer / "agents" / run).mkdir(parents=True)
+        (layer / "agents" / run / "request.md").write_text(request)
+    plan_spec, patch_spec = layer / "specs" / "feature-0000abab-sort-the-notes.md", layer / "specs" / "patch-0000abab-fix-a-typo.md"
+    plan_spec.write_text("# Feature: sort the notes\n")
+    patch_spec.write_text("# Patch: fix a typo\n")
+    later = plan_spec.stat().st_mtime + 100
+    os.utime(patch_spec, (later, later))                   # the run's newest spec is a patch plan
+    units, _loose = al_demo.units(app, layer, al_demo.commits(app, "main", "dev"))
+    titles = {u["id"]: u["title"] for u in units}
+    wanted = {"0000dddd": "draw on the pad", "0000eeee": "fix the cache", "0000ffff": "Change 0000ffff",
+              "0000abab": "sort the notes"}
+    assert titles == {"0000aaaa": "Draw on the pad", "0000bbbb": "the version flag", "0000cccc": "cache per key",
+                      "pr-7": "Fix the footer", **wanted}
+    assert al_demo._without_preamble("Fix the footer") == "Fix the footer"
+    assert al_demo._without_preamble("Show (and set) the limit") == "Show (and set) the limit"
+    assert al_demo._without_preamble("PATCH (a (b) c) — x") == "x"
+    assert al_demo._without_preamble("FEATURE (Ada, Chat") == ""
+    # recorded with no script for any run: every scene is a card, and no card or kept text holds the preamble
+    need_video_tools()
+    out = tmp_path / "out"
+    _cp, manifest = record(layer, out, "--scripts", write_scripts(tmp_path, r0000aaaa=None, r0000bbbb=None))
+    texts = [out / "manifest.json", out / "chapters.md", out / "chapters.json", *sorted((out / "scripts").glob("*.json"))]
+    assert len(texts) == 3 + 8
+    for path in texts:
+        text = path.read_text()
+        for word in ("Ada", "Chat 1", "Chat 123", "OTHER", "FEATURE (", "BUGFIX (", "CHORE ("):
+            assert word not in text, (path.name, word)
+    scenes = {s["name"]: s for s in manifest["scenes"]}
+    chapters = {c["scene"]: c for c in json.loads((out / "chapters.json").read_text())["chapters"]}
+    assert {run: scenes[run]["title"] for run in wanted} == wanted
+    assert {run: chapters[run]["title"] for run in wanted} == wanted
+    # a note that replaces a wanted recording says why on its card; a note the recipe decides does not
+    pad, cache = scenes["0000aaaa"], scenes["0000cccc"]
+    assert (pad["status"], pad["wanted"]) == ("note", "browser")
+    assert pad["note"] == "Not recorded: no script for this run in --scripts" and pad["why"] == "no script for this run in --scripts"
+    assert (cache["wanted"], cache["note"]) == ("note", "No visual change.")
 
 
 def test_a_failed_assertion_records_nothing_and_becomes_a_note(promoted, tmp_path):
@@ -865,3 +947,12 @@ def test_proof_review_video_of_this_repository():
     for path in (PROOF / "manifest.json", PROOF / "chapters.md", *sorted((PROOF / "scenes").glob("*.txt"))):
         privacy.check_private(path.read_text(), forbidden)
     assert not (PROOF / "authors").exists()                 # the agent's transcripts hold this machine's paths
+    # no title is a request's preamble (`LABEL (who, where…`), and a note that replaces a recording says why
+    preamble = re.compile(r"^\s*[A-Z][A-Z-]+\s*\(")
+    kept = [json.loads(p.read_text()) for p in sorted((PROOF / "scripts").glob("*.json"))]
+    shown = [s["title"] for s in scenes] + [c["title"] for c in chapters] + \
+        [str((k.get("unit") or {}).get("title") or "") for k in kept] + [str((k.get("script") or {}).get("shows") or "") for k in kept]
+    assert not [t for t in shown if preamble.match(t)]
+    for scene in scenes:
+        if scene["status"] == "note" and scene["wanted"] != "note" and scene["why"]:
+            assert scene["note"].startswith("Not recorded"), (scene["name"], scene["note"])
