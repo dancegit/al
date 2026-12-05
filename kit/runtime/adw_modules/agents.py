@@ -15,7 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import budget, discipline, events, gitsafe, localenv, models, slots, storage, usage
+from . import bashlimit, budget, discipline, events, gitsafe, localenv, models, slots, storage, usage
 from .errors import LayerError, StepFailed
 from .templates import render
 
@@ -349,11 +349,15 @@ def clean_config_dir(directory: Path) -> Path:
     return config
 
 
-def _claude_env(env_stack: Any, step_directory: Path | None = None, keep: bool = False) -> dict[str, str]:
-    """The CLI's environment. `keep` (a resumed call) reuses an existing isolated configuration folder,
-    because a fresh one would not hold the session to resume."""
+def _claude_env(env_stack: Any, step_directory: Path | None = None,
+                bash_limit: dict[str, Any] | None = None, keep: bool = False) -> dict[str, str]:
+    """The environment of a `claude` process. `bash_limit` (bashlimit.resolve) sets BASH_MAX_TIMEOUT_MS
+    and, where a default applies, BASH_DEFAULT_TIMEOUT_MS: the Bash tool's time limit for this call.
+    `keep` (a resumed call) reuses an existing isolated configuration folder, because a fresh one
+    would not hold the session to resume."""
     env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
     env.update(env_stack.env)
+    env.update(bashlimit.env(bash_limit))
     if isolated() and step_directory is not None:
         config = Path(step_directory) / "claude-config"
         env["CLAUDE_CONFIG_DIR"] = str(config if keep and config.is_dir() and not config.is_symlink()
@@ -429,18 +433,23 @@ def claude_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, cap: f
 
 
 def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path,
-                env_stack: Any, step: str, raw_path: Path, cap: float | None = None, resume: str = "") -> str:
+                env_stack: Any, step: str, raw_path: Path, cap: float | None = None,
+                bash_limit: dict[str, Any] | None = None, resume: str = "") -> str:
     # The prompt goes in on stdin: templates start with `---` front matter, which the CLI would
     # parse as an option, and long prompts would hit the argv size limit.
     tag = f"{step}-{uuid.uuid4().hex[:12]}"
-    # `env` reaches the CLI on the host, under nix and inside the container alike
+    # `env` reaches the CLI on the host, under nix and inside the container alike. The Bash time limit
+    # is repeated here (it is in the subprocess environment too) because an agent inside the container
+    # or under a pure nix shell does not inherit the subprocess environment.
     argv = ["env", f"{CALL_TAG_ENV}={tag}", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1",
+            *(f"{key}={value}" for key, value in bashlimit.env(bash_limit).items()),
             *claude_argv(layer, agent, choice, cap, resume)]
     for attempt in range(1, LOGIN_ATTEMPTS + 1):
         login_before = _login_stamp()
         try:
             stdout = _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
-                                  env=_claude_env(env_stack, raw_path.parent, **({"keep": True} if resume else {})),
+                                  env=_claude_env(env_stack, raw_path.parent, bash_limit,
+                                                  **({"keep": True} if resume else {})),
                                   stdin_text=prompt,
                                   timeout=int(agent["timeout"]), step=step, raw_path=raw_path,
                                   result_tag=tag, env_stack=env_stack)
@@ -746,6 +755,15 @@ Run every command in the foreground with a timeout; never start one in the backg
 `run_in_background`). Leave long test suites to the run's own checks, which run after you. Commands \
 still running when you finish are stopped.
 """
+# The rule of a prompt that carries the "Long commands" section (build, test and check prompts): the
+# one background command that section describes is allowed, everything else stays as above.
+LONG_COMMAND_HEADING = "## Long commands"
+LONG_COMMAND_RULE = """## This step ends when your turn ends
+
+Nothing runs after your final message, and no later turn reads what a background command prints. \
+Run every command in the foreground, except a long suite started and waited for as "Long commands" \
+below says; never use `run_in_background`. Commands still running when you finish are stopped.
+"""
 # Added (after rendering, so no ${…} variables) to a step that may commit when the agent runs inside
 # the run's container: what git shows there is the sandbox's design, not a defect of the run.
 SANDBOXED_COMMIT_NOTE = """## Committing in this sandbox
@@ -772,12 +790,15 @@ _FRONT_MATTER = re.compile(r"^---\n.*?\n---\n", re.DOTALL)
 
 
 def with_rules(prompt: str, note: str = "") -> str:
-    """`prompt` with NO_BACKGROUND_RULE right after its front matter, or at its start without one;
-    a non-empty `note` (SANDBOXED_COMMIT_NOTE) follows the rule."""
+    """`prompt` with the rule right after its front matter, or at its start without one: LONG_COMMAND_RULE
+    when a line of the prompt is LONG_COMMAND_HEADING (it carries the "Long commands" section, so the
+    two never contradict), else NO_BACKGROUND_RULE; a non-empty `note` (SANDBOXED_COMMIT_NOTE) follows
+    the rule."""
     match = _FRONT_MATTER.match(prompt)
     at = match.end() if match else 0
     extra = note + "\n" if note else ""
-    return prompt[:at] + NO_BACKGROUND_RULE + "\n" + extra + prompt[at:]
+    rule = LONG_COMMAND_RULE if LONG_COMMAND_HEADING in prompt.splitlines() else NO_BACKGROUND_RULE
+    return prompt[:at] + rule + "\n" + extra + prompt[at:]
 
 
 # ---------------------------------------------------------------- the Grok limit fallback
@@ -930,6 +951,22 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     call = {"step": step_name, "owner": span["owner"], **used, **why, "status": "running", "cost": None}
     if ran_on:
         call["ranOnFallback"] = dict(ran_on)
+    # The Bash time limit of a Claude Code call: the owning step's, the layer's, the environment's or
+    # the built-in default (see bashlimit.py). The step record carries the last call's.
+    limit = None
+    if kind == "claude-code":
+        declared = None
+        if owner is not None:
+            try:
+                declared = next((s for s in layer.adw(state.adw).get("steps", [])
+                                 if isinstance(s, dict) and s.get("name") == owner.get("name")), None)
+            except LayerError:
+                declared = None
+        limit = bashlimit.resolve(agent, declared, command, str(owner.get("kind") or "") if owner else "",
+                                  {**os.environ, **getattr(env_stack, "env", {})})
+        if owner is not None:
+            owner["bashLimit"] = dict(limit)
+        call["bashLimit"] = dict(limit)
     state.agent_calls.append(call)
     if ran_on:
         events.say(f"[adw {state.adw_id}] step {step_name}: running on the fallback model {ran_on['to']} "
@@ -941,7 +978,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     started = time.monotonic()
     try:
         result = _call_agent(layer, state, agent, kind, step_name, command, prompt, args, choice, env_stack,
-                             raw_path, directory, cap, resume=session)
+                             raw_path, directory, cap, bash_limit=limit, resume=session)
     except BaseException as exc:
         error, secrets = str(exc), ()
         if grok_hop:
@@ -1062,14 +1099,14 @@ def transcript_totals(raw_path: Path) -> dict[str, Any]:
 
 def _call_agent(layer: Any, state: Any, agent: dict[str, Any], kind: str, step_name: str, command: dict[str, Any],
                 prompt: str, args: list[str], choice: models.Choice, env_stack: Any, raw_path: Path, directory: Path,
-                cap: float | None = None, resume: str = "") -> str:
+                cap: float | None = None, bash_limit: dict[str, Any] | None = None, resume: str = "") -> str:
     cwd = work_dir(layer, state)
     if kind == "mock":
         output = _run_mock(layer, state, agent, step_name, command, args, raw_path, env_stack)
     elif kind == "claude-code":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_claude(layer, agent, prompt, choice, cwd, env_stack, step_name, raw_path, cap,
-                                 resume=resume)
+                                 bash_limit, resume=resume)
     elif kind == "codex":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_codex(agent, prompt, choice, cwd, env_stack, step_name, raw_path)

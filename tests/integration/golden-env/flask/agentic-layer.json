@@ -21,6 +21,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "classify",
           "kind": "run",
           "modelSet": "inherit",
@@ -33,6 +35,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-chore",
           "kind": "run",
           "modelSet": "inherit",
@@ -45,6 +49,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-bug",
           "kind": "run",
           "modelSet": "inherit",
@@ -57,6 +63,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-feature",
           "kind": "run",
           "modelSet": "inherit",
@@ -69,6 +77,8 @@
           "args": [
             "$plan"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "run-plan",
           "kind": "run",
           "modelSet": "inherit",
@@ -103,6 +113,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "classify",
           "kind": "run",
           "modelSet": "inherit",
@@ -115,6 +127,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-chore",
           "kind": "run",
           "modelSet": "inherit",
@@ -127,6 +141,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-bug",
           "kind": "run",
           "modelSet": "inherit",
@@ -139,6 +155,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-feature",
           "kind": "run",
           "modelSet": "inherit",
@@ -151,6 +169,8 @@
           "args": [
             "$plan"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "run-plan",
           "kind": "run",
           "modelSet": "inherit",
@@ -159,6 +179,8 @@
           "when": "always"
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "lint",
           "collect": [
             "log"
@@ -173,6 +195,8 @@
           "whenAffected": false
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "typecheck",
           "collect": [
             "log"
@@ -187,6 +211,8 @@
           "whenAffected": false
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "test",
           "collect": [
             "log",
@@ -206,6 +232,8 @@
           "args": [
             "$plan"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "document",
           "kind": "run",
           "modelSet": "inherit",
@@ -216,6 +244,8 @@
         {
           "agent": "",
           "args": [],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "commit",
           "kind": "run",
           "modelSet": "inherit",
@@ -265,6 +295,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "classify",
           "kind": "run",
           "modelSet": "inherit",
@@ -277,6 +309,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-chore",
           "kind": "run",
           "modelSet": "inherit",
@@ -289,6 +323,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-bug",
           "kind": "run",
           "modelSet": "inherit",
@@ -301,6 +337,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan-feature",
           "kind": "run",
           "modelSet": "inherit",
@@ -313,6 +351,8 @@
           "args": [
             "$plan"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "run-plan",
           "kind": "run",
           "modelSet": "inherit",
@@ -321,6 +361,8 @@
           "when": "always"
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "lint",
           "collect": [
             "log"
@@ -335,6 +377,8 @@
           "whenAffected": false
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "typecheck",
           "collect": [
             "log"
@@ -349,6 +393,8 @@
           "whenAffected": false
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "test",
           "collect": [
             "log",
@@ -366,6 +412,8 @@
         {
           "agent": "",
           "args": [],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "commit",
           "kind": "run",
           "modelSet": "inherit",
@@ -401,6 +449,8 @@
         "Write",
         "Bash"
       ],
+      "bashDefaultTimeoutMin": null,
+      "bashTimeoutMin": null,
       "id": "claude-code",
       "kind": "claude-code",
       "maxTurns": 600,

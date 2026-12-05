@@ -298,6 +298,15 @@ is `null` for steps without the record, and it is shown as text, never markup. A
 to Grok after an Opus 5.5 limit has the string `ranOnFallback: "grok (opus usage limit)"` and its
 note reads "ran on fallback model grok (opus usage limit)".
 
+A step whose agent is Claude Code shows a small note `div.bash-limit` on the step panel, e.g.
+"Bash limit: max 45 min, default 10 min (built-in default)": the longest one Bash call of the step's
+agent may run, the limit of a call that names none, and where each value came from. The sources are
+`step`, `layer`, `environment` and `built-in default`; one that both values share is named once, and
+a step without a default of its own reads "default: Claude Code's own". The note comes from the
+`bash_limit` key of `steps_detail[step]` (`{max_min, default_min, max_from, default_from, text}`,
+built by `bash_limit_view` from the step record's `bashLimit`), which is `null` for other steps and
+for runs recorded before this, and it is shown as text, never markup.
+
 A check step whose command was not run because no changed path touches what it covers has the
 status **not-affected** (∅, dashed and dimmed like `skipped`, never green): the graph node reads
 `not affected`, the timeline shows the words instead of a bar, and the step panel says why and
