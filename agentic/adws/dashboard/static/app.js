@@ -4253,6 +4253,7 @@
         panel.appendChild(h("div", { class: `discipline ${ok ? "good" : "warn"}`, text: record.discipline.text }));
       }
       if (record.fallback) panel.appendChild(h("div", { class: "fallback warn", title: record.fallback.reason, text: record.fallback.text }));
+      if (record.bash_limit) panel.appendChild(h("div", { class: "bash-limit", title: "the longest one Bash call of this step's agent may run, and the limit of a call that names none", text: record.bash_limit.text }));
       if (type === "review" && detail.review && detail.review.rounds.length) {
         panel.appendChild(h("div", { class: "step-rounds" }, reviewRounds(detail.review)));
       }

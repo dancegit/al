@@ -52,6 +52,8 @@ Protected paths:
 4. On any failure: read the output, find the cause, fix the code, re-run from the first command. Repeat until every command exits 0.
 5. Re-read PLAN_FILE and confirm each step and each checkable result is satisfied by the diff.
 
+{{long_commands}}
+
 ## Validation Commands
 
 All must exit 0 before you report.
