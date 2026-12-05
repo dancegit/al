@@ -50,6 +50,8 @@ Protected paths:
 4. Fix: make the minimal change.
 5. Verify: re-run FAILING_COMMAND, exactly as given. Loop to step 2 until it exits 0 or you hit a stop condition above.
 
+{{long_commands}}
+
 ## Validation Commands
 
 FAILING_COMMAND itself is the validation. For reference, every command of the codebase:
