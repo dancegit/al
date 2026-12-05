@@ -15,7 +15,7 @@ def assert_declared_stand_in(s: dict) -> None:
     assert "land" not in s["may"] and "promote" not in s["may"] and s["never"] == []
     assert s["maxActionsPerRun"] == 2 and s["maxPerHour"] == 12
     assert s["escalateTo"] == ["dashboard"]
-    assert s["modelSet"] == "heavy" and s["systemd"] is False
+    assert s["modelSet"] == "base" and s["systemd"] is False          # owner request (model economy): base tier
 
 
 def test_own_layer_declares_its_stand_in() -> None:
