@@ -1629,6 +1629,42 @@ page has the same switch: the "Ship without review" card lists every auto review
 it ships by, its limit, its allowed classes and its required checks, each with its source, and
 changes or resets the limit after a confirmation.
 
+### The Bash time limit of an agent step
+
+Claude Code's Bash tool stops a command at a time limit: on its own 2 minutes for a call that names
+no timeout and 10 minutes at most. You would raise it in your `settings.json`, but a step's `claude`
+process is started with al's own environment and does not read your `settings.json`. So al sets the
+limit for every agent call, with built-in defaults:
+
+- build, test and check steps: 45 minutes at most, 10 minutes for a call that names none;
+- every other step: 20 minutes at most; a call that names none keeps Claude Code's own 2 minutes.
+
+A step counts as build, test or check when its command's template is `build`, `implement`, `test`,
+`resolve-test`, `e2e-test`, `run-plan` or `plan-build-improve`, or when the call is the resolve agent
+of a `check` step. Declare other values, in minutes, for the whole layer on the agent and for one
+step on the step (a run step, or a check step for its resolve agent):
+
+```racket
+(agent claude-code #:bash-timeout-min 60 #:bash-default-timeout-min 15)
+…
+(run build #:command implement #:args ("$plan") #:bash-timeout-min 90)
+```
+
+Each of the two values is decided on its own, first match wins: the step, the layer (the agent), a
+`BASH_MAX_TIMEOUT_MS` / `BASH_DEFAULT_TIMEOUT_MS` already in the environment the run was started in,
+the built-in default. A default longer than the maximum is cut to the maximum. Both keywords take a
+whole number from 1 to 240; anything else stops `al check` and `al gen`, e.g. `(agent claude-code):
+#:bash-timeout-min must be 1–240 minutes (got 0)`. A maximum above the agent's `#:timeout` (the wall
+clock of a step, 9000 seconds by default) gains nothing.
+
+The limit applies to agent steps started after the layer is regenerated (`al gen`), not to a step
+that is already running, and only to claude-code agents: codex and custom agents have no such
+setting. Build, test and check prompts also have a "Long commands" section, which tells the agent to
+start a long suite in the background with a log, wait for it in a loop and never split it by hand.
+The dashboard's step page shows the limit and its source, e.g. `Bash limit: max 45 min, default 10
+min (built-in default)`. al passes the two values to the CLI as `BASH_MAX_TIMEOUT_MS` and
+`BASH_DEFAULT_TIMEOUT_MS`, in milliseconds; the names were checked against Claude Code 2.1.326.
+
 ## Step 10 — Hand out work without typing commands
 
 **A task file.** Add lines to `tasks.md` in the layer folder:

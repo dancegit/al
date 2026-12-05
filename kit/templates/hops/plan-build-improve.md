@@ -45,6 +45,8 @@ Protected paths (a stage that needs to change one must stop with `REQUIRES HUMAN
 4. Run improve for the matching expert with the diff summary.
 5. Report.
 
+{{long_commands}}
+
 ## Validation Commands
 
 The build stage runs these; you only check that its report shows each one passing.

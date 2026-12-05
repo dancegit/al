@@ -4700,6 +4700,36 @@ def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
                     f"({MODEL_NAMES.get(source, source)} usage limit)"}
 
 
+def bash_limit_view(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The step page's note on the Bash time limit a step's Claude Code agent ran with (the step
+    record's `bashLimit`, written by agents.run_prompt): {max_min, default_min, max_from, default_from,
+    text}; None for a record without one or with one that has no positive maximum. Minutes are whole
+    where they can be, else rounded to one decimal; `default_min` is None when no default was set (Claude
+    Code's own applies). The sources (step, layer, environment, built-in default) are shown as recorded."""
+    facts = record.get("bashLimit")
+    if not isinstance(facts, dict):
+        return None
+
+    def minutes(value: Any) -> int | float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        amount = value / 60000
+        return int(amount) if amount == int(amount) else round(amount, 1)
+
+    max_min, default_min = minutes(facts.get("maxMs")), minutes(facts.get("defaultMs"))
+    if max_min is None:
+        return None
+    max_from, default_from = str(facts.get("maxFrom") or "")[:40], str(facts.get("defaultFrom") or "")[:40]
+    if default_min is None:
+        text = f"Bash limit: max {max_min} min ({max_from}); default: Claude Code's own"
+    elif max_from == default_from:
+        text = f"Bash limit: max {max_min} min, default {default_min} min ({max_from})"
+    else:
+        text = f"Bash limit: max {max_min} min ({max_from}), default {default_min} min ({default_from})"
+    return {"max_min": max_min, "default_min": default_min, "max_from": max_from, "default_from": default_from,
+            "text": text}
+
+
 def usage_view(state: dict[str, Any]) -> dict[str, Any] | None:
     """What a run recorded about subscription usage: its billing mode, the limit that stopped it and
     how often it waited for a reset; None for a run that recorded nothing."""
@@ -5869,6 +5899,7 @@ class RunModel:
                                     "status": step_status(data, name), "started": parse_time(r.get("started")),
                                     "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
                                     "fallback": fallback_view(r),
+                                    "bash_limit": bash_limit_view(r),
                                     "skipped": _state_skipped(state, name),
                                     "outcome": _state_outcome(state, name)[0],
                                     "why": short(_state_outcome(state, name)[1])}

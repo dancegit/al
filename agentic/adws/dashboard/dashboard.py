@@ -4700,6 +4700,36 @@ def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
                     f"({MODEL_NAMES.get(source, source)} usage limit)"}
 
 
+def bash_limit_view(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The step page's note on the Bash time limit a step's Claude Code agent ran with (the step
+    record's `bashLimit`, written by agents.run_prompt): {max_min, default_min, max_from, default_from,
+    text}; None for a record without one or with one that has no positive maximum. Minutes are whole
+    where they can be, else rounded to one decimal; `default_min` is None when no default was set (Claude
+    Code's own applies). The sources (step, layer, environment, built-in default) are shown as recorded."""
+    facts = record.get("bashLimit")
+    if not isinstance(facts, dict):
+        return None
+
+    def minutes(value: Any) -> int | float | None:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        amount = value / 60000
+        return int(amount) if amount == int(amount) else round(amount, 1)
+
+    max_min, default_min = minutes(facts.get("maxMs")), minutes(facts.get("defaultMs"))
+    if max_min is None:
+        return None
+    max_from, default_from = str(facts.get("maxFrom") or "")[:40], str(facts.get("defaultFrom") or "")[:40]
+    if default_min is None:
+        text = f"Bash limit: max {max_min} min ({max_from}); default: Claude Code's own"
+    elif max_from == default_from:
+        text = f"Bash limit: max {max_min} min, default {default_min} min ({max_from})"
+    else:
+        text = f"Bash limit: max {max_min} min ({max_from}), default {default_min} min ({default_from})"
+    return {"max_min": max_min, "default_min": default_min, "max_from": max_from, "default_from": default_from,
+            "text": text}
+
+
 def usage_view(state: dict[str, Any]) -> dict[str, Any] | None:
     """What a run recorded about subscription usage: its billing mode, the limit that stopped it and
     how often it waited for a reset; None for a run that recorded nothing."""
@@ -5869,6 +5899,7 @@ class RunModel:
                                     "status": step_status(data, name), "started": parse_time(r.get("started")),
                                     "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
                                     "fallback": fallback_view(r),
+                                    "bash_limit": bash_limit_view(r),
                                     "skipped": _state_skipped(state, name),
                                     "outcome": _state_outcome(state, name)[0],
                                     "why": short(_state_outcome(state, name)[1])}
@@ -6739,19 +6770,24 @@ class Model:
             error = str(exc)
         why = (f"generated before `al assign`: run `al gen {layer.name}`" if not available
                else not_writable if not writable else "" if status["enabled"] else status["why"])
+        loop = self.assign_auto_loop()
+        if loop == "on" and on:                               # the switch acts only while the stand-in's mode is auto
+            mode = str(self.standin_view(layer).get("mode") or "off")
+            if mode != "auto":
+                loop = f"off: the stand-in's mode is {mode}, not auto"
         with self.lock:
             log = [dict(entry) for entry in self.assign_auto_log.get(layer.key, [])]
         return {"available": available, "on": on, "writable": bool(available and writable and status["enabled"]),
-                "why": short(why), "loop": self.assign_auto_loop(), "error": short(error), "log": log}
+                "why": short(why), "loop": loop, "error": short(error), "log": log}
 
     def _assign_auto_wants(self, row: dict[str, Any]) -> bool:
         """Would the Automatic switch still give this run to an agent? It waits for a person, is not
-        running or being resumed, was not started with the stand-in off, no person gave it to an agent,
-        the stand-in did not either, and this process has not tried this stop."""
+        running or being resumed, was not started with the stand-in off or in suggest, no person gave it
+        to an agent, the stand-in did not either, and this process has not tried this stop."""
         given = row.get("assign") if isinstance(row.get("assign"), dict) else {}
         if row.get("bucket") != "needs-you" or row.get("status") in ("running", "unknown"):
             return False
-        if row.get("decider") == "off" or row.get("decision_status") == "resuming":
+        if row.get("decider") in ("off", "suggest") or row.get("decision_status") == "resuming":
             return False
         if not given.get("script") or given.get("clicks") != 0:
             return False
@@ -6761,10 +6797,12 @@ class Model:
 
     def assign_auto_items(self, layer: Layer) -> list[dict[str, Any]]:
         """The runs the Automatic switch gives to an agent, oldest stop first; none while it is off,
-        its setting is broken or the layer has no adws/assign.py. There is no "since": the runs that
-        wait already are taken like the ones that stop later."""
+        its setting is broken, the layer has no adws/assign.py or the stand-in's mode is not auto.
+        There is no "since": the runs that wait already are taken like the ones that stop later."""
         view = self.assign_auto_view(layer)
         if not view["available"] or not view["on"] or view["error"]:
+            return []
+        if self.standin_view(layer).get("mode") != "auto":    # read at each look; the view follows the setting file
             return []
         with self.lock:
             rows = [self._decorated(s) for s in self.summaries.values() if s["layer"] == layer.key]
