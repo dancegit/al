@@ -1213,7 +1213,7 @@
         "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data."
       ],
       "mayCommit": false,
-      "modelSet": "heavy",
+      "modelSet": "base",
       "name": "plan-chore",
       "output": "path",
       "relevant": [],
@@ -1236,7 +1236,7 @@
         "No personal paths and no private repository, employer or customer names in committed files."
       ],
       "mayCommit": false,
-      "modelSet": "heavy",
+      "modelSet": "base",
       "name": "plan-bug",
       "output": "path",
       "relevant": [],
@@ -1281,7 +1281,7 @@
       "file": "",
       "focus": [],
       "mayCommit": false,
-      "modelSet": "heavy",
+      "modelSet": "base",
       "name": "plan-patch",
       "output": "path",
       "relevant": [],
@@ -1302,7 +1302,7 @@
         "A failure in tests/integration golden snapshots after a template change is resolved with --update-golden and a reviewed snapshot diff, not by editing snapshots by hand."
       ],
       "mayCommit": false,
-      "modelSet": "heavy",
+      "modelSet": "base",
       "name": "resolve-test",
       "output": "text",
       "relevant": [],
@@ -1509,7 +1509,7 @@
   "hops": [
     {
       "description": "",
-      "modelSet": "heavy",
+      "modelSet": "base",
       "name": "implement",
       "produces": "changes",
       "takes": "plan",
@@ -1740,7 +1740,7 @@
       "settle",
       "retry-job"
     ],
-    "modelSet": "heavy",
+    "modelSet": "base",
     "never": [],
     "status": "stable",
     "systemd": false
