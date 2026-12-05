@@ -44,6 +44,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -328,8 +329,12 @@ def claude_argv(root: Path, layer: Path, claude: str = "claude", isolation: al_t
             *(isolation.argv_extra if isolation is not None else [])]
 
 
-def author_isolation(layer: Path, root: Path = ROOT) -> al_tools.Isolation:
-    return al_tools.agent_isolation(layer, layer, [*AUTHOR_TOOLS, f"Bash({root}/tools/al compile:*)"])
+def author_isolation(layer: Path, root: Path = ROOT, app: Path | None = None) -> al_tools.Isolation:
+    """The author may read al's meta/ and the application (when one was found) and run the compiler and the
+    read-only commands; it writes in the layer only."""
+    return al_tools.agent_isolation(
+        layer, layer, [*AUTHOR_TOOLS, f"Bash({root}/tools/al compile:*)", *al_tools.read_rules(app)],
+        read_dirs=[root / "meta", *([app] if app is not None else [])])
 
 
 def run_agent_cli(layer: Path, argv_of, isolation: al_tools.Isolation, prompt: str, say,
@@ -337,64 +342,105 @@ def run_agent_cli(layer: Path, argv_of, isolation: al_tools.Isolation, prompt: s
     """Run `claude` (found through al_tools) in `layer` with `isolation`, the prompt on stdin; the
     isolation's folder is removed afterwards, whatever happens. With `raw`, `say` each line of its event
     stream and then its result text; else `say` the condensed lines of `kit.AgentJournal` (the dashboard
-    kit, loaded by tools/al) and, at the end, the report once with its Decisions and Left out lists."""
+    kit, loaded by tools/al) and, at the end, the report once with its Decisions and Left out lists.
+
+    A final result that names a transient API error (al_tools.TRANSIENT_API_ERRORS: a lost connection) is
+    retried, at most al_tools.TRANSIENT_RETRIES times after a pause: by resuming the session (`--resume`,
+    al_tools.RESUME_PROMPT on stdin), and when the session cannot be resumed, by running the original
+    argv and prompt again. Each retry is said as one plain line. The isolation's folder stays between the
+    attempts, so the session survives."""
     try:
         found = al_tools.find("claude", layer)
         if not found.path:
             raise al_tools.ToolMissing([found])
         env = {**os.environ, **isolation.env}
-        try:
-            proc = subprocess.Popen(argv_of(found.path), cwd=layer, stdin=subprocess.PIPE, env=env,
-                                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=False)
-        except OSError as exc:
-            raise AuthorError(f"{al_tools.missing_sentence(found)} ({found.path} could not be started: "
-                              f"{exc.strerror or exc}; or use --agent mock --mock FILE)") from exc
-        assert proc.stdin is not None and proc.stdout is not None
-        proc.stdin.write(prompt)
-        proc.stdin.close()
-        if not raw:
-            journal = kit.AgentJournal(kit.Shortener([(str(layer), "layer:")]))
-            report: dict[str, Any] | None = None
-            for line in proc.stdout:
-                for event in journal.feed_line(line):
-                    shown = kit.journal_line(event)
-                    if shown is not None:
-                        say(shown)
-                    if event.get("kind") == "report":
-                        report = event
-            code = proc.wait()
-            for event in journal.finish():
-                report = event if event.get("kind") == "report" else report
-            if report is not None:
-                say(report["text"])
-                for title, key in (("Decisions:", "decisions"), ("Left out and why:", "left_out")):
-                    if report.get(key):
-                        say(title)
-                        for item in report[key]:
-                            say(f"  - {item}")
-            if code != 0:
-                raise AuthorError(f"the agent exited {code}")
-            return
-        result = ""
-        for line in proc.stdout:
-            say(line.rstrip("\n"))
+
+        def attempt(extra_argv: list[str], stdin_text: str) -> tuple[int, dict[str, Any] | None]:
+            """One run of the CLI → (its exit code, its last `result` event)."""
             try:
-                event = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(event, dict) and event.get("type") == "result":
-                result = str(event.get("result") or "")
-        code = proc.wait()
-        if result:
-            say(result)
+                proc = subprocess.Popen([*argv_of(found.path), *extra_argv], cwd=layer, stdin=subprocess.PIPE, env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, shell=False)
+            except OSError as exc:
+                raise AuthorError(f"{al_tools.missing_sentence(found)} ({found.path} could not be started: "
+                                  f"{exc.strerror or exc}; or use --agent mock --mock FILE)") from exc
+            assert proc.stdin is not None and proc.stdout is not None
+            try:
+                proc.stdin.write(stdin_text)
+                proc.stdin.close()
+            except BrokenPipeError:
+                pass   # the CLI ended before it read its prompt; its exit code says why
+            last: dict[str, Any] | None = None
+
+            def note(line: str) -> None:
+                nonlocal last
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    return
+                if isinstance(event, dict) and event.get("type") == "result":
+                    last = event
+
+            if not raw:
+                journal = kit.AgentJournal(kit.Shortener([(str(layer), "layer:")]))
+                report: dict[str, Any] | None = None
+                for line in proc.stdout:
+                    note(line)
+                    for event in journal.feed_line(line):
+                        shown = kit.journal_line(event)
+                        if shown is not None:
+                            say(shown)
+                        if event.get("kind") == "report":
+                            report = event
+                code = proc.wait()
+                for event in journal.finish():
+                    report = event if event.get("kind") == "report" else report
+                if report is not None:
+                    say(report["text"])
+                    for title, key in (("Decisions:", "decisions"), ("Left out and why:", "left_out")):
+                        if report.get(key):
+                            say(title)
+                            for item in report[key]:
+                                say(f"  - {item}")
+                return code, last
+            for line in proc.stdout:
+                say(line.rstrip("\n"))
+                note(line)
+            code = proc.wait()
+            result = str((last or {}).get("result") or "")
+            if result:
+                say(result)
+            return code, last
+
+        retries, of = 0, al_tools.TRANSIENT_RETRIES
+        code, last = attempt([], prompt)
+        resumed = False
+        while retries < of:
+            reason = al_tools.transient_api_error(last)
+            if reason:
+                retries += 1
+                session = str((last or {}).get("session_id") or "")
+                wait = al_tools.retry_seconds(retries)
+                say(f"retry {retries} of {of}: the API connection was lost ({reason}); "
+                    + ("resuming the session" if session else "running the step again") + f" in {wait:g}s")
+                time.sleep(wait)
+                resumed = bool(session)
+                code, last = attempt(["--resume", session], al_tools.RESUME_PROMPT) if session else attempt([], prompt)
+            elif resumed and (code != 0 or last is None or last.get("is_error") is True):
+                retries += 1
+                say(f"retry {retries} of {of}: the session could not be resumed; running the step again")
+                resumed = False
+                code, last = attempt([], prompt)
+            else:
+                break
         if code != 0:
             raise AuthorError(f"the agent exited {code}")
     finally:
         isolation.cleanup()
 
 
-def run_claude(layer: Path, prompt: str, say, raw: bool = False, kit: Any = None) -> None:
-    isolation = author_isolation(layer)
+def run_claude(layer: Path, prompt: str, say, raw: bool = False, kit: Any = None,
+               app: Path | None = None) -> None:
+    isolation = author_isolation(layer, app=app)
     run_agent_cli(layer, lambda claude: claude_argv(ROOT, layer, claude, isolation), isolation, prompt, say,
                   raw=raw, kit=kit)
 
@@ -552,7 +598,7 @@ def author(al: Any, layer: Path, agent: str, mock: Path | None, preferences: str
         if output:
             say(output)
     else:
-        run_claude(layer, prompt, say, raw=raw, kit=None if raw else al.dashboard_kit_module())
+        run_claude(layer, prompt, say, raw=raw, kit=None if raw else al.dashboard_kit_module(), app=app)
     if not definition.is_file():
         raise AuthorError(f"the agent did not write {definition}")
     try:
