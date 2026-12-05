@@ -1305,6 +1305,22 @@
               [("codex") (when (equal? e "max")
                            (fail "~a #:models: tier `~a` has #:effort max, which codex does not offer; use low, medium, high or xhigh" who t))]
               [else (fail "~a #:models: tier `~a` has #:effort ~a, but a ~a agent has no way to pass it; remove #:effort" who t e (hash-ref ag 'kind))])))))
+    ;; the Bash time limit of a claude-code agent and of a step: 1–240 minutes when declared
+    (define (check-bash-limit who h)
+      (for ([key '(bashTimeoutMin bashDefaultTimeoutMin)]
+            [kw '("#:bash-timeout-min" "#:bash-default-timeout-min")])
+        (define v (hash-ref h key 'null))
+        (unless (or (eq? v 'null) (<= 1 v 240))
+          (fail "~a: ~a must be 1–240 minutes (got ~a)" who kw v))))
+    (define (check-bash-limits who steps)
+      (for ([st (in-list steps)])
+        (case (hash-ref st 'kind)
+          [("run") (check-bash-limit (format "~a: step `~a`" who (hash-ref st 'name)) st)]
+          [("check") (check-bash-limit (format "~a: check `~a`" who (hash-ref st 'name)) st)]
+          [else (void)])))
+    (for ([ag (in-list (opts 'agent))] #:when (equal? (hash-ref ag 'kind) "claude-code"))
+      (parameterize ([current-clause (hash-ref clause-of (cons 'agent (hash-ref ag 'id)) #f)])
+        (check-bash-limit "(agent claude-code)" ag)))
     ;; environment sources: one image and one flake per layer, and a nix shell needs something to hold
     (for ([kind '("podman" "nix-devshell")]
           [keys '((containerfile devcontainer) (flake))]
@@ -1739,6 +1755,7 @@
                      (not (and podman (hash-ref podman 'agentInside))))
             (fail "~a: agent `~a` uses bypassPermissions, which is only accepted when the agent itself runs inside a podman environment: add (environment podman #:agent-inside #t …) to the ADW's #:environment" who agent-id)))
         (check-tiers who ag rv steps)
+        (check-bash-limits who steps)
         (when (and (equal? (hash-ref rv 'kind) "auto")
                    (member (hash-ref rv 'ship) '("merge" "deploy"))
                    (not podman))

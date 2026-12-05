@@ -310,20 +310,82 @@ def write_rules(writable: Path) -> list[str]:
     return [f"Edit(/{base}/**)", f"Write(/{base}/**)"]
 
 
-def agent_isolation(layer: Path, writable: Path, allowed: list[str]) -> Isolation:
+# The read-only commands the scout and author agents may run without being asked.
+GIT_READ = ("status", "ls-files", "log", "diff", "rev-parse", "show")
+GIT_READ_EXACT = ("remote", "remote -v", "symbolic-ref HEAD", "symbolic-ref --short HEAD")
+GIT_READ_PREFIX = ("remote get-url",)
+READ_COMMANDS = ("cat", "ls", "head", "tail", "wc", "rg", "echo")
+
+
+def read_rules(codebase: Path | None) -> list[str]:
+    """Permission rules for reading only: for a `codebase`, `git -C <codebase> <sub> …` for each of GIT_READ
+    and GIT_READ_PREFIX, and the forms of GIT_READ_EXACT exactly as written (no wildcard); then each of
+    READ_COMMANDS with any arguments. `git remote` and `git symbolic-ref` are given only in their reading
+    forms, because `git remote add` and `git symbolic-ref HEAD <ref>` write. The command rules are per
+    command, not per directory: a rule per directory would refuse `head -n 20 FILE` (flags before the
+    path). Confinement to the session's directories (the layer and what `--add-dir` opens) is the CLI's
+    own working-directory check; `rg` may not be covered by it, which opens nothing new, since the session
+    can already read any file with the Read and Grep tools."""
+    rules: list[str] = []
+    if codebase is not None:
+        rules += [f"Bash(git -C {codebase} {sub}:*)" for sub in (*GIT_READ, *GIT_READ_PREFIX)]
+        rules += [f"Bash(git -C {codebase} {form})" for form in GIT_READ_EXACT]
+    return rules + [f"Bash({command}:*)" for command in READ_COMMANDS]
+
+
+def agent_isolation(layer: Path, writable: Path, allowed: list[str], read_dirs: Iterable[Path] = ()) -> Isolation:
     """The isolation of an agent al starts (scout, author): a clean CLAUDE_CONFIG_DIR that holds only a
     link to the account's credentials file, `--setting-sources project` (no user settings, hooks or
     plugins), `--strict-mcp-config` (no MCP servers), and tool rules that allow `allowed` plus Edit and
-    Write below `writable` only. AL_AGENT_PERSONAL=1 keeps the personal setup; the write rules stay."""
+    Write below `writable` only. `read_dirs` are opened for reading with `--add-dir` (each once, resolved),
+    put first so that another option always follows the variadic flag; writing stays below `writable`.
+    AL_AGENT_PERSONAL=1 keeps the personal setup; the directories and the write rules stay."""
+    dirs = list(dict.fromkeys(str(Path(d).resolve()) for d in read_dirs))
+    opened = ["--add-dir", *dirs] if dirs else []
     rules = ["--allowedTools", ",".join([*allowed, *write_rules(writable)])]
     if personal_agent(layer):
-        return Isolation(rules, {})
+        return Isolation([*opened, *rules], {})
     folder = Path(tempfile.mkdtemp(prefix="al-agent-"))
     credentials = Path.home() / ".claude" / CREDENTIALS
     if credentials.is_file():
         (folder / CREDENTIALS).symlink_to(credentials)
-    return Isolation(["--setting-sources", "project", "--strict-mcp-config", *rules],
+    return Isolation([*opened, "--setting-sources", "project", "--strict-mcp-config", *rules],
                      {"CLAUDE_CONFIG_DIR": str(folder)}, folder)
+
+
+# The transient API errors of the agent CLI and how al retries them.
+# the same as kit/runtime/adw_modules/agents.py; a tools test keeps the two equal
+TRANSIENT_API_ERRORS = ("connection_failed",)
+# the same as kit/runtime/adw_modules/agents.py; a tools test keeps the two equal
+TRANSIENT_RETRIES = 2
+# the same as kit/runtime/adw_modules/agents.py; a tools test keeps the two equal
+TRANSIENT_BACKOFF = (5.0, 20.0)
+RETRY_ENV = "AL_AGENT_RETRY_SECONDS"
+# the same as kit/runtime/adw_modules/agents.py; a tools test keeps the two equal
+RESUME_PROMPT = ("The connection to the API was lost while you were working on this task. Continue from where "
+                 "you stopped and finish it exactly as first instructed. Do not start over.")
+
+
+def retry_seconds(n: int) -> float:
+    """The pause before retry `n` (1-based): TRANSIENT_BACKOFF, or AL_AGENT_RETRY_SECONDS (a number >= 0)
+    for every pause. The same as kit/runtime/adw_modules/agents.py; a tools test keeps the two equal."""
+    raw = os.environ.get(RETRY_ENV, "").strip()
+    if raw:
+        try:
+            value = float(raw)
+        except ValueError:
+            value = -1.0
+        if value >= 0 and value != float("inf"):
+            return value
+    return TRANSIENT_BACKOFF[min(max(n, 1), len(TRANSIENT_BACKOFF)) - 1]
+
+
+def transient_api_error(event: Any) -> str:
+    """The `api_error` of a stream-json result event that al retries, else "". The same as
+    kit/runtime/adw_modules/agents.py; a tools test keeps the two equal."""
+    if isinstance(event, dict) and event.get("is_error") is True and event.get("api_error") in TRANSIENT_API_ERRORS:
+        return str(event["api_error"])
+    return ""
 
 
 # ------------------------------------------------------------------------------------------ PATH

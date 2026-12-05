@@ -88,6 +88,20 @@
                       },
                       "type": "array"
                     },
+                    "bashDefaultTimeoutMin": {
+                      "description": "Default Bash time limit for this step only, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "bashTimeoutMin": {
+                      "description": "Bash time limit for this step only, in minutes (1–240); none = the agent's (see agent claude-code). It has an effect only when a claude-code agent runs the step.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "command": {
                       "description": "Command or HOP to execute.",
                       "type": "string"
@@ -122,6 +136,8 @@
                   "required": [
                     "agent",
                     "args",
+                    "bashDefaultTimeoutMin",
+                    "bashTimeoutMin",
                     "command",
                     "kind",
                     "modelSet",
@@ -135,6 +151,20 @@
                   "additionalProperties": false,
                   "description": "(check NAME #:cmd C …): a deterministic feedback loop. Runs a codebase command; on failure an agent resolves and the command re-runs. (check NAME #:cmds affected …) stands for one check step per codebase cmd that declares #:covers, each named after its cmd, with #:when-affected #t and the other fields as written.",
                   "properties": {
+                    "bashDefaultTimeoutMin": {
+                      "description": "Default Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "bashTimeoutMin": {
+                      "description": "Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "cmd": {
                       "description": "Codebase command.",
                       "type": "string"
@@ -178,6 +208,8 @@
                     }
                   },
                   "required": [
+                    "bashDefaultTimeoutMin",
+                    "bashTimeoutMin",
                     "cmd",
                     "collect",
                     "forbidSkipReason",
@@ -373,6 +405,20 @@
                 },
                 "type": "array"
               },
+              "bashDefaultTimeoutMin": {
+                "description": "Time limit of a Bash tool call that names none, in minutes (1–240); passed as BASH_DEFAULT_TIMEOUT_MS and never longer than the maximum. none = a value already in the environment, else 10 for build, test and check steps and Claude Code's own 2 minutes for every other step.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "bashTimeoutMin": {
+                "description": "Longest one Bash tool call of a step may run, in minutes (1–240); passed to Claude Code as BASH_MAX_TIMEOUT_MS. none = a value already in the environment, else the built-in default: 45 for build, test and check steps, 20 for every other step.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
@@ -444,6 +490,8 @@
             },
             "required": [
               "allowedTools",
+              "bashDefaultTimeoutMin",
+              "bashTimeoutMin",
               "id",
               "kind",
               "maxTurns",

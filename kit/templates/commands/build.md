@@ -56,6 +56,8 @@ Protected paths:
 3. Run the Validation Commands from the worktree root.
 4. On any failure: read the output, find the cause, fix the code, re-run from the first command. Repeat until every command exits 0.
 
+{{long_commands}}
+
 ## Validation Commands
 
 All must exit 0 before you report.

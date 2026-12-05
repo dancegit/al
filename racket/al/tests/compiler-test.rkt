@@ -382,6 +382,66 @@
   (check-rejects (layer plan simple-adw '(agent claude-code #:models ((heavy "h" #:effort huge))))
                  #rx"one of: default, low, medium, high, xhigh, max"))
 
+;; ---------------------------------------------------------------------------------------- bash limit
+
+(define (bash-limit-of h) (list (hash-ref h 'bashTimeoutMin) (hash-ref h 'bashDefaultTimeoutMin)))
+(define (first-step-of ir) (car (hash-ref (car (hash-ref ir 'adws)) 'steps)))
+
+(test-case "bash limit: absent = null; agent and step values reach the IR"
+  (define ir (compile-layer-datum (layer plan simple-adw)))
+  (check-equal? (bash-limit-of (agent-of ir)) '(null null))
+  (check-equal? (hash-ref (first-step-of ir) 'name) "plan")
+  (check-equal? (bash-limit-of (first-step-of ir)) '(null null))
+  (check-equal? (bash-limit-of (agent-of (compile-layer-datum
+                                          (layer plan simple-adw
+                                                 '(agent claude-code #:bash-timeout-min 60 #:bash-default-timeout-min 15)))))
+                '(60 15))
+  (check-equal? (bash-limit-of (first-step-of (compile-layer-datum
+                                               (layer plan '(adw a (steps (run plan #:command plan #:bash-timeout-min 90)))))))
+                '(90 null))
+  (define check-ir
+    (compile-layer-datum
+     (layer '(command fix #:template resolve-test)
+            '(adw a (steps (check t #:cmd test #:resolve fix #:bash-timeout-min 30 #:bash-default-timeout-min 30))))))
+  (check-equal? (hash-ref (first-step-of check-ir) 'kind) "check")
+  (check-equal? (bash-limit-of (first-step-of check-ir)) '(30 30))
+  (for ([v '(1 240)])
+    (check-equal? (bash-limit-of (agent-of (compile-layer-datum
+                                            (layer plan simple-adw
+                                                   `(agent claude-code #:bash-timeout-min ,v #:bash-default-timeout-min ,v)))))
+                  (list v v))
+    (check-equal? (bash-limit-of (first-step-of
+                                  (compile-layer-datum
+                                   (layer plan `(adw a (steps (run plan #:command plan #:bash-timeout-min ,v
+                                                                   #:bash-default-timeout-min ,v)))))))
+                  (list v v))))
+
+(test-case "bash limit: bounds and types"
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-timeout-min 0))
+                 #rx"\\(agent claude-code\\): #:bash-timeout-min must be 1–240 minutes \\(got 0\\)")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-timeout-min -5))
+                 #rx"\\(agent claude-code\\): #:bash-timeout-min must be 1–240 minutes \\(got -5\\)")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-timeout-min 241))
+                 #rx"\\(agent claude-code\\): #:bash-timeout-min must be 1–240 minutes \\(got 241\\)")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-default-timeout-min 0))
+                 #rx"#:bash-default-timeout-min must be 1–240 minutes \\(got 0\\)")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-default-timeout-min 241))
+                 #rx"#:bash-default-timeout-min must be 1–240 minutes \\(got 241\\)")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-timeout-min 2.5)) #rx"expected an integer")
+  (check-rejects (layer plan simple-adw '(agent claude-code #:bash-timeout-min "45")) #rx"expected an integer")
+  ;; on a run step
+  (check-rejects (layer plan '(adw a (steps (run plan #:command plan #:bash-timeout-min 0))))
+                 #rx"step `plan`: #:bash-timeout-min must be 1–240 minutes \\(got 0\\)")
+  (check-rejects (layer plan '(adw a (steps (run plan #:command plan #:bash-timeout-min 241))))
+                 #rx"step `plan`: #:bash-timeout-min must be 1–240 minutes \\(got 241\\)")
+  (check-rejects (layer plan '(adw a (steps (run plan #:command plan #:bash-timeout-min 2.5))))
+                 #rx"expected an integer")
+  (check-rejects (layer plan '(adw a (steps (run plan #:command plan #:bash-default-timeout-min 241))))
+                 #rx"step `plan`: #:bash-default-timeout-min must be 1–240 minutes \\(got 241\\)")
+  ;; on a check step
+  (check-rejects (layer plan '(adw a (steps (check t #:cmd test #:bash-timeout-min 0))))
+                 #rx"check `t`: #:bash-timeout-min must be 1–240 minutes \\(got 0\\)"))
+
 (test-case "review #:agent: names a declared agent, which obeys the sandbox rule"
   (define ir (compile-layer-datum (layer plan review-cmd '(agent claude-code) '(agent codex #:id second)
                                          '(review agent #:agent second)
@@ -1417,7 +1477,8 @@
   (check-equal? (hash-ref st 'whenAffected) #f)
   (check-equal? (hash-remove st 'whenAffected)
                 (hasheq 'kind "check" 'name "test" 'cmd "test" 'resolve "" 'retries 3 'collect '()
-                        'in "" 'maxSkipped -1 'forbidSkipReason "")))
+                        'in "" 'maxSkipped -1 'forbidSkipReason ""
+                        'bashTimeoutMin 'null 'bashDefaultTimeoutMin 'null)))
 
 (test-case "environment sources"
   ;; a minimal layer with the given environment options, used by one ADW with a check step
