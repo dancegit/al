@@ -115,8 +115,9 @@ scout: running 3 detected command(s) once in a throwaway worktree (600s each at 
 A command that failed, timed out (`timed out after 600s`) or did not run stays `UNVERIFIED`, with the
 reason; its output is in `~/code/myapp.al/agents/scout/<name>.log`. Then the same command hands
 `meta/commands/scout-codebase.md` to the agent CLI (`claude`), which reads your CI files for work classes
-and artefacts and completes `LLM.txt` (it runs without your personal setup and may write only in the layer
-folder: see step 4). `--agent mock` skips that part. `LLM.txt` is rewritten only while it is still the
+and artefacts and completes `LLM.txt` (it runs without your personal setup, may read al's `meta/` and your
+repository, run a fixed set of read-only commands, and write only in the layer folder: see step 4). A lost
+API connection is retried twice. `--agent mock` skips that part. `LLM.txt` is rewritten only while it is still the
 untouched draft; one you or the agent completed is kept.
 
 To complete it by hand instead, an LLM reads your repository, and must cite a file for every command it
@@ -272,6 +273,12 @@ The agents al starts (the scout agent of step 2, the author, and the workflow `a
 without your account's personal setup: no user settings, hooks, `CLAUDE.md`, plugins or MCP servers (a
 clean `CLAUDE_CONFIG_DIR` that holds only a link to your credentials file, `--setting-sources project`,
 `--strict-mcp-config`), and the scout and author agents may edit and write only inside the layer folder.
+They may read al's `meta/` folder and the application (`--add-dir`) and run these read-only commands
+without being asked: `git -C APP status|ls-files|remote|log|symbolic-ref|diff|rev-parse|show` (`remote`
+and `symbolic-ref` in their reading forms only), `cat`, `ls`, `head`, `tail`, `wc`, `rg` and `echo`; the
+author also `al compile`. Anything else is refused. When the API connection is lost mid-response
+(`connection_failed`), the step is retried twice: by resuming the session, else by running it again;
+each retry is one `retry N of 2: …` line in its output.
 To give them your personal setup back, set `AL_AGENT_PERSONAL=1` in the environment,
 `~/code/myapp.al/local.env` or `~/.config/al/tools.env`; the write limit stays. Any other agent al starts
 in the future gets the same isolation (`agent_isolation` in `tools/al_tools.py`). It does not keep out

@@ -39,7 +39,8 @@ Records:
 Limits: a person gives a run to an agent MAX_CLICKS times (`--override` once more); the stand-in
 MAX_STAND_IN time, never counted as a click, and counted over a run and every run it replaces (a
 request that was started again is a new run; the stand-in does not start it a second time). A run
-that stopped twice for the same reason stays with the person.
+that stopped twice for the same reason stays with the person. The stand-in (`--by decider`) starts
+nothing unless its mode (decide.mode_for, read at the call) is `auto`.
 
 Refusals are classified (REASONS) and printed as `assign:<reason>: <words>`.
 
@@ -1005,6 +1006,12 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
         raise AssignError(found["blocked"] or "not-stopped", found["blocked_why"] or found["summary"])
     if kind in RESUME_KINDS + ("start-again",) and not (layer_dir / "adws").is_dir():
         raise AssignError("no-script", "the layer has no adws/ directory: run `al gen` on it")
+    if by == "decider":                                       # the stand-in acts only in `auto`, whoever asks
+        mode, source = decide.mode_for(layer, str(_state(layer, run_id).get("decider") or "") or None)
+        if mode != "auto":
+            raise AssignError("needs-a-person", f"the stand-in's mode is {mode} ({source}), not auto: run {run_id} "
+                                                "is not given to an agent without a person's answer; it stays with "
+                                                "a person")
     record = read_record(layer, run_id)
     n = len(record["attempts"]) + 1
     new_id = _new_id(layer_dir) if kind in INTEGRATION_KINDS else run_id if kind in RESUME_KINDS else ""
