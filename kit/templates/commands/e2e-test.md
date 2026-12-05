@@ -43,6 +43,8 @@ LAYER_CONFIG: ${layer_dir}/agentic.rkt
 5. Check each Success Criterion against what you observed.
 6. Stop anything you started, then emit the result.
 
+{{long_commands}}
+
 ## Validation Commands
 
 The scenario is the validation. Codebase commands available to prepare and drive it:
