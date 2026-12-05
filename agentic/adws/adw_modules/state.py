@@ -67,6 +67,8 @@ class ADWState:
     # ranOnFallback: {from, to, reason[, agent]} when it ran on the fallback model after a usage limit (see
     # agents.run_prompt; `agent` for the Grok hop)}. The step record's ranOnFallback is that dict, or the
     # string "grok (opus usage limit)" (models.GROK_FALLBACK_NOTE) for the Grok hop.
+    # bashLimit: {maxMs, defaultMs, maxFrom, defaultFrom} of a claude-code call (bashlimit.resolve); the step
+    # record carries the last one
     agent_calls: list[dict[str, Any]] = field(default_factory=list)
     # what the agent calls cost: {total, calls, unreported: ["id (kind)" of agents that report no cost],
     # billing: subscription | api-key | mixed (when a transcript said so), api_equivalent: dollars of subscription calls}

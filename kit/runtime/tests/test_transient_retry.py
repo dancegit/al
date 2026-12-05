@@ -9,6 +9,7 @@ Git is real; the agent is a fake `claude` on PATH that counts its calls, records
 answers from a script. No pause is slept (AL_AGENT_RETRY_SECONDS=0). The clock is the fake of test_usage.py."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from pathlib import Path
@@ -188,6 +189,22 @@ def test_an_isolated_resume_keeps_the_configuration_folder(tmp_path, monkeypatch
     fresh.mkdir()
     made = Path(agents._claude_env(stack, fresh, keep=True)["CLAUDE_CONFIG_DIR"])  # nothing to keep: a clean one is made
     assert made.is_dir() and made == fresh / "claude-config"
+
+
+def test_a_resumed_call_keeps_the_bash_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("AL_AGENT_ISOLATED", "1")
+    monkeypatch.delenv("BASH_MAX_TIMEOUT_MS", raising=False)
+    monkeypatch.delenv("BASH_DEFAULT_TIMEOUT_MS", raising=False)
+    step = tmp_path / "step"
+    step.mkdir()
+    stack = SimpleNamespace(env={})
+    config = agents._claude_env(stack, step)["CLAUDE_CONFIG_DIR"]
+    limit = {"maxMs": 2700000, "defaultMs": 600000, "maxFrom": "built-in default", "defaultFrom": "built-in default"}
+    env = agents._claude_env(stack, step, limit, keep=True)                      # a resume under a Bash time limit
+    assert env["CLAUDE_CONFIG_DIR"] == config
+    assert env["BASH_MAX_TIMEOUT_MS"] == "2700000" and env["BASH_DEFAULT_TIMEOUT_MS"] == "600000"
+    for call in (agents._run_claude, agents._call_agent):
+        assert {"bash_limit", "resume"} <= set(inspect.signature(call).parameters), call.__name__
 
 
 def test_the_classifier_names_only_a_transient_error_of_an_error_result():
