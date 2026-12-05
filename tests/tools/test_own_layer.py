@@ -78,3 +78,19 @@ def test_own_layer_runs_the_dashboard_suite_on_parallel_workers() -> None:
                                    "uv run --with pytest --with playwright")
     assert proof["timeout"] == 2400
     assert "playwright" not in commands["test-dashboard"]["run"]
+
+
+def test_own_layer_declares_a_demo_recipe_and_no_scene() -> None:
+    """al's own demo video is generated: the layer holds the recipe (how the demo site starts, which
+    paths get which kind of scene) and not one hand-written scene; the video is advisory."""
+    ir = json.loads(al("compile", LAYER).stdout)
+    demo = ir["demo"]
+    assert demo["require"] is False
+    assert [r["kind"] for r in demo["rules"]] == ["browser", "terminal", "note"]
+    assert demo["scenes"] == [] and "(scene" not in (LAYER / "agentic.rkt").read_text()
+    assert demo["programs"] == ["tools/al", "racket"] and demo["maxScenes"] == 8
+    assert "tools/showcase/demo_site.py" in demo["start"] and "{port}" in demo["url"]
+    promotion = next(p for p in ir["promotions"] if (p["from"], p["to"]) == ("integration", "main"))
+    assert promotion["reviewVideo"] == "advisory"
+    assert json.loads((LAYER / "agentic-layer.json").read_text())["demo"] == demo
+    assert (ROOT / "tools" / "showcase" / "demo_site.py").is_file()       # what the recipe's #:start runs

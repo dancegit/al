@@ -58,6 +58,20 @@ def test_a_document_step_on_an_in_repo_layer_leaves_git_status_clean(app) -> Non
     assert str(app) not in pr
 
 
+def test_document_format_has_an_optional_demo_hint(app) -> None:
+    """The run's document may say what to show in the review video of a promotion (`al demo` reads the
+    section from the document in LAYER/docs): one section of the format, no new file and no new variable."""
+    layer = _in_repo_with_document_step(app)
+    prompt = (layer / "commands" / "document.md").read_text()
+    form = prompt.split("## Document Format", 1)[1].split("## Codebase-specific instructions", 1)[0]
+    assert form.index("## How to Use") < form.index("## Demo hint") < form.index("## Proof / Artefacts")
+    hint = form.split("## Demo hint", 1)[1].split("## Proof / Artefacts", 1)[0]
+    assert "else the one word: none" in hint and "Interaction:" in hint and "Where:" in hint and "Result:" in hint
+    instructions = prompt.split("## Instructions", 1)[1].split("\n## ", 1)[0]
+    assert "Demo hint is for the review video of a promotion (`al demo`)" in instructions
+    assert set(_files_the_document_step_writes(layer)) == {"DOC_FILE"}      # still the only file it writes
+
+
 def test_the_document_prompt_no_longer_registers_into_the_layer(app) -> None:
     layer = _in_repo_with_document_step(app)
     prompt = (layer / "commands" / "document.md").read_text()

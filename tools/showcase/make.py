@@ -79,11 +79,13 @@ def duration(path: Path) -> float:
 
 # ------------------------------------------------------------------------------------------ environment
 
-def neutral_env(root: Path) -> dict[str, str]:
+def neutral_env(root: Path, keep_path: bool = False) -> dict[str, str]:
     """Make os.environ neutral for one clip (the in-process dashboard reads it too): HOME=root/home
     with the work folder root/home/work, a git identity of its own, UTC, no AL_* setting but the
     browser and font ones, no GIT_DIR-style variable, PATH = ~/bin (links to the tools al runs) and
-    the system folders. uv keeps its cache and its Pythons."""
+    the system folders. uv keeps its cache and its Pythons. With keep_path (a review scene runs an
+    application's own tools) PATH is ~/bin and then the caller's PATH."""
+    caller_path = os.environ.get("PATH", "")
     keep_uv = {}
     for name, argv in (("UV_CACHE_DIR", ["uv", "cache", "dir"]), ("UV_PYTHON_INSTALL_DIR", ["uv", "python", "dir"])):
         cp = subprocess.run(argv, capture_output=True, text=True)
@@ -106,7 +108,8 @@ def neutral_env(root: Path) -> dict[str, str]:
     os.environ.update({
         "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "XDG_STATE_HOME": str(home / ".local" / "state"),
         "XDG_CACHE_HOME": str(home / ".cache"), "USER": "demo", "LOGNAME": "demo", "GIT_CONFIG_GLOBAL": str(gitconfig),
-        "GIT_CONFIG_NOSYSTEM": "1", "TZ": "UTC", "LANG": "C.UTF-8", "PATH": f"{bin_dir}:/usr/local/bin:/usr/bin:/bin"})
+        "GIT_CONFIG_NOSYSTEM": "1", "TZ": "UTC", "LANG": "C.UTF-8",
+        "PATH": f"{bin_dir}:{caller_path}" if keep_path and caller_path else f"{bin_dir}:/usr/local/bin:/usr/bin:/bin"})
     os.environ.pop("LC_ALL", None)
     return dict(os.environ)
 
@@ -119,14 +122,9 @@ def strip_png(text: str, path: Path) -> Path:
     return path
 
 
-def record_terminal(clip: clips.Clip, work: Path, scratch: Path, out: Path) -> Path:
+def terminal_body(transcript, scratch: Path) -> Path:
+    """The transcript's frames (term.render_frames) piped to ffmpeg as raw video: scratch/body.mp4."""
     import term
-    import terminal_clips
-    transcript = terminal_clips.RECORDERS[clip.number](work)
-    (out / "logs").mkdir(parents=True, exist_ok=True)
-    log = terminal_clips.transcript_text(transcript)
-    privacy.check_private(log, terminal_clips.FORBIDDEN)
-    (out / "logs" / f"{clip.stem}.txt").write_text(log)
     body = scratch / "body.mp4"
     proc = subprocess.Popen(["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}",
                              "-r", str(clips.FPS), "-i", "-", "-c:v", "libx264", "-preset", "veryfast", "-crf", "8",
@@ -140,18 +138,33 @@ def record_terminal(clip: clips.Clip, work: Path, scratch: Path, out: Path) -> P
     proc.stdin.close()
     if proc.wait() != 0:
         raise RuntimeError(f"ffmpeg (terminal frames) failed: {proc.stderr.read().decode() if proc.stderr else ''}")
+    return body
+
+
+def record_terminal(clip: clips.Clip, work: Path, scratch: Path, out: Path) -> Path:
+    import term
+    import terminal_clips
+    transcript = terminal_clips.RECORDERS[clip.number](work)
+    (out / "logs").mkdir(parents=True, exist_ok=True)
+    log = terminal_clips.transcript_text(transcript)
+    privacy.check_private(log, terminal_clips.FORBIDDEN)
+    (out / "logs" / f"{clip.stem}.txt").write_text(log)
+    body = terminal_body(transcript, scratch)
     say(f"    {term.frame_count(transcript)} frames, {term.frame_count(transcript) / clips.FPS:.1f} s before fitting")
     return body
 
 
-def record_browser(clip: clips.Clip, work: Path, scratch: Path) -> Path:
-    import browser_clips
-    webm, cues = browser_clips.RECORDERS[clip.number](work)
-    if webm is None or not cues:
-        raise RuntimeError(f"{clip.stem}: no recording")
-    start = max(0.0, cues[0][0] - 0.8)                  # the blank page before the first view loaded is cut
+def caption_body(webm: Path, cues: list[tuple[float, str]], scratch: Path, pad: bool = False, lag: float = 0.0) -> Path:
+    """The recording with its captions, as H.264: scratch/body.mp4. Every cue time is first lowered by
+    `lag` (how much later the video started than the cues' clock; never below 0). The blank page
+    before the first cue is cut (no cue: nothing is cut and no caption is laid over). With `pad`, a
+    recording of another shape is fitted into W×H with bars instead of stretched."""
+    cues = [(max(0.0, at - lag), text) for at, text in cues]
+    start = max(0.0, cues[0][0] - 0.8) if cues else 0.0   # the blank page before the first view loaded is cut
     end = duration(webm)
-    inputs, chain, label = ["-ss", f"{start:.3f}", "-i", str(webm)], [f"[0:v]fps={clips.FPS},scale={W}:{H}[v0]"], "v0"
+    scale = (f"scale={W}:{H}:force_original_aspect_ratio=decrease,pad={W}:{H}:(ow-iw)/2:(oh-ih)/2" if pad
+             else f"scale={W}:{H}")
+    inputs, chain, label = ["-ss", f"{start:.3f}", "-i", str(webm)], [f"[0:v]fps={clips.FPS},{scale}[v0]"], "v0"
     for i, (at, text) in enumerate(cues):
         until = cues[i + 1][0] if i + 1 < len(cues) else end + 1
         inputs += ["-i", str(strip_png(text, scratch / f"cue-{i:02d}.png"))]
@@ -161,6 +174,15 @@ def record_browser(clip: clips.Clip, work: Path, scratch: Path) -> Path:
     body = scratch / "body.mp4"
     ffmpeg(*inputs, "-filter_complex", ";".join(chain), "-map", f"[{label}]", "-c:v", "libx264", "-preset", "veryfast",
            "-crf", "8", "-pix_fmt", "yuv420p", "-an", str(body))
+    return body
+
+
+def record_browser(clip: clips.Clip, work: Path, scratch: Path) -> Path:
+    import browser_clips
+    webm, cues = browser_clips.RECORDERS[clip.number](work)
+    if webm is None or not cues:
+        raise RuntimeError(f"{clip.stem}: no recording")
+    body = caption_body(webm, cues, scratch)
     say(f"    {len(cues)} cues, {duration(body):.1f} s before fitting")
     return body
 

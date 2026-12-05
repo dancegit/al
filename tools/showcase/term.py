@@ -114,15 +114,23 @@ def caption_strip(text: str) -> Image.Image:
     return img
 
 
-def caption_card(text: str) -> Image.Image:
-    """The clip's opening card: one centred line. ValueError when it does not fit 1200 px."""
+def caption_card(text: str, sub: str = "") -> Image.Image:
+    """The clip's opening card: one centred line. ValueError when it does not fit 1200 px. With `sub`
+    (a review video's note card) the title stands 28 px higher and `sub` is a second, dimmer line
+    under the rule; it must fit the same width."""
     face = font(CARD_SIZE, True)
     if "\n" in text or face.getlength(text) > CARD_WIDTH:
         raise ValueError(f"card does not fit one line of {CARD_WIDTH} px: {text!r}")
+    small = font(STRIP_SIZE)
+    if sub and ("\n" in sub or small.getlength(sub) > CARD_WIDTH):
+        raise ValueError(f"card does not fit one line of {CARD_WIDTH} px: {sub!r}")
+    up = 28 if sub else 0
     img = Image.new("RGB", (W, H), BG)
     d = ImageDraw.Draw(img)
-    d.text((W // 2, H // 2), text, font=face, fill=FG, anchor="mm")
-    d.line([W // 2 - 60, H // 2 + 34, W // 2 + 60, H // 2 + 34], fill=BLUE, width=3)
+    d.text((W // 2, H // 2 - up), text, font=face, fill=FG, anchor="mm")
+    d.line([W // 2 - 60, H // 2 + 34 - up, W // 2 + 60, H // 2 + 34 - up], fill=BLUE, width=3)
+    if sub:
+        d.text((W // 2, H // 2 + 34 - up + 40), sub, font=small, fill=DIM, anchor="mm")
     return img
 
 

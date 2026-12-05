@@ -43,6 +43,7 @@ TYPES = (
     "fanout.candidate",
     "delivery.frozen", "delivery.pushed",
     "promotion.opened", "promotion.decision", "promotion.excluded", "promotion.waiting", "promotion.approved",
+    "promotion.review-video",
     "promotion.merged", "promotion.forge-ci", "promotion.tagged", "promotion.deployed", "promotion.back-merge", "promotion.closed",
     "step.discipline",
     "decision", "decision.skipped", "decision.resume", "decision.answer",

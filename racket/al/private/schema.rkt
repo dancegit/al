@@ -89,6 +89,21 @@
                    'hosts (array-of (rec 'host))
                    'registry (hasheq 'oneOf (list (rec 'registry) (hasheq 'type "null")))
                    'testing (rec 'testing)
+                   'demo
+                   (rec 'demo
+                        #:extra (hasheq 'rules (array-of (rec 'demo-rule))
+                                        'scenes
+                                        (array-of
+                                         (rec 'demo-scene
+                                              #:extra (hash-set* name-prop
+                                                                 'steps
+                                                                 (array-of (rec 'demo-step
+                                                                                #:extra (hasheq 'do (hasheq 'type "string"
+                                                                                                            'enum '("navigate" "click" "drag" "type" "key" "wait-for" "pause" "run")))))
+                                                                 'expect
+                                                                 (array-of (rec 'demo-expect
+                                                                                #:extra (hasheq 'that (hasheq 'type "string"
+                                                                                                              'enum '("visible" "text" "exit" "output"))))))))))
                    'adws
                    (array-of
                     (rec 'adw
@@ -109,7 +124,10 @@
                                                                    'description "\"declared\", or \"preset NAME\" for a stage a (delivery …) preset made."))))
                    'promotions
                    (array-of (rec 'promotion
-                                  #:extra (hasheq 'hotfix (hasheq 'type "boolean"
+                                  #:optional '(reviewVideo)
+                                  #:extra (hasheq 'reviewVideo (hasheq 'type "string" 'enum '("advisory" "required")
+                                                                       'description "Only with a (demo …) clause: whether the promotion needs a reviewed demo video.")
+                                                  'hotfix (hasheq 'type "boolean"
                                                                   'description "FROM is cut from the final stage TO and goes straight back into it (a hotfix): its own gate, merged back into the working stages.")
                                                   'origin (hasheq 'type "string"
                                                                   'description "\"declared\" (a (promotion …) clause) or \"default\" (a non-final stage without one)."))))
@@ -125,9 +143,10 @@
           'type "object"
           'additionalProperties #f
           ;; stages, cycle, delivery and promotions exist only in the IR of a layer that declares a stage,
-          ;; toolchains and placement only in the IR of a layer that declares one, testing only with a (testing …) clause
+          ;; toolchains and placement only in the IR of a layer that declares one, testing only with a (testing …) clause,
+          ;; demo only with a (demo …) clause
           'required (sort (for/list ([k (in-list (hash-keys props))]
-                                     #:unless (or (memq k '(stages cycle delivery promotions testing placement))
+                                     #:unless (or (memq k '(stages cycle delivery promotions testing demo placement))
                                                   (member (symbol->string k)
                                                           (for/list ([fam (in-list (all-families))] #:when (memq (family-name fam) optional-families))
                                                             (family-key fam)))))

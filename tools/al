@@ -126,8 +126,18 @@
                                    promote stage FROM into TO: the stage's checks, a presentation pack, a pull
                                    request or approval item; waits (exit 75) for the declared approval, then on the
                                    next call merges, versions, tags, deploys and merges back
-  al decide  LAYER FROM TO accept|refuse|approve [CHANGE …] --by NAME [--comment T] [--then revert|patch]
-                                   record a person's decision on the open promotion (promotions/<id>/acceptance.jsonl)
+  al demo   LAYER --from FROM --to TO [--promotion ID] [--worktree DIR] [--out DIR] [--scripts DIR] [--list] [--json]
+                                   generate the demo video of a promotion from the layer's (demo …) recipe: find the
+                                   runs and pull requests among the commits FROM has and TO lacks, have the
+                                   demo-author agent write a scene script per run from the run's own material, check
+                                   it against the recipe, record it and join one review video with a chapter per
+                                   run; a scene that cannot be recorded is a note with the reason, every other commit
+                                   is listed as "no visual change". Only reads git. --list shows what would be
+                                   generated and asks no one; --scripts takes the scripts from DIR/<run id>.json.
+                                   0 the video was written, 1 the command could not do its work, 4 a tool is missing
+  al decide  LAYER FROM TO accept|refuse|approve|reviewed [CHANGE …] --by NAME [--comment T] [--then revert|patch]
+                                   record a person's decision on the open promotion (promotions/<id>/acceptance.jsonl);
+                                   reviewed: you watched the promotion's review video (it takes no CHANGE)
   al models  LAYER [--set TIER=ID …] [--reset [TIER]]
                                    show or change which model each tier uses on this machine (a local setting,
                                    agents/settings/models.json, never committed); applies to runs started afterwards
@@ -612,6 +622,14 @@ def tools_module():
         sys.path.insert(0, str(ROOT / "tools"))
     import al_tools
     return al_tools
+
+
+def demo_module():
+    """tools/al_demo.py: `al demo` (the demo video of a promotion, generated from the layer's (demo …) recipe)."""
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tools"))
+    import al_demo
+    return al_demo
 
 
 def provision_module():
@@ -3540,7 +3558,7 @@ def promote_cli(a: argparse.Namespace) -> int:
 
 
 def decide_cli(a: argparse.Namespace) -> int:
-    """`al decide LAYER FROM TO accept|refuse|approve [CHANGE …] --by NAME`: one line in the open
+    """`al decide LAYER FROM TO accept|refuse|approve|reviewed [CHANGE …] --by NAME`: one line in the open
     promotion's acceptance.jsonl. --by defaults to the application's `git config user.name`."""
     layer = a.layer.resolve()
     promotion = layer_promotion_module(layer)
@@ -4657,12 +4675,28 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("layer", type=Path)
     p.add_argument("from_", metavar="FROM")
     p.add_argument("to", metavar="TO")
-    p.add_argument("decision", choices=("accept", "refuse", "approve"))
+    p.add_argument("decision", choices=("accept", "refuse", "approve", "reviewed"),
+                   help="reviewed: you watched the promotion's review video")
     p.add_argument("changes", nargs="*", metavar="CHANGE", help="change ids (the delivered runs' ids); none = all")
     p.add_argument("--by", help="who decides (default: git config user.name of the application)")
     p.add_argument("--comment", help="why, in words (at most 2000 characters)")
     p.add_argument("--then", choices=("revert", "patch"), help="refuse: revert the change (default), or also start a patch run")
     p.add_argument("--json", action="store_true")
+    p = sub.add_parser("demo", help="generate the demo video of a promotion from the layer's (demo …) recipe: a "
+                       "scene per run among the commits FROM has and TO lacks, as one review video with chapters")
+    p.add_argument("layer", type=Path)
+    p.add_argument("--from", dest="from_", metavar="FROM", required=True, help="the stage that is promoted, e.g. integration")
+    p.add_argument("--to", metavar="TO", required=True, help="the stage it goes into, e.g. main")
+    p.add_argument("--promotion", metavar="ID", help="the open promotion run: its pinned range, and its own folder "
+                   "artefacts/ID/review-video")
+    p.add_argument("--worktree", type=Path, metavar="DIR", help="a checkout that already holds FROM's work, used "
+                   "instead of an export of FROM's head")
+    p.add_argument("--out", type=Path, metavar="DIR", help="where the video, the chapters and the manifest go")
+    p.add_argument("--scripts", type=Path, metavar="DIR", help="take each run's scene script from DIR/<run id>.json "
+                   "instead of asking the demo-author: re-record, or test without a model (default: $AL_DEMO_SCRIPTS)")
+    p.add_argument("--list", action="store_true", help="say which runs the range holds and which kind of scene each "
+                   "would get; ask no one, record nothing")
+    p.add_argument("--json", action="store_true", help="--list: the plan as JSON; else the manifest as the last line")
     p = sub.add_parser("models", help="show or change which model each tier of a layer uses (a local setting)")
     p.add_argument("layer", type=Path)
     group = p.add_mutually_exclusive_group()
@@ -5011,6 +5045,8 @@ def main(argv: list[str] | None = None) -> int:
             return assign_cli(a)
         elif a.cmd == "decide":
             return decide_cli(a)
+        elif a.cmd == "demo":
+            return demo_module().cli(a, sys.modules[__name__])
         elif a.cmd == "decider":
             return decider_cli(a)
         elif a.cmd == "testing":

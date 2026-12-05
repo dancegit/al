@@ -2434,6 +2434,160 @@ checked out in your working tree: a target branch you have checked out gets `al/
 `would set version …`, `would tag …`) without changing a branch, a tag or a record. A stage whose
 `{date}` branch pattern matches several open branches needs `--branch`.
 
+### The demo video of a promotion
+
+A team that accepts a stage wants to watch what the promotion brings: one video with a chapter per
+feature or fix, with the real interaction where the change is graphical (a click, typed text, a drag that
+draws a tool on a chart) and a terminal recording or a note otherwise. The layer declares a **recipe**,
+written once; the scenes are generated from whatever is being promoted. Nothing is written per feature.
+
+```racket
+(demo #:require #f
+  #:fixture "node scripts/demo-data.js {work}"
+  #:start "node server.js --port {port} --data {work}"
+  #:url "http://127.0.0.1:{port}/"
+  #:viewport (1280 720)
+  #:programs ("node")
+  #:focus ("The demo data holds one symbol, DEMO, with 300 daily bars; its chart is at /#/chart/DEMO."
+           "Browser tests are under test/e2e; reuse their selectors.")
+  (show browser #:paths ("src/ui/**" "public/**")
+        #:hint "Show the interaction itself, e.g. drag on #chart to draw a tool.")
+  (show terminal #:paths ("cli/**") #:hint "Run the command the change adds or fixes.")
+  (show terminal #:paths ("src/server/**") #:classes (bug)
+        #:hint "Run the test that proves the fix: node --test FILE.")
+  (show note #:paths ("docs/**")))
+```
+
+(`racket/al/examples/demo.rkt`; the fields are in `docs/AL-DSL.llms.txt`, records `demo` and `demo-rule`.)
+The recipe says how the application is started on demo data (`#:fixture`, `#:start`, `#:url`, the
+viewport), which kind of change gets which kind of scene (`(show KIND #:paths … #:classes …)`, tried in the
+order written, the first match wins), which steps, assertions and programs a scene may use (`#:steps`,
+`#:assertions`, `#:programs`), and whether a reviewed mark is required. `al demo LAYER --from FROM --to TO`
+then does this:
+
+1. **Units.** It reads the commits FROM has and TO lacks and groups them: a run is any `[adw ID]` in a
+   message, or a run id in a merge subject that the layer knows (its folder `agents/ID` or its spec); a
+   merge commit that names a run brings the commits it merged; a commit naming a pull request (`(#7)`) and
+   no run belongs to that pull request. Every other commit is listed as "no visual change".
+2. **Kind.** Each unit's changed paths and class are matched against the rules. No rule matches: a note.
+3. **Material.** For a run: its spec, its document with the demo hint (below), its request, the tests
+   that changed with it, its screenshots and recordings, and its diff. For a pull request: its commits and
+   diff.
+4. **The demo-author.** For each unit that gets a browser or terminal scene, the layer's own agent (base
+   tier, read only, the prompt `meta/commands/demo-author.md`) writes one scene script as JSON from that
+   material. It takes selectors, routes and commands from the tests, the diff and the code, and answers a
+   note when nothing can be shown. A unit of kind `note` is a card with one sentence and asks no one.
+5. **Validation.** The script is checked against the recipe: only its steps and assertions, a `run` only
+   of a program in `#:programs` and without a shell, `navigate` only on the application's own host, the
+   lengths. A script that is not valid is asked for once more with the validator's sentence; if it still
+   is not, the scene becomes a note that says why.
+6. **Recording.** Each scene is recorded for real (`tools/showcase/review.py`): a browser scene in Chrome
+   or Chromium with Playwright, a terminal scene by running the commands. A page or console error, private
+   text on the page (a home folder, an address) or a failed assertion records nothing: the scene becomes a
+   note with the reason. Everything is joined into one 1280×720 video: a title card, then per unit a card
+   and its recording.
+
+| step of a script | keys | kind |
+|---|---|---|
+| `navigate` | `text`: a path or fragment of the application | browser |
+| `click` | `selector` | browser |
+| `drag` | `selector`, `points`: at least two `[X, Y]` from the element's corner | browser |
+| `type` | `selector`, `text` | browser |
+| `key` | `text`: a key name, e.g. `Enter` | browser |
+| `wait-for` | `selector` or `text`, `timeout` | browser |
+| `pause` | `seconds` (at most 30) | browser |
+| `run` | `text`: one program of `#:programs` with its arguments; `exit` | terminal |
+| assertion `visible` / `text` | `selector` / `text` | browser |
+| assertion `exit` / `output` | `code` / `text` | terminal |
+
+Every step takes a `caption` (one line of at most 90 characters, shown at the bottom). A scene needs at
+least one assertion, so the video proves something.
+
+```
+$ al demo agentic --from integration --to main --out review
+demo: integration -> main, 103 commits, 15 changes, 15 commits without one
+run dff32db5: note — No visual change.
+run 88ac53c4 (browser): recorded, 21.9 s — Show and set a layer's ship-without-review diff limit
+run 4efe1767 (browser): NOT RECORDED — the voice helper needs a microphone and speech engines that the recorded demo site does not provide; shown as a note
+run 38f7dc24 (browser): recorded, 20.2 s — A half-written change to the stand-in survives a page refresh
+run 9a5d352c (browser): NOT RECORDED — assertion failed: (visible "[data-role='timeline-lines'] li[data-step='plan-chore'] a.tl-line-step") is not visible on the page; shown as a note
+run 94f79ca7 (browser): recorded, 19.9 s — Switch on the stand-in's standing delegation
+run 8cb207bd (browser): recorded, 19.7 s — Widen the stand-in's scope and set its limits locally
+15 commits without a change: no visual change
+video: review/review.mp4 (139.8 s, sha256 5a1e271d328b…)
+chapters: review/chapters.md
+```
+
+(al's own recipe on al's own stages, some lines left out; the dashboard pages are the dashboard tests'
+fixture layers, served by `tools/showcase/demo_site.py`.) The command exits 0 when the video was written,
+also when a scene became a note; 1 when it could not do its work; 4 when a tool is missing.
+
+- `al demo LAYER --from FROM --to TO --list` says which runs the range holds, which kind of scene each
+  would get and what material it has (`run 0000aaaa (feature): browser — Draw on the pad [spec, document,
+  hint, 1 test, 1 screenshot]`); it asks no one and records nothing. `--json` gives the same as JSON.
+- `--scripts DIR` takes each unit's script from `DIR/<run id>.json` (`pr-7.json` for a pull request)
+  instead of asking the demo-author: to record again without a model call, from the `scripts/` folder of an
+  earlier recording, or to test a recipe. A script from there is validated like an authored one.
+- `--worktree DIR` records in a checkout that already holds FROM's work instead of an export of FROM's
+  head; `--promotion ID` takes the open promotion's pinned range and writes into its folder.
+
+The files land in `--out DIR`, else in the promotion's folder `artefacts/<promotion id>/review-video/`,
+else in `artefacts/review-video/<from>-<to>/`:
+
+| file | holds |
+|---|---|
+| `review.mp4` | the video |
+| `chapters.json`, `chapters.md` | where each chapter starts; why each note scene is a note; the commits in no unit |
+| `manifest.json` | the range, the video's checksum, and per scene: `status` (`recorded` or `note`), `kind`, `wanted` (the recipe's kind), `why`, the assertions with their results, `author` (`agent`, `scripts`, `pinned` or `none`, with the model), and `sources`: the spec, document, hint, tests, screenshots and diff it was generated from |
+| `scripts/<id>.json` | the scene script of each unit, as it was recorded |
+| `scenes/` | each scene's own clip, the browser's raw recording and a terminal scene's transcript |
+
+No path of your machine is in the manifest. The demo-author's transcripts are kept beside the video in
+`authors/` (with `--promotion`, in the promotion run's own `agents/<id>/demo-author/`); they hold local
+paths and are not for publishing.
+
+**The demo hint.** A run's document (the `document` step, `LAYER/docs/…`) may end with a section
+`## Demo hint`: three short lines, `Interaction:`, `Where:`, `Result:`, or the one word `none`. The
+generator hands it to the demo-author; it works without one. The video is built where the layer lives:
+on a fresh clone without the layer's `specs/`, `docs/` and `agents/`, only `[adw ID]` commits are
+recognised as runs and their material is the diff alone.
+
+**A pinned scene** is the exception, for one run whose scene you want to write yourself:
+
+```racket
+(scene export #:kind terminal #:shows "Export from the command line" #:source (run "0a1b2c3d")
+  (steps (run "node cli.js export" #:caption "As CSV"))
+  (expect (exit 0) (output "61.8")))
+```
+
+It goes inside `(demo …)`, is held to the recipe's steps, assertions and programs, and is used instead of
+a generated scene for that run or pull request (`#:source (pr "42")`).
+
+**In a promotion.** With a `(demo …)` clause every promotion gets a step `review-video` after `checks`: it
+runs `al demo LAYER --from FROM --to TO --promotion ID` and links the video from the summary (the pull
+request's body or `approval.md`), the sign-off and `promotion.json`:
+
+```
+review video: artefacts/3f680cec/review-video/review.mp4 (2 scenes recorded, 1 note, 15.2 s; 2 commits without a change)
+```
+
+The video is **advisory** by default: the promotion never waits for it, and a tool that is missing is a
+line, not a stop. With `#:require #t` the promotion merges only after the video exists and a person
+marked exactly that file reviewed:
+
+```
+$ al decide LAYER sprint main reviewed --by "Ada Example"
+```
+
+(or **Mark reviewed** on the promotion card). The mark records who and when and the video's checksum, so a
+mark for an older recording does not count. A scene that became a note does not block. A promotion whose
+workflow runs in a sandbox does not record; it prints the command to run on the machine that holds the
+layer, and reads the folder again on every `al promote`.
+
+**What you need:** ffmpeg (with ffprobe), Chrome or Chromium for browser scenes (`AL_DASHBOARD_CHROME`
+names another one), uv, and the layer's agent for the demo-author. List only programs that read in
+`#:programs`: a generated `run` step is a model's text, run on your machine.
+
 ### A forge
 
 With `(forge github …)` or `(forge forgejo …)` the request is a pull request from the stage branch into the

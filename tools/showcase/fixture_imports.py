@@ -121,3 +121,18 @@ def review_model() -> ModuleType:
 @lru_cache(maxsize=None)
 def promotion_fixtures() -> ModuleType:
     return _dash("promotion_fixtures")
+
+
+@lru_cache(maxsize=None)
+def standin_fixtures() -> ModuleType:
+    return _dash("standin_fixtures")
+
+
+@lru_cache(maxsize=None)
+def summaries_fixtures() -> ModuleType:
+    return _dash("summaries_fixtures")
+
+
+@lru_cache(maxsize=None)
+def review_limit_fixtures() -> ModuleType:
+    return _dash("review_limit_fixtures")

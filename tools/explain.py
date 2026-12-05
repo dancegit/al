@@ -371,6 +371,8 @@ def explain(block: dict, ir: dict) -> tuple[str, str, list[str]]:
         return promotion_text(ir)
     if head == "testing":
         return testing_text(ir)
+    if head == "demo":
+        return demo_text(ir)
     if head == "forge":
         f = ir["forge"]
         return ("The forge", "No forge: results stay as local branches." if f["kind"] == "none"
@@ -531,6 +533,43 @@ def rhythm_words(policy: dict) -> str:
                 "started (`al batch LAYER run`).")
     return ("A batch runs " + " or ".join(parts) + "; also when a cycle closes, before a promotion, and when "
             "started (`al batch LAYER run`).")
+
+
+def demo_text(ir: dict) -> tuple[str, str, list[str]]:
+    """The (demo …) block in plain words: that the scenes are generated, whether a promotion needs the
+    video reviewed, then one line per rule, one for the launch and one per pinned scene."""
+    demo = ir.get("demo") or {}
+    rules = demo.get("rules") or []
+    scenes = demo.get("scenes") or []
+    text = ("The recipe of the demo video of a promotion. Nothing is written per feature: "
+            "`al demo LAYER --from FROM --to TO` finds the runs and pull requests among the commits FROM has and "
+            "TO lacks, picks a kind of scene for each by the rules below, has the demo-author agent write a scene "
+            "script from the run's own material, checks it against the allowed steps "
+            f"({', '.join(demo.get('steps') or [])}) and assertions ({', '.join(demo.get('assertions') or [])}), "
+            "records it and joins one review video with a chapter per run; a script that is not valid or whose "
+            "assertion fails becomes a note with the reason, and every other commit is listed as having no visual "
+            f"change. At most {demo.get('maxScenes', 12)} scenes are recorded per video. ")
+    text += ("The video is required: a promotion merges only after the video exists and a person marked it "
+             "reviewed (`al decide LAYER FROM TO reviewed --by NAME`)." if demo.get("require")
+             else "The video is advisory: a promotion builds and links it, and never waits for it.")
+    bullets = []
+    for r in rules:
+        paths = ", ".join(f"`{p}`" for p in r.get("paths") or []) or "any"
+        classes = ", ".join(r.get("classes") or []) or "any"
+        hint = f" — {r['hint']}" if r.get("hint") else ""
+        bullets.append(f"{r.get('kind', '?')}: paths {paths}; classes {classes}{hint}")
+    if not rules:
+        bullets.append("no rule: every run gets a note")
+    launch = [f"{k} `{demo[k]}`" for k in ("fixture", "start", "url") if demo.get(k)]
+    if demo.get("programs"):
+        launch.append("programs " + ", ".join(f"`{p}`" for p in demo["programs"]))
+    if launch:
+        bullets.append("launch: " + "; ".join(launch))
+    for s in scenes:
+        source = s.get("source") or {}
+        bullets.append(f"pinned `{s.get('name', '?')}` ({s.get('kind', '?')}) for {source.get('by', '?')} "
+                       f"{source.get('ref', '?')}: {s.get('shows', '')}")
+    return "The demo video of a promotion", text, bullets
 
 
 def testing_text(ir: dict) -> tuple[str, str, list[str]]:

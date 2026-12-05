@@ -137,6 +137,22 @@
   ;; suites on the integration head, after 5 landed changes or 24 hours.
   (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)))
 
+  ;; the demo video of a promotion: generated per run by `al demo` (the scenes are not written here)
+  (demo #:require #f
+    #:start "uv run --quiet tools/showcase/demo_site.py --work {work} --port {port}"
+    #:url "http://127.0.0.1:{port}/"
+    #:ready-timeout 180
+    #:viewport (1280 720)
+    #:programs ("tools/al" "racket")
+    #:max-scenes 8
+    #:focus ("The demo site is built by tools/showcase/demo_site.py: its docstring lists the layers, run ids and routes."
+             "Take routes and selectors from kit/dashboard/tests/test_browser_*.py; start a browser scene with (wait-for #:selector \"#conn.conn-live\")."
+             "A terminal scene may only read: tools/al --help, tools/al explain, tools/al check or tools/al compile on racket/al/examples.")
+    (show browser #:paths ("kit/dashboard/static/**" "kit/dashboard/dashboard.py"))
+    (show terminal #:paths ("tools/al" "tools/al_*.py" "racket/al/**")
+          #:hint "Show the command or the compiler sentence the change adds, on racket/al/examples.")
+    (show note #:paths ("kit/runtime/**" "tests/**" "docs/**")))
+
   (command prime #:template prime)
   (command classify #:template classify #:output json)
   (command plan-chore #:template plan-chore #:model-set heavy #:output path

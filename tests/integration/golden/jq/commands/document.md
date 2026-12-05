@@ -33,6 +33,7 @@ ARTEFACTS_DIR: ${artefacts_dir}
 - Every statement must be traceable to the diff or to an artefact. No aspirations, no marketing, no restating of the plan.
 - List ARTEFACTS_DIR and name each artefact that proves the change by its path relative to ARTEFACTS_DIR (never an absolute path: the document is published), with one line saying what it shows. Open an image before describing it.
 - How to Use is written for the next person: the exact command, call, setting or screen, with one minimal example.
+- Demo hint is for the review video of a promotion (`al demo`): name only what the diff or a test shows, with the selector, route or command as the tests write it.
 - Keep it under 80 lines. `<descriptive-name>` is 3-6 lowercase hyphenated words; reuse the plan's name when there is one.
 - The **Read when** line names the concrete condition under which a future agent must read this document: code or behaviour ("when changing anything under <path>", "when working on <feature>"), never "when relevant". A person may register it as a `(conditional-doc …)` of the layer.
 
@@ -80,6 +81,9 @@ Codebase-specific instructions below take precedence over the defaults in this s
 
 ## How to Use
 <numbered steps or a command, with one minimal example>
+
+## Demo hint
+<only when the change can be seen or run; else the one word: none. Three short lines: Interaction: <the key action, e.g. drag on the chart to draw a retracement>. Where: <the page, route or command>. Result: <what is then visible or printed>.>
 
 ## Proof / Artefacts
 <bullet per artefact: path, then what it shows; validation commands and their results>

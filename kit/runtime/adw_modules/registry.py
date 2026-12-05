@@ -29,7 +29,7 @@ INTEGRATE_APPROVALS = ("none", "person")                     # integrate.APPROVA
 ASSIGN = "assign"
 ASSIGN_KINDS = ("integrate", "blockers", "proof", "person", "check", "resume", "start-again")   # assign.KINDS
 PROMOTE = "promote"
-PROMOTION_STEPS = ("open", "checks", "pack", "request", "approval", "version", "merge", "tag", "deploy",
+PROMOTION_STEPS = ("open", "checks", "review-video", "pack", "request", "approval", "version", "merge", "tag", "deploy",
                    "back-merge", "close")                    # promotion.STEPS
 DECIDER_SETTINGS = "agents/settings/decider.json"            # decide.SETTINGS_FILE
 DECIDER_MODES = ("off", "suggest", "auto")                   # decide.MODES
@@ -190,6 +190,8 @@ def promotion_steps(promo: Mapping[str, Any]) -> list[str]:
         skip.add("deploy")
     if not promo.get("backMerge"):
         skip.add("back-merge")
+    if not promo.get("reviewVideo"):
+        skip.add("review-video")
     return [step for step in PROMOTION_STEPS if step not in skip]
 
 
@@ -286,7 +288,8 @@ def _promote_row(row: Mapping[str, Any], ir: Mapping[str, Any], layer_dir: Path 
     promotions = [p for p in _dicts(ir.get("promotions")) if p.get("from") and p.get("to")]
     if not promotions:
         return [_entry(name=row["name"], kind=row["kind"], source="kit", purpose=row["purpose"],
-                       steps=list(PROMOTION_STEPS), input={"kind": "stages", "what": "two stages", "from": "", "to": ""},
+                       steps=[s for s in PROMOTION_STEPS if s != "review-video"],   # that step needs a (demo …), which needs stages
+                       input={"kind": "stages", "what": "two stages", "from": "", "to": ""},
                        start={**row["start"], "by_hand": False, "why": NO_STAGES}, ships=row["ships"],
                        setting={**row["setting"], "on": False}, script=row["script"], available=False, off=True)]
     available = _exists(layer_dir, row["script"])
