@@ -475,3 +475,96 @@ def test_a_branch_at_a_commit_made_in_the_main_checkout_is_noted_and_not_judged(
     assert len(record["not_judged"]) == 1
     line = record["not_judged"][0]
     assert "refs/heads/someones-branch" in line and "was created" in line and "not judged" in line
+
+
+# ---------------------------------------------------------------- a branch someone creates at a commit that already existed
+
+def _fetched_commit(app_repo: Path) -> str:
+    """A commit on top of main that only a remote-tracking ref points at, as a fetch leaves it."""
+    made = _git(app_repo, *WHO, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "upstream work")
+    _git(app_repo, "update-ref", "refs/remotes/origin/main", made)
+    return made
+
+
+def test_a_branch_created_at_a_commit_fetched_before_the_step_is_noted_and_not_judged(make_layer, app_repo,
+                                                                                      monkeypatch) -> None:
+    fetched = _fetched_commit(app_repo)
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+    _after_mock(monkeypatch, lambda _work: _git(app_repo, "branch", "docs/x", "origin/main"))
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == []
+    assert record["refs"]["created"] == ["refs/heads/docs/x"]
+    assert _git(app_repo, "rev-parse", "docs/x") == fetched
+    assert len(record["not_judged"]) == 1
+    line = record["not_judged"][0]
+    assert "refs/heads/docs/x" in line and "was created" in line and "not judged" in line
+
+
+def test_a_branch_created_below_a_commit_fetched_before_the_step_is_noted_and_not_judged(make_layer, app_repo,
+                                                                                         monkeypatch) -> None:
+    first = _fetched_commit(app_repo)
+    tip = _git(app_repo, *WHO, "commit-tree", "HEAD^{tree}", "-p", first, "-m", "more upstream work")
+    _git(app_repo, "update-ref", "refs/remotes/origin/main", tip)
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+    _after_mock(monkeypatch, lambda _work: _git(app_repo, "update-ref", "refs/heads/docs/x", first))
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == [] and len(record["not_judged"]) == 1
+
+
+def test_a_branch_created_from_a_ref_fetched_during_the_step_is_noted_and_not_judged(make_layer, app_repo,
+                                                                                     monkeypatch) -> None:
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+
+    def meanwhile(_work: Path) -> None:
+        _fetched_commit(app_repo)
+        _git(app_repo, "branch", "docs/x", "origin/main")
+
+    _after_mock(monkeypatch, meanwhile)
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == [] and len(record["not_judged"]) == 1
+
+
+def test_a_fetched_branch_then_committed_to_in_a_worktree_that_is_gone_is_not_judged(make_layer, app_repo, monkeypatch,
+                                                                                     tmp_path) -> None:
+    _fetched_commit(app_repo)
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+    other = tmp_path / "gone-tree"
+
+    def meanwhile(_work: Path) -> None:
+        _git(app_repo, "branch", "docs/x", "origin/main")
+        _git(app_repo, "worktree", "add", "-q", str(other), "docs/x")
+        (other / "notes.md").write_text("x\n")
+        _git(other, "add", "notes.md")
+        _git(other, *WHO, "commit", "-qm", "notes")
+        _git(app_repo, "worktree", "remove", "--force", str(other))
+
+    _after_mock(monkeypatch, meanwhile)
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 0
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == [] and len(record["not_judged"]) == 1
+    assert "refs/heads/docs/x" in record["not_judged"][0]
+
+
+def test_a_branch_the_step_created_at_a_fetched_commit_it_visited_is_still_a_violation(make_layer, app_repo,
+                                                                                       monkeypatch) -> None:
+    _fetched_commit(app_repo)
+    layer = make_layer(_ir(BUILD_ONLY))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n"}})
+
+    def visit_and_branch(work: Path) -> None:
+        back = _git(work, "symbolic-ref", "--short", "HEAD")
+        _git(work, "checkout", "-q", "--detach", "origin/main")
+        _git(work, "branch", "extra")
+        _git(work, "checkout", "-q", back)
+
+    _after_mock(monkeypatch, visit_and_branch)
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID]) == 1
+    record = _record(layer, "build")["discipline"]
+    assert record["violations"] == ["ref-created"] and record["not_judged"] == []
