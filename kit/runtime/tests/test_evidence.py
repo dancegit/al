@@ -250,6 +250,71 @@ def test_narrowed_bun_row_is_proven_by_its_own_run(make_layer, app_repo, tmp_pat
     assert row["state"] == "proven" and row["passed"] == 1
 
 
+
+def test_a_narrowed_reuse_stub_proves_nothing(make_layer, app_repo, monkeypatch):
+    test_id = "tests/test_feature.py::test_feature"
+    rows = [_row(command=f"pytest -q -rA {test_id}", tests=[test_id])]
+    layer, state, stack = _setup(make_layer, app_repo, rows, unit="pytest -q")
+    current = affected.tree(layer, state, stack)
+    log = Path(layer.layer_dir) / "agents" / RUN / "checks" / "evidence-unit-C1.log"
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text(f"al: check unit not run: reused from evidence, same tree {current}\n"
+                   "al: it passed in evidence step evidence on the same tree\n"
+                   f"al: tree {current}\n")
+    monkeypatch.setattr(evidence, "_run_cmd", lambda *_args, **_kwargs: {
+        "exit": 0, "tree": current, "log": log.relative_to(layer.layer_dir).as_posix(), "outcome": "reused"})
+    (row,) = evidence.build_pack(layer, state, layer.adw(cf.ADW), stack)["rows"]
+    assert row["state"] == "not-run"
+    assert row["passed"] == 0
+    assert row["tests"] == {test_id: "not shown"}
+    assert "the narrowed log does not show its tests" in row["note"]
+
+
+ID_A = "tests/test_feature.py::test_a"
+ID_B = "tests/test_feature.py::test_b"
+
+
+def _counting_pytest(tmp_path, counter):
+    fake = tmp_path / "bin" / "pytest"
+    fake.parent.mkdir()
+    fake.write_text(f"echo run >> '{counter}'\n"
+                    'for arg in "$@"; do case "$arg" in -*) ;; *) echo "$arg PASSED" ;; esac; done\n'
+                    'echo "1 passed in 0.01s"\nexit 0\n')
+    return fake
+
+
+def test_narrowed_reuse_copies_the_source_output(make_layer, app_repo, tmp_path):
+    counter = tmp_path / "runs.txt"
+    fake = _counting_pytest(tmp_path, counter)
+    command = f"sh {fake} -q -rA {ID_A}"
+    rows = [_row(id="C1", command=command, tests=[ID_A]), _row(id="C2", command=command, tests=[ID_A])]
+    layer, state, stack = _setup(make_layer, app_repo, rows, unit=f"sh {fake} -q")
+    one, two = evidence.build_pack(layer, state, layer.adw(cf.ADW), stack)["rows"]
+    assert counter.read_text().count("run") == 1
+    assert [(e["phase"], e["outcome"]) for e in state.check_results] == [("evidence", "passed"), ("evidence", "reused")]
+    own = (Path(layer.layer_dir) / "agents" / RUN / "checks" / "evidence-unit-C2.log").read_text()
+    cited = (Path(layer.layer_dir) / two["log"]).read_text()
+    assert "PASSED" in own and ID_A in own and "not run" not in own
+    assert "PASSED" in cited and ID_A in cited
+    assert (one["state"], one["passed"]) == (two["state"], two["passed"]) == ("proven", 1)
+
+
+def test_narrowed_reuse_runs_when_no_log_shows_its_tests(make_layer, app_repo, tmp_path):
+    counter = tmp_path / "runs.txt"
+    fake = _counting_pytest(tmp_path, counter)
+    first, second = f"sh {fake} -q -rA {ID_A}", f"sh {fake} -q -rA {ID_B}"
+    rows = [_row(id="C1", command=first, tests=[ID_A]), _row(id="C2", command=second, tests=[ID_B])]
+    layer, state, stack = _setup(make_layer, app_repo, rows, unit=f"sh {fake} -q")
+    adw = layer.adw(cf.ADW)
+    evidence.build_pack(layer, state, adw, stack)
+    state.proof_plan["rows"][1].update(command=first, tests=[ID_A])
+    evidence.build_pack(layer, state, adw, stack)
+    state.proof_plan["rows"][1].update(command=second, tests=[ID_B])
+    row = evidence.build_pack(layer, state, adw, stack)["rows"][1]
+    assert counter.read_text().count("run") == 3
+    assert row["state"] == "proven" and row["tests"] == {ID_B: "named in log"}
+    assert f"{ID_B} PASSED" in (Path(layer.layer_dir) / row["log"]).read_text()
+
 def test_gap_classification_env_words_and_declarations(make_layer, app_repo):
     layer = ir.load(cf.converge_layer(make_layer))
     adw = layer.adw(cf.ADW)
