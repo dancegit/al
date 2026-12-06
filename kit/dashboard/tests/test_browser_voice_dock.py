@@ -4,14 +4,15 @@ picker when several layers declare voice, and the reason when voice is off. Same
 test_browser_voice.py (fake microphone, fake engines, the mock helper); skipped without Playwright or
 Chrome.
 
-With AL_DASHBOARD_SHOTS=<directory> it saves voice-dock-1280.png and voice-dock-390.png: the whole page
-with the dock open."""
+With AL_DASHBOARD_SHOTS=<directory> it saves voice-dock-1280.png, voice-dock-390.png and
+voice-dock-repo-1280.png: the whole page with the dock open."""
 from __future__ import annotations
 
 import pytest
 
 import start_layer
 import voice_fixtures
+import workspace_fixtures
 from test_browser import CHROME, open_, page, site  # noqa: F401 — fixtures of a layer without voice
 from test_browser_voice import REQUEST, SPEECH, Voice, helper_rules, pw, shots_dir, until, voice  # noqa: F401 — fixtures
 
@@ -113,6 +114,29 @@ def test_dock_stays_open_across_pages_and_shares_the_conversation(voice):
     page.click("#voice-button")
     page.wait_for_selector(DOCK_PANEL, timeout=15000)
     assert page.locator("#main .voice-panel").count() == 0
+
+
+def test_dock_follows_the_page_repository(voice, tmp_path):
+    ws = workspace_fixtures.build(tmp_path / "ws")
+    page = voice.open(1280, args=("--workspace", str(ws["fern"].parent), "--jobs-dir", str(tmp_path / "jobs")),
+                      route="/repo/fern", wait_panel=False)
+    voice_fixtures.helper_mock(voice.layer, voice_fixtures.DEFAULT_RULES)   # "scout" proposes a job
+    page.locator("#voice-button").wait_for(state="visible", timeout=10000)
+    open_dock(page)
+    page.wait_for_selector(DOCK_PANEL, timeout=15000)
+    page.evaluate("window.__dockPanel = document.querySelector('#voice-dock .voice-panel')")
+    voice.type_("what is running")
+    page.wait_for_selector(".voice-entry.voice-helper", timeout=30000)
+    conv = voice.running.server.model.conversations.items
+    talk = next(c for (_session, layer), c in conv.items() if layer == "talk")
+    assert talk.repo == "fern"                     # the page's repository, sent with the turn
+    goto(page, "/repo/quill")                       # a later selection, the dock open
+    assert page.evaluate("window.__dockPanel.isConnected") and not dock_hidden(page)
+    voice.type_("scout")
+    page.wait_for_selector(".voice-card", timeout=30000)
+    assert "quill" in page.locator(".voice-card").inner_text()
+    assert talk.repo == "quill"
+    page_shot(page, "voice-dock-repo-1280.png")
 
 
 def test_dock_keyboard(voice):
