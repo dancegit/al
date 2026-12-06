@@ -705,8 +705,9 @@ def _execute_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, A
     elif kind == "ship":
         if env_stack.read_only:
             raise StepFailed(str(step["name"]), "ship refused in read-only host environment")
-        from . import delivery, ship
+        from . import delivery, privacy, ship
 
+        privacy.before_ship(layer, state, step, env_stack)  # privacy-scan: what ship is about to push and post
         ship.ship(delivery.ship_layer(layer), state, adw, step, env_stack)  # #:pull-requests #f: ship sees no forge
         if getattr(layer, "delivery", None):  # the run delivers into a stage (see delivery.py)
             delivery.after_ship(layer, state)
