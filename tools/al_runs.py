@@ -11,8 +11,9 @@ through the layer's own runtime (adw_modules/forge.py); without it no network is
 `al settle` writes agents/<id>/settlement.json (--as shipped: shipped to a pull request or a branch,
 not merged yet; --by is the pull request's URL or the commit, and the run is listed as landed once
 git shows it) and removes the run's worktree (trees/<id>; the branch,
-agents/<id> and artefacts/<id> stay): exit 0 written, 2 bad use, 3 refused (the run is running, or --by
-names neither a run nor a commit), 4 no such run. A worktree that cannot be removed is said, not an error.
+agents/<id> and artefacts/<id> stay): exit 0 written, 2 bad use, 3 refused (the run is running, --by
+names neither a run nor a commit, or --as landed for a run that made no commits of its own past its
+start base, unless a person passes --allow-no-commits, which the settlement records), 4 no such run. A worktree that cannot be removed is said, not an error.
 
 `al runs LAYER prune --landed --older-than DAYS [--dry-run]` removes what finished runs leave behind,
 for runs in the landed or settled bucket that ended more than DAYS ago: the worktree, the podman
@@ -204,7 +205,8 @@ def list_runs(layer_dir: Path, view: str = "needs-you", as_json: bool = False, f
 
 # ---------------------------------------------------------------- settle
 
-def settle(layer_dir: Path, run: str, as_: str, by: str = "", note: str = "", who: str = "") -> int:
+def settle(layer_dir: Path, run: str, as_: str, by: str = "", note: str = "", who: str = "",
+           allow_no_commits: bool = False) -> int:
     d = kit()
     layer = _load(layer_dir)
     if not d.RUN_ID.match(run or "") or not (layer.path / "agents" / run / "state.json").is_file():
@@ -216,10 +218,10 @@ def settle(layer_dir: Path, run: str, as_: str, by: str = "", note: str = "", wh
     status = str(d.RunModel(layer, run, d.AggCache()).summary().get("status") or "unknown")
     try:
         record = d.write_settlement(layer.path, run, as_=as_, by=by or "", note=note or "", who=who, via="cli",
-                                    status=status, repo=repo)
+                                    status=status, repo=repo, allow_no_commits=allow_no_commits)
     except d.SettleError as exc:
         print(f"al settle: {exc}", file=sys.stderr)
-        return {"running": 3, "by": 3, "missing": 4}.get(exc.kind, 2)
+        return {"running": 3, "by": 3, "no-commits": 3, "missing": 4}.get(exc.kind, 2)
     print(f"settled {run} as {record['as']}" + (f" ({record['by']})" if record["by"] else "")
           + f" by {record['who']}: agents/{run}/{d.SETTLEMENT_FILE}")
     try:
@@ -345,7 +347,8 @@ def main(a: Any, al: Any) -> int:
     AL, SHOWN = al, str(a.layer)
     layer_dir = a.layer.resolve()
     if a.cmd == "settle":
-        return settle(layer_dir, a.run, a.as_, a.by or "", a.note or "", a.who or "")
+        return settle(layer_dir, a.run, a.as_, a.by or "", a.note or "", a.who or "",
+                      allow_no_commits=bool(getattr(a, "allow_no_commits", False)))
     if a.action == "prune":
         if not a.landed or a.older_than is None:
             print("usage: al runs LAYER prune --landed --older-than DAYS [--dry-run]", file=sys.stderr)

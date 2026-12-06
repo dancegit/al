@@ -3914,7 +3914,8 @@ def review_convergence(states: list[dict[str, Any]]) -> dict[str, Any]:
 
 class SettleError(ValueError):
     """A settlement that cannot be written: kind invalid (bad as / by / note / who), running (the run
-    is not finished) or by (by names neither a run nor a commit of the application repository)."""
+    is not finished), by (by names neither a run nor a commit of the application repository) or
+    no-commits (landed for a run that made no commits of its own)."""
 
     def __init__(self, message: str, kind: str = "invalid") -> None:
         super().__init__(message)
@@ -3953,7 +3954,7 @@ def read_settlement(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
     data = read_json(Path(layer_dir) / "agents" / run_id / SETTLEMENT_FILE)
     if not isinstance(data, dict) or data.get("as") not in SETTLE_KINDS:
         return None
-    keep = ("as", "by", "note", "who", "at", "via", "previous", "pruned")
+    keep = ("as", "by", "note", "who", "at", "via", "previous", "pruned", "no_commits", "override")
     return {k: data[k] for k in keep if k in data}
 
 
@@ -3997,24 +3998,41 @@ def check_settlement(as_: Any, by: Any, note: Any, who: Any) -> tuple[str, str, 
 
 
 def write_settlement(layer_dir: Path, run_id: str, *, as_: str, by: str = "", note: str = "", who: str = "",
-                     via: str, status: str, repo: Path | None = None) -> dict[str, Any]:
+                     via: str, status: str, repo: Path | None = None, allow_no_commits: bool = False) -> dict[str, Any]:
     """Write agents/<id>/settlement.json and return the record (the runtime writes the same format when
     an integration lands a run: adw_modules/integrate.py write_settlement; keep the two alike). Writing
     again replaces the record and keeps the earlier one under "previous" (one level). Nothing else of the run is
     touched here; its callers then give back the run's worktree (release_worktree). Refused
     (SettleError) for a run that is running or unknown, and when `by` is neither a run of the layer
-    nor a commit `git cat-file -e` finds in `repo` (`shipped` takes the pull request's URL instead)."""
+    nor a commit `git cat-file -e` finds in `repo` (`shipped` takes the pull request's URL instead).
+    `landed` is refused (kind no-commits, NO_COMMITS_WHY) for a run that made no commits of its own
+    past its start base (own_commits), unless a person passes `allow_no_commits`; the record of a run
+    with no commits says `no_commits`, and a landed one also `override`."""
     if not RUN_ID.match(run_id or "") or not (Path(layer_dir) / "agents" / run_id).is_dir():
         raise SettleError(f"no run {run_id}", "missing")
     if status in ("running", "unknown"):
         raise SettleError(f"run {run_id} is {status}: only a finished run can be settled", "running")
     as_, by, note, who = check_settlement(as_, by, note, who)
+    own = None
+    if repo is not None:
+        state = read_json(Path(layer_dir) / "agents" / run_id / "state.json")
+        state = state if isinstance(state, dict) else {}
+        ship = state.get("ship") if isinstance(state.get("ship"), dict) else {}
+        remote = state.get("remote") if isinstance(state.get("remote"), dict) else {}
+        own = own_commits(repo, str(state.get("branch") or ""), str(ship.get("commit") or ""),
+                          str(state.get("start_base") or remote.get("base") or ""))
+    if own == 0 and as_ == "landed" and not allow_no_commits:
+        raise SettleError(NO_COMMITS_WHY, "no-commits")
     if by and not SETTLE_URL.fullmatch(by):          # a shipped run's pull request is not looked up
         is_run = bool(RUN_ID.match(by)) and (Path(layer_dir) / "agents" / by / "state.json").is_file()
         if not is_run and not (repo is not None and safe_git(repo, "cat-file", "-e", f"{by}^{{commit}}",
                                                               timeout=LANDING_GIT_TIMEOUT) is not None):
             raise SettleError(f"by {by}: neither a run of this layer nor a commit of the application repository", "by")
     record: dict[str, Any] = {"as": as_, "by": by, "note": note, "who": who, "at": utc_stamp(), "via": via}
+    if own == 0:
+        record["no_commits"] = True
+        if as_ == "landed":
+            record["override"] = "landed with no commits"
     previous = read_settlement(layer_dir, run_id)
     if previous:
         record["previous"] = {k: v for k, v in previous.items() if k not in ("previous", "pruned")}
@@ -4310,6 +4328,38 @@ def _day(epoch: Any) -> str:
     return datetime.fromtimestamp(float(epoch), timezone.utc).strftime("%Y-%m-%d") if isinstance(epoch, (int, float)) else ""
 
 
+NO_COMMITS_WHY = "this run made no commits; settle it as abandoned or superseded?"
+
+
+def own_commits(repo: Path | None, branch: str, commit: str, start_base: str,
+                landing: Landing | None = None) -> int | None:
+    """How many commits of its own a run made past its start base: the recorded `start_base` when git
+    knows it, else the oldest reflog entry of refs/heads/<branch> when it says "branch: Created from"
+    (a sandboxed run's branch is made by update-ref at ship time, which is no creation point). Counted
+    on the tip's first-parent line without merges, so a merge that only brings the base in adds
+    nothing. None when it cannot tell (no repository, no tip, no base): unknown never refuses."""
+    if repo is None or not Path(repo).is_dir():
+        return None
+    landing = landing or Landing()
+    tip = landing.tip(repo, branch, commit)
+    if not tip:
+        return None
+    base = ""
+    if COMMIT_RX.fullmatch(start_base or "") and landing.git(repo, "cat-file", "-e", f"{start_base}^{{commit}}") is not None:
+        base = start_base
+    elif branch:
+        out = landing.git(repo, "reflog", "show", "--format=%H%x09%gs", f"refs/heads/{branch}") or ""
+        lines = [line for line in out.splitlines() if line.strip()]
+        if lines:
+            sha, _, subject = lines[-1].partition("\t")
+            if subject.startswith("branch: Created from") and COMMIT_RX.fullmatch(sha.strip()):
+                base = sha.strip()
+    if not base:
+        return None
+    count = landing.git(repo, "rev-list", "--count", "--first-parent", "--no-merges", tip, f"^{base}")
+    return int(count.strip()) if count and count.strip().isdigit() else None
+
+
 def settled_reason(record: dict[str, Any]) -> str:
     """"abandoned by Ada: the spec changed", "landed (c0ffee1) by al settle"."""
     text = str(record.get("as") or "settled") + (f" ({record['by']})" if record.get("by") else "")
@@ -4555,6 +4605,13 @@ def settle_evidence(layer: "Layer", summaries: list[dict[str, Any]], landing: La
     branch, commit = str(row.get("branch") or ""), str(row.get("commit") or "")
     target = str(row.get("target_branch") or run_target(layer.ir, None))
     if kind == "landed":
+        own = own_commits(repo, branch, commit, str(row.get("start_base") or ""), landing)
+        if own == 0:
+            tip = landing.tip(repo, branch, commit) if repo is not None else ""
+            return {"found": False, "as": "abandoned", "by": "", "note": "no commits", "no_commits": True,
+                    "offer": ["abandoned", "superseded"],
+                    "evidence": [NO_COMMITS_WHY, f"tip {tip[:7]} of {branch or 'the run'} is its start base: no commit of its own"],
+                    "why": NO_COMMITS_WHY}
         number = (row.get("pr") or {}).get("number")
         ask = (lambda n: pr_state(row, n)) if pr_state is not None and number else None
         result = landing.check(repo, branch, commit, target, pr=number, pr_state=ask)
@@ -5758,6 +5815,7 @@ class RunModel:
             # pull request, the branch its work goes to, a person's settlement, and the run it starts again
             "replaces": str(state.get("replaces") or "") if RUN_ID.match(str(state.get("replaces") or "")) else "",
             "branch": str(state.get("branch") or ""), "commit": str(ship.get("commit") or ""),
+            "start_base": str(state.get("start_base") or (remote or {}).get("base") or ""),
             "pr": {"number": pr.get("number"), "url": str(pr.get("url") or "")}
             if isinstance(pr.get("number"), int) and pr.get("number") > 0 else None,
             "target_branch": run_target(self.layer.ir, state),
@@ -7551,9 +7609,10 @@ class Model:
         try:
             record = write_settlement(layer.path, run_id, as_=request.get("as"), by=request.get("by") or "",
                                       note=request.get("note") or "", who=request.get("who") or "", via="dashboard",
-                                      status=status, repo=app_repo(layer.path, layer.ir))
+                                      status=status, repo=app_repo(layer.path, layer.ir),
+                                      allow_no_commits=request.get("allow_no_commits") is True)
         except SettleError as exc:
-            return (409 if exc.kind == "running" else 404 if exc.kind == "missing" else 400), {"error": str(exc)}
+            return (409 if exc.kind in ("running", "no-commits") else 404 if exc.kind == "missing" else 400), {"error": str(exc)}
         except OSError as exc:
             return 409, {"error": f"cannot write {SETTLEMENT_FILE}: {exc.strerror or exc}"}
         try:   # settling never fails because of a worktree
@@ -12463,7 +12522,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
-        keys = {"layer", "run", "as", "by", "note", "who"}
+        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits"}
         if isinstance(data, dict) and "undo" in data:   # {"layer", "run", "undo": true}: the settlement goes
             if set(data) != {"layer", "run", "undo"} or data["undo"] is not True or not isinstance(data.get("layer"), str) \
                     or not isinstance(data.get("run"), str):

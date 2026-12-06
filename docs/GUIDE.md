@@ -631,7 +631,18 @@ and al could not remove it; settling again keeps the earlier record under `previ
 settle form and the stand-in remove the worktree the same way, and so does an integration that lands a
 run. Undoing a settlement does not bring the worktree back: the branch is kept, so a run resumed later
 needs its worktree made again from the branch. Exit codes: 0 written, 2 bad use, 3 refused (the run is
-still running, or `--by` names neither a run nor a commit), 4 no such run.
+still running, `--by` names neither a run nor a commit, or `--as landed` for a run that made no
+commits), 4 no such run.
+
+**Landed needs a commit of the run's own.** A run that stopped before it built anything (failed at
+its plan, say) has a branch that is only its start base, a commit already on the target. al counts
+the run's own commits past that base (recorded as `start_base` when the run starts; for older runs,
+the point the branch was created from, in its reflog), on the branch's first-parent line without
+merge commits. With none, **Check if it has landed** proposes nothing and says "this run made no
+commits; settle it as abandoned or superseded?", and `al settle … --as landed` exits 3 with
+`al settle: this run made no commits; settle it as abandoned or superseded?`. A person who knows
+better passes `--allow-no-commits`; the settlement then records `"no_commits": true` and
+`"override": "landed with no commits"`. A run whose base cannot be found is settled as before.
 
 **Shipped, not merged yet.** `--as shipped` is for a run you shipped by hand to a pull request or a
 branch that nobody merged yet. It needs `--by`: the pull request's URL (`http://` or `https://`) or

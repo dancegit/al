@@ -250,6 +250,11 @@ replaced it** ask `GET /api/settle/evidence` and list what was compared ("tip 4b
 same change (equal patch-id) is a commit of main", "run c0000002 (passed, landed) names run f0000007 in
 its request", or what differs); when something was found they fill the Settle form in and the button
 reads "Settle as landed by 4b3cb6e". They only read: the write is the Settle button's `POST /api/settle`.
+A run with no commit of its own past its start base (`start_base` in `state.json`, else the branch's
+reflog creation point) is never proposed as landed: **Check if it has landed** says "this run made no
+commits; settle it as abandoned or superseded?", disables `landed` and selects `abandoned`, and
+`POST /api/settle` refuses `landed` for it with that message (409; the key `allow_no_commits: true`
+is the override `al settle --allow-no-commits` uses, and the record then says `no_commits` and `override`).
 When the layer's stand-in decider looked at a stopped run (`al decider`, `agents/<id>/decision.md`),
 the run's outcome shows a **Decision** block after "Why this stopped": a badge (`auto`, `suggested`,
 `answered: go` …, `not used`, `failed`), the decider's one-line summary, its mode, action, the step it
@@ -933,7 +938,7 @@ of the diff, `#:max-diff-lines`. On the dashboard:
 
 ### `POST /api/settle`
 
-`{layer, run, as: landed|superseded|abandoned|shipped, by, note, who}` passes the same guard as every write (a body
+`{layer, run, as: landed|superseded|abandoned|shipped, by, note, who, allow_no_commits}` passes the same guard as every write (a body
 of at most 4 KiB; refused with `--read-only`). Only those keys are accepted. `by` is empty, a run of the
 layer (8 hexadecimal characters with a `state.json`) or a commit (7 to 40 hexadecimal characters that `git
 cat-file -e` finds in the application repository). `shipped` (shipped to a pull request or a branch, not
