@@ -585,9 +585,20 @@ def _delivered_head(layer: Any, branch: str) -> str:
 
 
 def _push_stage(layer: Any, state: Any, remote: str) -> None:
-    """Push the stage branch the run was delivered into (#:pull-requests #f). Never fails the run:
-    the work is delivered locally, and the next delivery or the promotion pushes again."""
+    """Push the stage branch the run was delivered into (#:pull-requests #f). A refused push never
+    fails the run: the work is delivered locally, and the next delivery or the promotion pushes
+    again. Only the privacy gate does: what it refuses must not be pushed by a later run either."""
     branch = str(state.delivery.get("branch") or "")
+    from . import privacy
+
+    try:  # privacy-scan: a refusal fails the ship step; every other refused push stays a note
+        privacy.before_push(layer, state, "ship", repo=Path(layer.app_root), remote=remote,
+                            commit=f"refs/heads/{branch}", name=branch)
+    except StepFailed as exc:
+        state.delivery["pushed"] = {"remote": remote, "branch": branch, "commit": str(state.delivery.get("head") or ""),
+                                    "ok": False, "error": exc.reason[:300]}
+        state.save(layer.layer_dir)
+        raise
     try:
         result = _git(Path(layer.app_root), ["push", remote, f"refs/heads/{branch}:refs/heads/{branch}"])
         ok, error = result.returncode == 0, ("" if result.returncode == 0 else (result.stderr or result.stdout).strip())
@@ -728,6 +739,10 @@ def cycle_start(layer: Any, name: str | None = None, version: str | None = None,
             remote = _remote(layer)
             if not remote:
                 raise LayerError("--push needs a forge or (forge none #:remote …) to push to")
+            from . import privacy
+
+            privacy.before_push(layer, None, "cycle", repo=app, remote=remote, commit=commit, name=branch,
+                                fail=LayerError)
             _git(app, ["push", remote, f"refs/heads/{branch}:refs/heads/{branch}"], check=True)
             pushed = remote
         data["current"] = {**opened, "branch": branch, "from_commit": commit}
