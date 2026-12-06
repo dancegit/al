@@ -10835,6 +10835,95 @@ class Conversations:
         return next((c for c in list(self.items.values()) if c.id == cid), None)
 
 
+REPO_MATCH = 0.75   # the least difflib.SequenceMatcher ratio for a spoken repository name
+REPO_TIE = 0.02     # candidates within this of the best score are equally likely
+
+_SPOKEN_LEAD = ("the", "a", "my", "this", "that")
+_SPOKEN_TRAIL = ("repo", "repository", "project", "codebase", "one")
+
+
+def _spoken_key(text: str) -> str:
+    """A name as spoken or written, for matching: its lowercase words without a leading article and a
+    trailing "repo" ("the mail notifier app repo" and "mail-notifier-app" are both mailnotifierapp)."""
+    words = re.findall(r"[a-z0-9]+", str(text).lower())
+    while words and words[0] in _SPOKEN_LEAD:
+        words.pop(0)
+    while words and words[-1] in _SPOKEN_TRAIL:
+        words.pop()
+    return "".join(words)
+
+
+def _layer_codebase(layer: Layer) -> Path | None:
+    """The layer's codebase.root resolved against the layer (never AL_APP_ROOT: every layer of a container
+    dashboard would be the same application)."""
+    codebase = layer.ir.get("codebase") if isinstance(layer.ir.get("codebase"), dict) else {}
+    root = codebase.get("root")
+    return (Path(layer.path) / str(root)).resolve() if root else None
+
+
+def conversation_repo(model: Any, layer_key: str, repo: str = "", named: str = "") -> dict[str, Any]:
+    """The repository a conversation is about. Returns `{"entry": RepoEntry|None, "why": str, "candidates": [keys], "guessed": bool}`."""
+    out: dict[str, Any] = {"entry": None, "why": "", "candidates": [], "guessed": False}
+    ws = getattr(model, "workspace", None)
+    if ws is None:
+        out["why"] = "the dashboard scans no workspace (start it with --workspace)"
+        return out
+    entries = ws.as_list()
+    layers = list(getattr(model, "layers", {}).values())
+    if named:
+        wanted = _spoken_key(named)
+        scored: list[tuple[float, str, RepoEntry, bool]] = []
+        for e in entries:
+            real = os.path.realpath(e.path)
+            labels = [e.key, e.name]
+            for l in layers:
+                root = _layer_codebase(l)
+                if (root is not None and os.path.realpath(root) == real) or \
+                        (e.layer_dir is not None and os.path.realpath(l.path) == os.path.realpath(e.layer_dir)):
+                    labels += [l.key, l.name]
+            best, exact = 0.0, False
+            for label in labels:
+                key = _spoken_key(label)
+                if not key or not wanted:
+                    continue
+                ratio = difflib.SequenceMatcher(None, wanted, key).ratio()
+                best = max(best, ratio)
+                exact = exact or key == wanted
+            scored.append((best, e.key, e, exact))
+        scored.sort(key=lambda s: (-s[0], s[1]))
+        if not scored or scored[0][0] < REPO_MATCH:
+            out["why"] = (f"no repository in the workspace sounds like {named!r}; the repositories: "
+                          + (", ".join(e.key for e in entries[:10]) or "(none)"))
+            return out
+        top = [s for s in scored if s[0] >= scored[0][0] - REPO_TIE]
+        if len(top) > 1:
+            out["candidates"] = [s[1] for s in top]
+            out["why"] = "two repositories sound alike: " + " or ".join(out["candidates"])
+            return out
+        out["entry"], out["guessed"] = top[0][2], not top[0][3]
+        return out
+    if repo and ws.entry(repo) is not None:
+        out["entry"] = ws.entry(repo)
+        return out
+    layer = getattr(model, "layers", {}).get(layer_key)
+    if layer is None:
+        out["why"] = "this layer is no longer watched"
+        return out
+    root = _layer_codebase(layer)
+    if root is None:
+        out["why"] = "this layer names no codebase"
+        return out
+    real = os.path.realpath(root)
+    entry = next((e for e in entries if os.path.realpath(e.path) == real), None)
+    if entry is None:
+        same = [e for e in entries if e.name == root.name]
+        entry = same[0] if len(same) == 1 else None
+    if entry is None:
+        out["why"] = "this layer's codebase is not in the workspace"
+    out["entry"] = entry
+    return out
+
+
 # ============================================================================ helper
 
 class ToolRefused(Exception):
@@ -10914,10 +11003,21 @@ def _tool_startables(model: "Model", conv: Conversation, args: dict[str, Any]) -
 
 
 def _tool_repo_state(model: "Model", conv: Conversation, args: dict[str, Any]) -> dict[str, Any]:
-    entry = model.workspace.entry(conv.repo) if conv.repo and model.workspace else None
+    name = args.get("name")
+    if name is not None and (not isinstance(name, str) or not 1 <= len(name) <= 200):
+        raise ToolRefused("name is the repository the person named, as they said it")
+    r = conversation_repo(model, conv.layer, conv.repo, name or "")
+    if r["candidates"]:
+        c = r["candidates"]
+        return {"layer": conv.layer, "repo": None, "candidates": c,
+                "ask": f"Do you mean {', '.join(c[:-1])} or {c[-1]}?"}
+    entry = r["entry"]
     if entry is None:
-        return {"layer": conv.layer, "repo": None}
-    return {"layer": conv.layer, "repo": model.repo_view(entry)}
+        return {"layer": conv.layer, "repo": None, "reason": r["why"]}
+    out = {"layer": conv.layer, "repo": model.repo_view(entry)}
+    if r["guessed"]:
+        out["confirm"] = f"You mean {entry.key}?"
+    return out
 
 
 def _tool_queue(model: "Model", conv: Conversation, args: dict[str, Any]) -> dict[str, Any]:
@@ -10975,7 +11075,9 @@ HELPER_TOOLS: types.MappingProxyType = types.MappingProxyType({
                       _tool_run_documents),
     "startables": ("what can be started in this layer: workflows, commands, tiers, classes",
                    types.MappingProxyType({}), _tool_startables),
-    "repo_state": ("the selected repository's state and its layer", types.MappingProxyType({}), _tool_repo_state),
+    "repo_state": ("the repository this conversation is about (the page's selection, else the layer's own repository) "
+                   "and its state; with name, the workspace repository that sounds like what the person said",
+                   types.MappingProxyType({"name": "optional: the repository the person named, as heard"}), _tool_repo_state),
     "queue": ("runs waiting for a slot and the slot pools", types.MappingProxyType({}), _tool_queue),
     "needs_you": ("the runs that wait for a person, and why", types.MappingProxyType({}), _tool_needs_you),
     "propose": ("propose one action, complete or not; the dashboard asks for what is missing, reads it back, and "
@@ -11013,6 +11115,7 @@ Rules:
 - Ask back when the request is unclear.
 - You cannot start, stop or change anything. Never claim that something was done: only the person's yes does it.
 - Use the read-only tools below to look things up, one tool per answer.
+- Never ask the person to select a repository on the dashboard: the context names it. When they name one, call repo_state with name set to what they said; say its confirm when there is one, and when it returns candidates, read them back and ask which.
 - When the person asks for a change of state, call propose at once with only what they said: leave out the workflow, the run or the text they did not give. Never fill one in yourself; the dashboard asks the person for what is missing, reads the action back and asks for yes or no.
 Output contract: answer with exactly one JSON object and nothing else: {"say": "..."} or {"say": "...", "tool": "NAME", "args": {...}}."""
 
@@ -11030,8 +11133,9 @@ def helper_context(model: "Model", conv: Conversation) -> dict[str, Any]:
     for kind in ("start", "job", "resume", "answer", "stop", "approve-resume", "assign", "settle"):
         ok, why = approvable({"kind": kind}, model, layer)
         kinds[kind] = "approvable" if ok else f"not approvable: {why}"
+    r = conversation_repo(model, conv.layer, conv.repo)
     return {"layer": conv.layer, "layer_name": layer.name if layer else conv.layer,
-            "repository": conv.repo or "(none selected)", "actions": kinds}
+            "repository": r["entry"].key if r["entry"] is not None else f"(none: {r['why']})", "actions": kinds}
 
 
 def helper_prompt(conv: Conversation, tool_results: list[dict[str, Any]], context: dict[str, Any] | None = None,
@@ -11683,10 +11787,15 @@ def validate_action(model: "Model", layer: Layer, conv: Conversation, action: An
         name = action.get("action")
         if name not in HELPER_ACTIONS:
             return None, f"a job is one of {', '.join(HELPER_ACTIONS)}"
-        repo = action.get("repo") or conv.repo
-        if not isinstance(repo, str) or not repo or model.workspace is None or model.workspace.entry(repo) is None:
-            return None, "no such repository in the workspace (select one on the Repos view)"
-        return {"kind": "job", "repo": repo, "action": name}, ""
+        named = action.get("repo") or ""
+        if not isinstance(named, str) or len(named) > 200:
+            return None, "repo is the repository the person named, as they said it"
+        r = conversation_repo(model, layer.key, conv.repo, named)
+        if r["candidates"]:
+            return None, f"which repository: {' or '.join(r['candidates'])}? ask the person"
+        if r["entry"] is None:
+            return None, f"no such repository in the workspace ({r['why']})"
+        return {"kind": "job", "repo": r["entry"].key, "action": name}, ""
     if kind in RUN_KINDS:
         run = action.get("run")
         if not isinstance(run, str) or not RUN_ID.match(run) or not (layer.path / "agents" / run).is_dir():
@@ -11944,8 +12053,12 @@ def card_view(p: Proposal, model: Any) -> dict[str, Any]:
     target = action.get("target") or {}
     repo = action.get("repo") or ""
     if not repo and layer is not None:
-        root = (layer.ir.get("codebase") or {}).get("root") if isinstance(layer.ir.get("codebase"), dict) else ""
-        repo = Path(str(root)).name if root else layer.name
+        r = conversation_repo(model, p.layer)
+        if r["entry"] is not None:
+            repo = r["entry"].key
+        else:
+            root = (layer.ir.get("codebase") or {}).get("root") if isinstance(layer.ir.get("codebase"), dict) else ""
+            repo = Path(str(root)).name if root else layer.name
     return {"id": p.id, "state": p.state, "kind": action.get("kind"), "layer": p.layer,
             "workflow": target.get("name", "") if target.get("kind") == "workflow" else "",
             "command": target.get("name", "") if target.get("kind") == "command" else "",

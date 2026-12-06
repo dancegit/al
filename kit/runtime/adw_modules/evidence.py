@@ -235,11 +235,11 @@ def _pack_row(layer: Any, state: Any, adw: dict[str, Any], stack: Any, row: dict
             out["tests"] and any(seen == "skipped in log" for seen in out["tests"].values())):
         out["state"] = "skipped-only"
     elif narrowed and (out["passed"] == 0 or any(seen == "not shown" for seen in out["tests"].values())):
-        # a narrowed row is proven by its own run: a log with no passed test, or without a test the row names, proves nothing
+        # a narrowed row is proven by its own run: a log with no passed test, or without a test the row
+        # names, proves nothing; nor does a reuse stub (exit 0, no runner output)
         out["state"] = "not-run"
         missing = [test for test, seen in out["tests"].items() if seen == "not shown"]
-        out["note"] = ("the narrowed run's log shows no result for: " + ", ".join(missing) if missing
-                       else "the narrowed run's log shows no passed test")
+        out["note"] = "the narrowed log does not show its tests" + (": " + ", ".join(missing) if missing else "")
     elif empty or too_many:
         out["state"] = "files-missing"
         out["note"] = (f"too many proof files ({too_many})" if too_many
