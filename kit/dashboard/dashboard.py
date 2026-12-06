@@ -5342,9 +5342,10 @@ class RunModel:
     """Builds the summary and the detail of one run from its files."""
 
     def __init__(self, layer: Layer, run_id: str, aggs: AggCache, now: Callable[[], float] = time.time,
-                 can_see_pids: bool = True) -> None:
+                 can_see_pids: bool = True, may_mark: bool = True) -> None:
         self.layer, self.id, self.aggs, self.now = layer, run_id, aggs, now
         self.can_see_pids = can_see_pids
+        self.may_mark = may_mark
         self.files = RunFiles(layer, run_id)
 
     def _short(self, state: dict[str, Any] | None) -> Shortener:
@@ -5352,7 +5353,7 @@ class RunModel:
 
     def collect(self) -> dict[str, Any]:
         state, problem = load_state(self.files)
-        if self.can_see_pids and isinstance(state, dict) and state.get("status") == "running":
+        if self.can_see_pids and self.may_mark and isinstance(state, dict) and state.get("status") == "running":
             state = mark_vanished(self.layer.path, self.id) or state   # a vanished run is written failed
         facts = runlog_facts(self.files.dir / "run.log")
         events = load_events(self.files.dir / EVENTS_FILE)
@@ -7206,7 +7207,7 @@ class Model:
             for key, run_id, _basis in ask:
                 signature = RunFiles(layer, run_id).signature(deep=False)
                 try:
-                    fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary(
+                    fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary(
                         self._extras(layer, run_id))
                 except Exception:  # noqa: BLE001 — the watcher's next tick reads it
                     continue
@@ -7404,7 +7405,7 @@ class Model:
         if not (layer.path / "agents" / run_id).is_dir():
             return
         try:
-            fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary(
+            fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary(
                 self._extras(layer, run_id))
         except Exception:  # noqa: BLE001 — the watcher reads it again on its next tick
             return
@@ -7543,7 +7544,7 @@ class Model:
         if not isinstance(run_id, str) or not RUN_ID.match(run_id) or not (layer.path / "agents" / run_id).is_dir():
             return 404, {"error": "unknown run"}
         key = f"{layer_key}/{run_id}"
-        model = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container)
+        model = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only)
         with self.lock:
             summary = self.summaries.get(key)
         status = str((summary or model.summary()).get("status") or "unknown")
@@ -7585,7 +7586,7 @@ class Model:
             known = {s["id"]: s for s in self.summaries.values() if s["layer"] == layer.key}
         for run_id in self.run_ids(layer):
             if run_id not in known:
-                known[run_id] = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary()
+                known[run_id] = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary()
         return list(known.values())
 
     def _reread(self, layer: Layer, run_ids: Iterable[str]) -> None:
@@ -7595,7 +7596,7 @@ class Model:
                 continue
             key = f"{layer.key}/{run_id}"
             try:
-                fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary(
+                fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary(
                     self._extras(layer, run_id))
             except Exception:  # noqa: BLE001 — the watcher's next tick reads it
                 continue
@@ -7881,7 +7882,7 @@ class Model:
         with self.lock:
             summary = self.summaries.get(key)
         if not summary or summary.get("status") in ("running", "unknown"):   # seen before its state.json was written, or the watcher's read is behind the files: read it now
-            summary = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary()
+            summary = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary()
         held = run_holder(layer.path, run_id)
         if held:
             return None, 409, f"run {run_id} is still held by its process {held.get('pid')}: it is left to that process"
@@ -8093,7 +8094,7 @@ class Model:
                         continue  # nothing on disk changed; elapsed time is computed by the page
                     self.liveness_checked[key] = now   # silent for a while: has its process died?
                 try:
-                    fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).summary(
+                    fresh = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).summary(
                         self._extras(layer, run_id))
                 except Exception as exc:  # one broken run must never stop the watcher
                     fresh = {"key": key, "layer": layer.key, "id": run_id, "status": "unknown", "adw": "?",
@@ -8204,7 +8205,7 @@ class Model:
         if cached and cached[0] == sig and cached[1]["summary"]["status"] != "running":
             return self._with_request_states(layer, {**cached[1], "summary": self._decorated(cached[1]["summary"]),
                                                      "standin": self.run_standin(layer, cached[1]["summary"])})
-        detail = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container).detail()
+        detail = RunModel(layer, run_id, self.aggs, can_see_pids=not self.in_container, may_mark=not self.read_only).detail()
         if len(self.detail_cache) > 64:
             self.detail_cache.clear()
         self.detail_cache[key] = (sig, detail)
@@ -10792,7 +10793,7 @@ def _run_summary_of(model: "Model", layer: Layer, run_id: str) -> dict[str, Any]
     with model.lock:
         summary = model.summaries.get(f"{layer.key}/{run_id}")
     if summary is None:
-        summary = RunModel(layer, run_id, model.aggs, can_see_pids=not model.in_container).summary()
+        summary = RunModel(layer, run_id, model.aggs, can_see_pids=not model.in_container, may_mark=not model.read_only).summary()
     return summary
 
 

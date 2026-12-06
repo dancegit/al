@@ -1,8 +1,9 @@
 """The dashboard's twin of the runtime's state.mark_vanished (dashboard.mark_vanished): a run whose
 process vanished and that nobody holds is written failed at its step, with the reason and a run.end
 event, by the snapshot and by the `al runs` summary path (RunModel.collect); a live, fresh, foreign,
-containerised or unprobeable run is never written. fixtures_events.e1000003 is a died run of this
-host (exited pid, step build running, heartbeat 300 s old, no run.lock)."""
+containerised or unprobeable run, or one seen by a read-only dashboard, is never written.
+fixtures_events.e1000003 is a died run of this host (exited pid, step build running, heartbeat 300 s
+old, no run.lock)."""
 from __future__ import annotations
 
 import json
@@ -106,6 +107,21 @@ def test_a_dashboard_in_a_container_never_writes(ev):
     before = _state_path(ev).read_bytes()
     assert _summary(ev, can_see_pids=False)["status"] != "failed"
     assert _state_path(ev).read_bytes() == before
+
+
+def test_a_read_only_dashboard_never_writes(ev):
+    _quiet(ev)
+    state_before = _state_path(ev).read_bytes()
+    events_before = (ev["agents"] / RUN / "events.jsonl").read_bytes()
+    model = dashboard.Model([ev["layer"]], [], read_only=True)
+    model.discover()
+    model.tick()
+    assert model.summaries[f"events-shop/{RUN}"]["status"] == "died"
+    assert _state_path(ev).read_bytes() == state_before
+    assert (ev["agents"] / RUN / "events.jsonl").read_bytes() == events_before
+    assert _summary(ev, may_mark=False)["status"] == "died"
+    assert _state_path(ev).read_bytes() == state_before
+    assert (ev["agents"] / RUN / "events.jsonl").read_bytes() == events_before
 
 
 def test_an_impossible_lock_probe_writes_nothing(ev, monkeypatch):
