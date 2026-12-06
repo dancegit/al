@@ -2432,7 +2432,8 @@ def _start_patch_run(layer: Any, change: Change, comment: str, revert_sha: str, 
               f"{revert_sha}: start with `git revert {revert_sha}`, then address the comment.")
     try:
         result = launch.start(layer, launch.Target("workflow", change.adw, ""), prompt,
-                              request_key=f"promotion-{promotion_id}-{change.id}", klass="patch")
+                              request_key=f"promotion-{promotion_id}-{change.id}", klass="patch",
+                              via="promotion patch run")
     except Exception as exc:  # noqa: BLE001 — the revert stands; the patch run is a courtesy to the team
         return {"run_id": "", "status": "error", "error": str(exc)[:300]}
     return {"run_id": str(result.get("run_id") or ""), "status": str(result.get("status") or "")}
