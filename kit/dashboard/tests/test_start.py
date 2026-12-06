@@ -213,7 +213,11 @@ def test_double_start_guard_asks_then_starts_when_confirmed(site):
     status, asked = post(running, again)
     assert status == 409 and asked["confirm"] == "duplicate" and asked["previous"] == first["run_id"]
     assert first["run_id"] in asked["message"] and len(run_dirs(layers["notes"])) == 1
-    status, confirmed = post(running, {**again, "confirm_duplicate": True})
+    status, refused = post(running, {**again, "confirm_duplicate": True})
+    # the request has a run already (launch.request_guard): the page asks again, for Start anyway
+    assert status == 409 and refused["confirm"] == "again" and first["run_id"] in refused["message"]
+    assert len(run_dirs(layers["notes"])) == 1
+    status, confirmed = post(running, {**again, "confirm_duplicate": True, "confirm_again": True})
     assert status == 202 and confirmed["run_id"] != first["run_id"]
     for run_id in (first["run_id"], confirmed["run_id"]):
         wait_state(layers["notes"], run_id)

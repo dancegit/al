@@ -340,7 +340,9 @@ def test_bulk_order(make_layer, app_repo):
                     title="Add a till")
     handed_over_run(layer, app_repo, "f0000005", {"stock.py": "def total(items, rebate=0):\n    return sum(items)\n"},
                     title="Give stock a rebate")
-    handed_over_run(layer, app_repo, "f0000004", title="Give stock a discount")
+    # another request than RUN's (whose text is "Give stock a discount"): one request with an open run is a
+    # duplicate (launch.request_guard), and this test is about the order of different requests
+    handed_over_run(layer, app_repo, "f0000004", title="Give stock a discount code")
     handed_over_run(layer, app_repo, "f0000006", {"lamp.py": "LAMP = 1\n"}, reasons=("class-not-allowed:feature",),
                     title="Add a lamp")
     handed_over_run(layer, app_repo, "f0000007", {"rack.py": "RACK = 1\n"}, reasons=("review-failed",), rejected=True,

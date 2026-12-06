@@ -8,15 +8,25 @@ like any run and never shipping; see single_command_adw). `start()`:
   1. checks the request key, the target against the compiled layer, the class and the tier overrides;
   2. returns the run of a request key it has seen before instead of starting a second one;
   3. asks for a confirmation when the same request started less than DUPLICATE_SECONDS ago, or when
-     the workflow ships (merges or deploys) without a person;
+     the workflow ships (merges or deploys) without a person, and refuses a request that has a run
+     already (request_guard: the same target and request.md text, found by a scan of agents/*/state.json)
+     unless `again`: a fresh start is refused while any run of the request exists (it names the newest
+     attempt to start again instead); a start-again (`replaces`) only of the newest attempt, and only
+     while no other run of the request is open (running, waiting, handed-over) or landed;
   4. refuses when the layer's day limit or usage threshold is reached;
   5. optionally logs the request as a forge issue: "trigger" leaves the start to the layer's own
      issue trigger, "start" opens the issue with a claim marker so no trigger starts it again;
   6. reserves the run id, writes the prompt to agents/<id>/request.md (never onto a command line),
      records the request key in agents/starts.json and launches the layer's own script.
 
+agents/starts.json: {"version": 1, "starts": {REQUEST_KEY: {run_id, target, prompt_sha, at, issue, by:
+cli | dashboard | assign | decider | batch (BYS), who (the person or actor, at most 80 characters), via
+(which action, e.g. "al run", "start", "start-again", "assign give --by decider"), again: true only
+when the request guard was overridden}}}; entries older than LEDGER_DAYS are dropped.
+
 A start may name the run it starts again (`replaces`, "Start again" on the dashboard, `al run
---replaces`): that run must exist, a recent duplicate of it needs no confirmation, and the new run
+--replaces`): that run must exist and be the newest attempt of its request, neither open nor landed,
+a recent duplicate of it needs no confirmation, and the new run
 records `replaces` (in its skeleton state and through the runner's --replaces), so the old run reads
 as replaced by the new one.
 
@@ -62,8 +72,11 @@ SLASH_RE = re.compile(r"^\s*/(\S+)(?:\s+(.*))?$", re.DOTALL)   # /NAME, then the
 ISSUE_MODES = ("none", "start", "trigger")
 DECIDER_MODES = ("off", "suggest", "auto")   # decide.MODES: the stand-in's mode for one run (--decider)
 TITLE_CHARS = 80
-EXIT = {"started": 0, "issue-created": 0, "error": 1, "invalid": 2, "refused": 3,
+EXIT = {"started": 0, "issue-created": 0, "error": 1, "invalid": 2, "refused": 3, "duplicate": 3,
         "confirm-duplicate": 4, "confirm-ships": 4, "resumed": 0, "stopping": 0}
+BYS = ("cli", "dashboard", "assign", "decider", "batch")   # who starts: the ledger's `by`
+OPEN = ("running", "waiting", "handed-over")               # a run of a request that is still under way
+WHO_CHARS = 80
 RUN_ID_RE = re.compile(r"^[0-9a-fA-F]{8}$")
 ANSWER_FILE = "answer.md"          # steps.ANSWER_FILE: a person's answer to a waiting run
 MAX_ANSWER = 8 * 1024              # bytes of UTF-8
@@ -210,6 +223,111 @@ def prompt_sha(prompt: str) -> str:
     return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
 
 
+# ---------------------------------------------------------------- the request guard
+
+def _read_json(path: Path) -> Any:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def request_text(layer_dir: Path, run_id: str, state: Any) -> str:
+    """The request a run was started with: agents/<id>/request.md, else the state's prompt (both
+    stripped). request.md is the original; state.prompt can carry an appended "## Given to an agent"
+    or "## Decision" section. `state` is the state.json dict or an ADWState."""
+    try:
+        text = (state_module.run_dir(layer_dir, run_id) / REQUEST_FILE).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    if text:
+        return text
+    prompt = state.get("prompt") if isinstance(state, dict) else getattr(state, "prompt", "")
+    return str(prompt or "").strip()
+
+
+def request_runs(layer: Any, adw: str, digest: str) -> list[dict[str, Any]]:
+    """Every run of the layer with this ADW (Target.adw) and request (prompt_sha of request_text), as
+    {run_id, status, started, replaces, settled_as, settled_by}, sorted by started, then run id. A
+    scan of agents/*/state.json, not the ledger: the ledger forgets after LEDGER_DAYS and never sees
+    a trigger-started run. Runs whose state cannot be read are skipped."""
+    layer_dir = Path(layer.layer_dir)
+    found: list[dict[str, Any]] = []
+    for path in sorted((layer_dir / "agents").glob("*/state.json")):
+        run_id = path.parent.name
+        state = _read_json(path)
+        if not isinstance(state, dict) or str(state.get("adw") or "") != adw:
+            continue
+        if prompt_sha(request_text(layer_dir, run_id, state)) != digest:
+            continue
+        found.append(_run_item(layer_dir, run_id, state))
+    return sorted(found, key=lambda r: (r["started"], r["run_id"]))
+
+
+def _run_item(layer_dir: Path, run_id: str, state: dict[str, Any]) -> dict[str, Any]:
+    settlement = _read_json(state_module.run_dir(layer_dir, run_id) / "settlement.json")
+    settlement = settlement if isinstance(settlement, dict) else {}
+    return {"run_id": run_id, "status": str(state.get("status") or ""), "started": str(state.get("started") or ""),
+            "replaces": str(state.get("replaces") or ""), "settled_as": str(settlement.get("as") or ""),
+            "settled_by": str(settlement.get("by") or "")}
+
+
+def _standing(item: dict[str, Any]) -> str:
+    """landed | open | superseded | abandoned | failed (or the status itself) of a request_runs item."""
+    settled = item.get("settled_as") or ""
+    if settled in ("landed", "shipped") or item.get("status") == "passed":
+        return "landed"
+    if settled:
+        return settled
+    if item.get("status") in OPEN:
+        return "open"
+    if item.get("status") in ("failed", "died", "lost"):
+        return "failed"
+    return str(item.get("status") or "")
+
+
+def _describe(item: dict[str, Any]) -> str:
+    """`run a0000001 (handed-over, settled landed by abc1234)`."""
+    words = str(item.get("status") or "unknown")
+    if item.get("settled_as"):
+        words += f", settled {item['settled_as']}" + (f" by {item['settled_by']}" if item.get("settled_by") else "")
+    return f"run {item['run_id']} ({words})"
+
+
+def request_guard(layer: Any, target_adw: str, digest: str, replaces: str = "") -> dict[str, Any] | None:
+    """None when a start of this request may go on, else {"previous", "newest", "message"}. A run of
+    the request (other than `replaces`) that is open or landed refuses; a start-again (`replaces`) of
+    a run that is not the newest attempt refuses; a fresh start (no `replaces`) of a request that has
+    any run refuses and points at starting its newest attempt again."""
+    runs = request_runs(layer, target_adw, digest)
+    others = [r for r in runs if r["run_id"] != replaces]
+    if not others:
+        return None
+    newest = max(others, key=lambda r: (r["started"], r["run_id"]))
+    held = [r for r in others if _standing(r) in ("open", "landed")]
+    if held:
+        first = held[0]
+        return {"previous": first["run_id"], "newest": newest["run_id"],
+                "message": f"the same request has {_describe(first)}"}
+    if replaces:
+        replaced = next((r for r in runs if r["run_id"] == replaces), None)
+        since = replaced["started"] if replaced else ""
+        newer = [r for r in others if r["replaces"] == replaces or (since and r["started"] > since)]
+        if newer:
+            last = max(newer, key=lambda r: (r["started"], r["run_id"]))
+            return {"previous": replaces, "newest": last["run_id"],
+                    "message": (f"run {replaces} is not the newest attempt of this request: "
+                                f"start run {last['run_id']} again instead")}
+        return None
+    return {"previous": newest["run_id"], "newest": newest["run_id"],
+            "message": (f"the same request has {_describe(newest)}: start run {newest['run_id']} again instead "
+                        f"(Start again, or `al run … --replaces {newest['run_id']}`)")}
+
+
+def _clip(text: Any) -> str:
+    return "".join(c for c in str(text or "") if c.isprintable())[:WHO_CHARS]
+
+
 # ---------------------------------------------------------------- start
 
 def _spawn(argv: list[str], **popen: Any) -> subprocess.Popen:
@@ -274,18 +392,25 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
           confirm_duplicate: bool = False, confirm_ships: bool = False, dry_run: bool = False,
           detach: bool = True, spawn: Callable[..., Any] = _spawn, forge: Any = None,
           replaces: str = "", decider: str = "", testing: str | None = None, approvals: Iterable[str] = (),
-          approved_by: str = "", on: str | None = None) -> dict[str, Any]:
+          approved_by: str = "", on: str | None = None, by: str = "cli", who: str = "", via: str = "",
+          again: bool = False) -> dict[str, Any]:
     """Start `target` with `prompt` once per `request_key`; see the module docstring. `models` are
     TIER=MODEL_ID strings; `replaces` is the run this one starts again; `decider` is the stand-in's
     mode for this run (`--decider MODE`), "" for the layer's; `testing` the depth of this run's checks
     (light|standard|heavy or smoke|targeted|full; None = the layer's); `approvals` are decisions a person
     pre-approves for a workflow run (approvals.py), given by `approved_by`. Returns {"status": started | issue-created | confirm-duplicate |
-    confirm-ships | refused | invalid | error, …}; EXIT maps the status to an exit code. `on` names
-    the host of the layer's (placement …) the run executes on; without it the scheduler picks one."""
+    confirm-ships | duplicate | refused | invalid | error, …}; EXIT maps the status to an exit code. `on` names
+    the host of the layer's (placement …) the run executes on; without it the scheduler picks one.
+    `by` (BYS), `who` and `via` say who started it and how (recorded in agents/starts.json); `again`
+    overrides the request guard (and the DUPLICATE_SECONDS window) and is recorded too."""
     model_list = [str(m) for m in models]
     layer_dir = Path(layer.layer_dir)
     shown = {"kind": target.kind, "name": target.name}
     base = {"layer": layer.name, "target": shown}
+    if by not in BYS:
+        return _result("invalid", error=f"by: one of {', '.join(BYS)}", **base)
+    who, via, again = _clip(who), _clip(via), bool(again)
+    actor = {"by": by, "who": who, "via": via, **({"again": True} if again else {})}
     try:
         adw, over = _check(layer, target, prompt, request_key, klass, model_set or None, model_list, issue,
                            str(decider or ""))
@@ -327,7 +452,7 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
             return _result(status, run_id=seen.get("run_id") or "", issue=seen.get("issue"), existing=True,
                            queued="", **base)
         now = time.time()
-        if not confirm_duplicate:
+        if not (confirm_duplicate or again):
             recent = [v for v in starts.values() if v.get("target") == label and v.get("prompt_sha") == digest
                       and now - float(v.get("at") or 0) < DUPLICATE_SECONDS
                       and not (replaces and v.get("run_id") == replaces)]   # starting that run again is the point
@@ -337,6 +462,18 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
                 what = f"run {last['run_id']}" if last.get("run_id") else "an issue for the trigger"
                 return _result("confirm-duplicate", previous=last.get("run_id") or "", message=(
                     f"the same request to {target.label} started {what} {ago} s ago"), **base)
+        if not again:
+            refusal = request_guard(layer, target.adw, digest, replaces)
+            if refusal:
+                return _result("duplicate", previous=refusal["previous"], newest=refusal["newest"],
+                               message=refusal["message"], **base)
+            if replaces:
+                state = _read_json(state_module.run_dir(layer_dir, replaces) / "state.json")
+                own = _run_item(layer_dir, replaces, state if isinstance(state, dict) else {})
+                standing = _standing(own)
+                if standing in ("open", "landed"):
+                    return _result("duplicate", previous=replaces, newest=replaces,
+                                   message=f"{_describe(own)} is {standing}: it is not started again", **base)
         ships = ships_unattended(layer, adw) if target.kind == "workflow" else ""
         if ships and not confirm_ships:
             verb = "merges" if ships == "merge" else "deploys"
@@ -358,7 +495,8 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
                 created = client.create_issue(issue_title(prompt), f"{prompt}\n\n{keyword}: {target.name}", labels)
             except Exception as exc:  # the forge's own failure (ForgeError, HTTP): nothing was started
                 return _result("error", error=f"creating the issue failed: {exc}", **base)
-            starts[request_key] = {"run_id": "", "target": label, "prompt_sha": digest, "at": now, "issue": created}
+            starts[request_key] = {"run_id": "", "target": label, "prompt_sha": digest, "at": now, "issue": created,
+                                **actor}
             _save_ledger(layer, starts, now)
             return _result("issue-created", run_id="", issue=created, existing=False, queued="",
                            message="the layer's trigger will start it", **base)
@@ -380,7 +518,8 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
                 request.unlink(missing_ok=True)
                 run.rmdir()
                 return _result("error", error=f"creating the issue failed: {exc}", **base)
-        starts[request_key] = {"run_id": run_id, "target": label, "prompt_sha": digest, "at": now, "issue": created}
+        starts[request_key] = {"run_id": run_id, "target": label, "prompt_sha": digest, "at": now, "issue": created,
+                                **actor}
         _save_ledger(layer, starts, now)
         # what a reader sees until the run writes its own state: running, without a process to
         # check, so a launch that never comes up shows as died (and launch.log says why)

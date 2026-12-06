@@ -196,7 +196,11 @@ def test_identical_prompt_within_the_window_asks_for_confirmation(layer):
     assert other["status"] == "started"
     confirmed = start(layer, "/plan-build add a flag", spawn=spawn, request_key="key-0002-abcdef",
                       confirm_duplicate=True)
-    assert confirmed["status"] == "started" and confirmed["run_id"] != first["run_id"] and len(spawn.calls) == 3
+    # the first run is open (its skeleton is running): the request guard refuses a second one
+    assert confirmed["status"] == "duplicate" and first["run_id"] in confirmed["message"] and len(spawn.calls) == 2
+    again = start(layer, "/plan-build add a flag", spawn=spawn, request_key="key-0002-abcdef",
+                  confirm_duplicate=True, again=True)
+    assert again["status"] == "started" and again["run_id"] != first["run_id"] and len(spawn.calls) == 3
 
 
 def test_unattended_shipping_workflow_needs_confirmation(layer):
