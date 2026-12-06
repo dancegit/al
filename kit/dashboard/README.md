@@ -549,8 +549,9 @@ A layer with stages (`(delivery …)` or `(stage …)`) has promotions (`al prom
 A layer that declares `(voice kokoro)` (with `#:dashboard-helper`, the default) gets a voice helper panel on
 its layer page and on the panel of a repository whose layer is watched. It is reached from every page
 through the microphone button in the top bar (key `v`), which opens it in a dock that stays open across
-pages. The dock talks to the layer's conversation (no repository), the same as the layer page; with several
-voice layers it has a layer picker (the page's layer first, then the last one chosen). While the dock is
+pages. The dock talks to the layer's conversation, the same as the layer page; its repository is the page's (a
+repository's page or the Repos view's selection, read on every turn), else the layer's own repository (its
+codebase root in the workspace). With several voice layers it has a layer picker (the page's layer first, then the last one chosen). While the dock is
 open the in-page panels stand back, so one panel holds the microphone; Escape with the focus in the dock
 closes it, and closing it closes the microphone; when voice is off for the layer the dock says why. The
 person speaks (hold to talk, or
@@ -590,7 +591,9 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   `needs_you`, `propose`); it cannot read files, run processes or write. Recognised speech is quoted to it
   as data. `needs_you` lists the layer's runs under Needs you, with why and what comes next. Read-only
   questions ("what is running", "what needs me", "what did run X do") are answered at once: no question,
-  no card.
+  no card. `repo_state` with a `name` matches what the person said against the workspace's repositories,
+  layers and codebase roots, tolerant of misheard words. It returns a `confirm` ("You mean X?"), or the
+  candidates when two are equally likely. The helper never asks the person to select a repository.
 - **Conversation.** A small state machine per conversation (`Dialogue`: `idle`, `clarify`, `confirm`) drives
   every change of state; the server words every question and every read-back, never the agent.
   - *Clarify.* The agent's `propose` takes a **partial** action (only what the person said). The server
@@ -1527,8 +1530,9 @@ Clear transcript button. It saves `voice-talk-clarify-1280.png`, `voice-talk-rea
 `voice-talk-done-1280.png`, `voice-talk-cancelled-1280.png` and `voice-talk-declined-1280.png`.
 `tests/test_browser_voice_dock.py` (same harness) checks the top bar's
 voice button and its dock: open from any page, kept across pages with one live panel, the keys `v` and
-Escape, the microphone closed with the dock, the layer picker, the reason when voice is off and no button
-without a voice layer; it saves `voice-dock-{1280,390}.png`. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
+Escape, the microphone closed with the dock, the layer picker, the reason when voice is off, no button
+without a voice layer, and that the dock follows the page's repository (a selection made while it is open
+reaches the next turn); it saves `voice-dock-{1280,390}.png` and `voice-dock-repo-1280.png`. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
 `AL_VOICE_REAL=1` and the models set up) runs the same flow with the real engines.
 `tests/testing_fixtures.py` builds a layer with targeted testing as code (`build_testing_site`: the layer
 of `tests/start_layer.py` with a `testing` IR, commands with narrower forms, the sprint, six runs: targeted,
