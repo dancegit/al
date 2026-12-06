@@ -1088,6 +1088,9 @@ def stopped_runs(layer: Any) -> list[str]:
     states: dict[str, dict[str, Any]] = {}
     for path in sorted((Path(layer.layer_dir) / "agents").glob("*/state.json")):
         data = integrate._read_json(path)
+        if (isinstance(data, dict) and data.get("status") == "running"
+                and state_module.mark_vanished(layer.layer_dir, path.parent.name) == "dead"):
+            data = integrate._read_json(path)   # the run's process vanished: it is now failed at its step
         if isinstance(data, dict) and data.get("adw_id"):
             states[path.parent.name] = data
     replaced = {str(data.get("replaces")) for data in states.values() if data.get("replaces")}

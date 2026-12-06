@@ -971,6 +971,8 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
 
     job = item.get("job") if isinstance(item.get("job"), dict) else None
     try:
+        if job is None:   # a run whose process vanished is judged as the failed run it is
+            state_module.mark_vanished(layer.layer_dir, str(item.get("run") or ""))
         state = _job_state(layer, item) if job is not None else state_module.load(layer.layer_dir, str(item.get("run") or ""))
         adw = _adw_of(layer, state)
         scope_ = scope(layer, None if job is not None else (state.decider or None))
