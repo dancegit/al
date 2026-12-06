@@ -34,6 +34,8 @@ ADW_ID: ${adw_id}
 3. If it passed and commands remain, continue with the next one; otherwise stop.
 4. Emit the results.
 
+{{long_commands}}
+
 ## Validation Commands
 
 {{validation_commands}}

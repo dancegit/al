@@ -115,8 +115,9 @@ scout: running 3 detected command(s) once in a throwaway worktree (600s each at 
 A command that failed, timed out (`timed out after 600s`) or did not run stays `UNVERIFIED`, with the
 reason; its output is in `~/code/myapp.al/agents/scout/<name>.log`. Then the same command hands
 `meta/commands/scout-codebase.md` to the agent CLI (`claude`), which reads your CI files for work classes
-and artefacts and completes `LLM.txt` (it runs without your personal setup and may write only in the layer
-folder: see step 4). `--agent mock` skips that part. `LLM.txt` is rewritten only while it is still the
+and artefacts and completes `LLM.txt` (it runs without your personal setup, may read al's `meta/` and your
+repository, run a fixed set of read-only commands, and write only in the layer folder: see step 4). A lost
+API connection is retried twice. `--agent mock` skips that part. `LLM.txt` is rewritten only while it is still the
 untouched draft; one you or the agent completed is kept.
 
 To complete it by hand instead, an LLM reads your repository, and must cite a file for every command it
@@ -272,6 +273,12 @@ The agents al starts (the scout agent of step 2, the author, and the workflow `a
 without your account's personal setup: no user settings, hooks, `CLAUDE.md`, plugins or MCP servers (a
 clean `CLAUDE_CONFIG_DIR` that holds only a link to your credentials file, `--setting-sources project`,
 `--strict-mcp-config`), and the scout and author agents may edit and write only inside the layer folder.
+They may read al's `meta/` folder and the application (`--add-dir`) and run these read-only commands
+without being asked: `git -C APP status|ls-files|remote|log|symbolic-ref|diff|rev-parse|show` (`remote`
+and `symbolic-ref` in their reading forms only), `cat`, `ls`, `head`, `tail`, `wc`, `rg` and `echo`; the
+author also `al compile`. Anything else is refused. When the API connection is lost mid-response
+(`connection_failed`), the step is retried twice: by resuming the session, else by running it again;
+each retry is one `retry N of 2: …` line in its output.
 To give them your personal setup back, set `AL_AGENT_PERSONAL=1` in the environment,
 `~/code/myapp.al/local.env` or `~/.config/al/tools.env`; the write limit stays. Any other agent al starts
 in the future gets the same isolation (`agent_isolation` in `tools/al_tools.py`). It does not keep out
@@ -299,6 +306,10 @@ al explain ~/code/myapp.al
 This prints the layer back in plain language, block by block: the commands, where work comes from,
 where agents work, who decides, and each workflow's steps. It includes the defaults the author did not
 write down. If a sentence there is not what you want, that is the block to change in `agentic.rkt`.
+In a terminal, on a generated layer with an auto review option, it ends with `Ship without review, on
+this machine` and one line per option: the diff limit that applies here and where it comes from (see
+"The ship-without-review limit" under "Choose models and limit spending"). Those lines are never
+part of the document below.
 For a document and an animation: `al explain ~/code/myapp.al --md layer.md --gif layer.gif`.
 The document's first paragraph also names what the kit adds to every layer (`The kit adds 5 more a
 person or a run can start: integrate, assign, promote, improve and decider.`), and its section **Kit workflows
@@ -561,6 +572,9 @@ A run leaves it when its work is done, even when nobody told al:
   or issue) reads "replaced by" the new run.
 - **Settled by you.** Anything else you decide needs nothing more: the run page's **Settle this run**
   card, or `al settle`.
+- **Shipped.** A run whose work is on a pull request or a branch that is not merged yet (**Approve &
+  ship**, or `al settle … --as shipped --by PR-URL`). It leaves Needs you, is listed under Settled as
+  "shipped (…)", and moves to Landed by itself once git shows its work on the target.
 
 The chips **Running**, **Landed**, **Settled** and **All** show the rest, each with what landed or settled
 it. Nothing is deleted. The same list in a terminal:
@@ -580,6 +594,7 @@ b000000b  handed-over  plan-build      Track the cherry trees, part 11         r
           → merge al/b000000b into main, or al settle orchard.al b000000b --as …; or: al assign orchard.al b000000b
 a0000002  failed       plan-build      Draw the orchard map                    build: the map renderer needs a page size
           → al run orchard.al /plan-build --replaces a0000002 < orchard.al/agents/a0000002/request.md; or: al assign orchard.al a0000002
+limit: gate: max-diff-lines 100 (layer definition)
 
 $ al settle orchard.al b000000c --as abandoned --note "the map work replaces it" --who Ada
 settled b000000c as abandoned by Ada: agents/b000000c/settlement.json
@@ -594,12 +609,18 @@ d0000001  failed       plan-build      Add the pruning calendar, part 1        r
 b000000c  handed-over  plan-build      Track the quince trees, part 12         abandoned by Ada: the map work replaces it
 b000000a  handed-over  plan-build      Track the plum trees, part 10           superseded by c0000001
 b0000009  handed-over  plan-build      Track the pear trees, part 9            superseded by c0000001
+limit: gate: max-diff-lines 100 (layer definition)
 ```
 
+The closing `limit:` lines are the layer's ship-without-review limits on this machine, one per auto
+review option (see "The ship-without-review limit" under "Choose models and limit spending"); a run
+the gate stopped for its size says `diff 2500 lines > limit 2000 (review option zero-touch), 31 files
+changed` as its reason.
 `--view needs-you|running|landed|settled|all` picks the list and `--json` prints it as JSON. Several
 failures at the same step with the same reason, within half an hour of each other, show as one line
 ("5 runs: preflight, same reason") followed by their ids. `al settle LAYER RUN --as
-landed|superseded|abandoned` takes `--by RUN|COMMIT` (a run of the layer or a commit of the application),
+landed|superseded|abandoned|shipped` takes `--by RUN|COMMIT|PR-URL` (a run of the layer or a commit of the
+application; a pull request's URL only with `shipped`, below),
 `--note TEXT` (at most 500 characters) and `--who NAME` (default: your `git config user.name` in the
 application). It writes `agents/<run id>/settlement.json`, then removes the run's worktree under `trees/`
 (it keeps `agents/<id>`, `artefacts/<id>` and the branch) and prints
@@ -609,6 +630,25 @@ settle form and the stand-in remove the worktree the same way, and so does an in
 run. Undoing a settlement does not bring the worktree back: the branch is kept, so a run resumed later
 needs its worktree made again from the branch. Exit codes: 0 written, 2 bad use, 3 refused (the run is
 still running, or `--by` names neither a run nor a commit), 4 no such run.
+
+**Shipped, not merged yet.** `--as shipped` is for a run you shipped by hand to a pull request or a
+branch that nobody merged yet. It needs `--by`: the pull request's URL (`http://` or `https://`) or
+the commit; without it the command exits 3 with "shipped needs by: the pull request's URL or the
+commit". The run leaves Needs you at once and is listed as landed once git shows its work on the
+target (`al runs … prune` keeps its branch until then: it is the head of the pull request):
+
+```bash
+$ al settle orchard.al b000000b --as shipped --by https://forge.example/o/r/pull/7 --note "opened by hand" --who Ada
+settled b000000b as shipped (https://forge.example/o/r/pull/7) by Ada: agents/b000000b/settlement.json
+
+$ al runs orchard.al --view settled
+b000000b  handed-over  plan-build      Track the cherry trees, part 11         shipped (https://forge.example/o/r/pull/7) by Ada: opened by hand
+
+$ al runs orchard.al --view landed        # after the pull request was merged and fetched
+b000000b  handed-over  plan-build      Track the cherry trees, part 11         landed in 259efd3 (ancestor) on main, 2026-11-23
+```
+
+(Each list is shown without its header line and its other runs.)
 
 Finished runs leave worktrees, containers and branches behind. `al runs LAYER prune --landed --older-than
 DAYS` removes them for runs in the Landed or Settled list that ended more than DAYS ago, and keeps the
@@ -797,6 +837,7 @@ $ al runs pantry.al --view landed
 2 landed (4 need you, 0 running, 2 landed, 1 settled)
 f0000006  handed-over  ship-it         Label the shelves                       landed in 4b3cb6e (patch-id) on main, 2026-11-02
 f0000001  handed-over  ship-it         Give stock a discount                   landed by 1b71fb25 (integration)
+limit: gate: max-diff-lines 100 (layer definition)
 ```
 
 The run is named by its id or by its branch. `--detach` starts it and returns (`started integration
@@ -1022,7 +1063,8 @@ f0000012  person       skipped: needs-a-person: 1 item of run f0000012 only a pe
 ```
 
 The limits. You can give one run to an agent twice; after that `al assign` refuses with `limit` until
-you say `--override`, which allows one more. Every attempt is kept with its outcome (in
+you say `--override`, which allows one more (the preview then counts `limit:      2 of 2 used, and 1
+more by --override`). Every attempt is kept with its outcome (in
 `agents/<run>/assign.json`, in the run's events as `assign.attempt` and `assign.outcome`, and in the
 preview under `attempts:`). When two attempts stopped for the same reason, the refusal says so (`it
 stopped twice for the same reason (…): it stays with you`). A second blocker round continues from the
@@ -1123,7 +1165,22 @@ name, 3 refused by a limit, 4 needs `--yes`. The prompt is written to `agents/<r
 never put on a command line. To start a failed run again under a new id, use `al run … --replaces OLD`, or
 **Start again** on its run page (which reuses its recorded request): the new run records that it replaces
 OLD, and OLD leaves the runs that need you. "Start again" of a run that came from an issue restarts from
-the recorded prompt, not from the issue.
+the recorded prompt, not from the issue. A failed batch run (kit workflow `verify-batch`) has neither
+Start again nor Give to an agent, because it is not a request: its next action, on the dashboard and in
+`al runs`, is `al batch LAYER run [--stage S]` or a settlement.
+
+A request can say what it is. When its first line starts with `BUGFIX`, `Bug:`, `[bug]` or `Fix:` the run
+is a `bug`; `Chore:` or `[chore]` makes it a `chore`; `Feature:` or `[feature]` a `feature`. A heading
+counts (`# BUGFIX run for the charts layer`), upper and lower case are the same, and a label on a later
+line does not count; `Fix the login redirect` has no label, because the colon is missing. The run then
+says `class fixed from the request label` in its log and records `class_from` in `state.json`. `--class`
+wins over the label, and a class the workflow does not list is left to the classify step. Without a label
+and without `--class` the classify step decides. Either way the class is fixed before the plan step, and a
+run that has planned is not planned again under another class. To force a class, start the request with
+`al run LAYER /NAME --class bug`, or start a wrongly classed run again with
+`al run LAYER /NAME --replaces OLD --class bug < LAYER/agents/OLD/request.md`. **Start again**, **Give to
+an agent** and the stand-in reuse `request.md` unchanged, so the label is kept; an integration run takes
+the class of the run it integrates.
 
 ## Work with several repositories from the dashboard
 
@@ -1240,11 +1297,38 @@ so an `agentic.rkt` the first attempt wrote is taken when it compiles instead of
 
 ## Talk to the dashboard
 
-A layer that declares `(voice kokoro)` gets a **voice helper** panel on its layer page (`#/layer/NAME`) and
-on the panel of a repository whose layer is watched (`#/repo/NAME`). You speak English, or type; the helper
-answers aloud and in text. Ask it what is running, why a run failed, what can be started; it asks back when
-something is unclear, and when it knows what you want it **proposes** the run as a card: workflow or
-command, request text, class, model tier, repository and what will happen.
+A layer that declares `(voice kokoro)` gets a **voice helper**. It opens from the microphone button in the
+top bar on any page (key `v`), in a dock that stays open while you move between pages (Escape with the
+focus in it, or `v` again, closes it); it is also shown on the layer page (`#/layer/NAME`) and on the panel
+of a repository whose layer is watched (`#/repo/NAME`). You speak English, or type; the helper
+answers aloud and in text. Ask it what is running, what needs you, why a run failed, what can be started.
+When you ask for a change — start a run, resume or stop one, approve, give a run to an agent, settle — it
+holds a short conversation: it asks for what is missing, one question at a time, reads the whole action
+back, and does it only when you say yes.
+
+```text
+You:     start a run
+Helper:  Which workflow or command?              (buttons: plan-build, ship-it, …)
+You:     plan build
+Helper:  What should it do?
+You:     add a search box to the notes page
+Helper:  In layer myapp: Start plan-build: add a search box to the notes page. Plans, builds;
+         a person reviews. Shall I do it?        (buttons: Yes, do it · No · Cancel)
+You:     yes
+Helper:  Done. Started run 3 F A 2: Start plan-build: add a search box to the notes page.
+```
+
+- It never guesses. Two runs that could be meant, an unknown workflow, a missing request or name: each is a
+  question, with the choices as buttons you can also say ("the second one", "run 3 F A 2").
+- **Yes** does it; **no** leaves it. Say it, type it, or use the buttons. An answer it does not
+  understand is asked again, twice; then the action is cancelled. No answer within 45 seconds is a no.
+- **Cancel** or **stop** (or "never mind") ends the conversation at any point with nothing done.
+- **Change …** ("change the request to …", "no, use ship-it") edits the action; it is read back again.
+- The panel shows what it waits for ("Waiting for your answer", "Waiting for yes or no" with the time left)
+  and the transcript marks each question, read-back, decision and result. **Clear transcript** forgets the
+  conversation (and what was proposed in it).
+- In the dock, when several layers have a voice helper and you did not pick the layer yourself (its page, or
+  the dock's picker), the first question is which layer.
 
 Set it up once per machine:
 
@@ -1254,11 +1338,13 @@ al voice ~/code/myapp.al doctor     # files, device, load times and measured spe
 ```
 
 `setup` downloads only the files recorded in `adws/voice/models.json`: the faster-whisper model of
-`#:stt-model` (`base.en`, about 148 MB) into `~/.cache/al/voice/whisper/` and Kokoro's int8 model and voices
-(about 120 MB) into `~/.cache/al/kokoro/` (`$AL_VOICE_CACHE` and `$AL_KOKORO_CACHE` move them). A file whose
-checksum differs is deleted and `setup` fails with both hashes. A second `setup` downloads nothing. After
-that the speech service runs offline: it refuses every connection that is not to this machine, and never
-downloads. Until `setup` has run, the panel says "voice is not set up" and shows the command.
+`#:stt-model` (`base.en`, about 148 MB) into `$XDG_CACHE_HOME/al/voice/whisper/` and Kokoro's int8 model and
+voices (about 120 MB) into `$XDG_CACHE_HOME/al/kokoro/` (default `~/.cache/al/…`; `$AL_VOICE_CACHE` and
+`$AL_KOKORO_CACHE` move them). A file whose checksum differs is deleted and `setup` fails with both hashes. A
+second `setup` downloads nothing. After that the speech service runs offline: it refuses every connection
+that is not to this machine, and never downloads. Until `setup` has run, the panel says "voice is not set up"
+and shows the command. Without Kokoro's files the helper speaks with espeak-ng when it is installed, else not
+at all; `AL_VOICE_TTS=kokoro|espeak|off` chooses, and the panel says which engine spoke.
 
 The panel has two modes, remembered per browser (the layer's `#:listen-mode` is the default):
 
@@ -1267,23 +1353,26 @@ The panel has two modes, remembered per browser (the layer's `#:listen-mode` is 
   pause ends what you said. Speaking while the helper talks stops it (`#:interrupt #f` turns that off);
   Escape stops it too.
 
-What the helper can do: read the runs (status, failing step and its reason, cost, documents), what can be
-started and the queue, and propose a start, a retry, a resume, an answer to a waiting run, a stop, or a
-scout, check or explain job on a repository. What it cannot do: read files, run commands, or start
-anything itself. It thinks with the layer's own agent (`#:helper-agent`, else the first agent; claude-code
+What the helper can do: read the runs (status, failing step and its reason, cost, documents), what needs
+you, what can be started and the queue, and propose a start, a retry, a resume, an answer to a waiting run,
+a stop, Approve & resume of a run that waits for your approval, giving a run to an agent, settling a run, or
+a scout, check or explain job on a repository. Each of these goes through the same server code and checks
+as its button on the page. What it cannot do: read files, run commands, or do anything without your yes. It thinks with the layer's own agent (`#:helper-agent`, else the first agent; claude-code
 runs with every tool turned off, the mock agent answers from `mock/helper.json`) at the tier
 `#:helper-model-set`; each call's cost is written to `agents/voice/helper-calls.jsonl`.
 
-**Nothing starts from speech.** A proposal starts only when you answer *yes* to the sentence the helper
-reads back and then click **Approve** on its card, within two minutes and in the same browser. Saying
-"approve" or "start it" does not start it; a change after your yes makes a new card. `--read-only`,
-`--no-start` and `--no-actions` refuse Approve for the cards they cover (the conversation keeps working,
-and the card says why); in a container the helper is off.
+**Nothing happens without your yes.** A yes counts only while a read-back waits, and only when it is
+nothing but agreement ("yes", "yes please", "ok, do it"): "yes, but …" is a change, and "approve" or
+"start it" is not a yes. The helper never says the word itself, so its own voice cannot agree for you. The
+page then sends the approval to the server, which checks it again: the same browser, the action exactly as
+it was read back, within two minutes, once. `--read-only`, `--no-start` and `--no-actions` refuse the
+actions they cover (the conversation keeps working, and the card says why); in a container the helper is
+off.
 
 Privacy: audio stays in memory and is never sent off the machine. Only when you tick **Keep recordings
 for this conversation** are your utterances written, as WAV files under the layer's
 `agents/voice/<conversation>/`. The transcript is kept under the dashboard's state folder
-(`~/.local/state/al/dashboard-voice`, or `--voice-dir`), never in a repository. `--no-voice` turns the panel
+(`~/.local/state/al/dashboard-voice`, or `--voice-dir`), never in a repository; **Clear transcript** deletes it. `--no-voice` turns the panel
 off.
 
 ## Step 9 — The first real run
@@ -1468,9 +1557,120 @@ Runs in flight keep the models they started with; fan-out candidates use their p
 records which model each tier meant and why: the `tiers:` line of its summary, `models` in its
 `state.json` and its `run.start` event, and the run's page in the dashboard.
 
+**When Fable hits its usage limit.** An agent call of a `claude-code` agent that is routed to
+`claude-fable-5-2` and refused at a usage or rate limit (a provider "usage limit reached" message
+counts) is retried once on `claude-opus-5-5`. The retry never goes below Opus 5.5 and is never used
+for other agents. It is recorded as `ranOnFallback` (`{from, to, reason}`, for example
+`reason: limit:seven_day` or `limit:provider`) on the step record in `state.json` and on the agent
+call, and written as a `model.fallback` event. When the limit's reset time is known, it is kept in
+`<layer>/agents/model-limits.json` (`{"version": 1, "models": {MODEL: {"until", "reason", "run",
+"step", "at"}}}`), beside `subscription-usage.json`, and later calls skip Fable and go straight to
+Opus 5.5 until that time. The file is local to this machine and never committed; deleting it clears
+the memory. `agents/settings/models.json` is never edited, so `al models --reset` stays your choice.
+A run that stopped on Fable's limit is resumed on the fallback by the decider, the stand-in and
+`al assign`, whose summary reads
+`resume from STEP on the fallback model claude-opus-5-5 (Fable usage limit)`. The dashboard's step panel shows the note (see [the dashboard's README](../kit/dashboard/README.md)).
+
+**When Opus 5.5 hits its limit too.** An Opus 5.5 call refused at a usage or rate limit (the
+original route or the Fable fallback) is retried once on the layer's agent with the id `grok`, for
+example `(agent custom #:id grok #:command "…" #:models …)`, on that agent's strongest tier (`heavy`,
+else `base`); its command, models and own way of reading its key are used unchanged. It is recorded
+as `ranOnFallback: "grok (opus usage limit)"` on the step record in `state.json`, as
+`{from, to, reason, agent}` on the agent call, and as a `model.fallback` event; the dashboard's note
+reads "ran on fallback model grok (opus usage limit)". A limit or any error on the Grok call stops
+the step as before, with no further hop. A layer without a `grok` agent behaves exactly as before:
+the Opus limit stops the run. This is an explicit exception to the Opus 5.5 floor, decided by the
+project owner (request 9747) and scoped to limit fallbacks in al's router
+(`models.LIMIT_FALLBACK_AGENTS`); Grok is never selected by normal routing, and `FALLBACK_MODELS`
+still only maps Fable to Opus 5.5. Keys: al reads no key to make the call; it passes the
+environment to the grok agent's own command, which reads `XAI_API_KEY` from the environment or
+`~/.claude/.env`. The values of `XAI_API_KEY` and `GROK_API_KEY` are redacted from that call's
+transcript, logs and records.
+
 A run that goes over a limit stops and hands over like any other stopped run: a `[needs human]` pull
 request with the reason `budget:run: spent $X of $Y`, and the work so far kept. When today's limit is
 reached, new runs refuse to start (exit code 3).
+
+### The ship-without-review limit
+
+An auto review option (`(review auto …)`) ships a run with no person when every rule of its gate
+holds. One rule is the size of the change: at most `#:max-diff-lines` changed lines. A larger diff
+goes to a person with the reason `diff-too-large:N>LIMIT`, which `al runs` and the dashboard show as
+`diff 2500 lines > limit 2000 (review option zero-touch), 31 files changed`.
+
+`al review LAYER` shows the limit of each auto review option and where it comes from: the layer
+definition, al's default (the definition does not write `#:max-diff-lines`), or a local override:
+
+```console
+$ al review ~/code/myapp.al
+zero-touch: max-diff-lines 2000 (layer definition)
+settings: ~/code/myapp.al/agents/settings/review.json (local to this machine, never committed); applies to every gate from now on
+
+$ al review ~/code/myapp.al --set zero-touch=3000 --who Ada
+zero-touch: max-diff-lines 3000 (local override; declared 2000)
+settings: ~/code/myapp.al/agents/settings/review.json (local to this machine, never committed); applies to every gate from now on
+
+$ al review ~/code/myapp.al --reset zero-touch
+zero-touch: max-diff-lines 2000 (layer definition)
+settings: ~/code/myapp.al/agents/settings/review.json (local to this machine, never committed); applies to every gate from now on
+```
+
+`--set ID=N` takes a whole number from 1 to 50000 and can be given several times; `--reset ID` drops
+one option's override and `--reset` alone all of them (a broken file too). `--who` records a name
+other than your login name, `--json` prints the options as JSON. The override lives in
+`agents/settings/review.json`, with who set it, how and when. It is local to this machine and never
+committed (`al check` reports it as a problem if it is), so `EXPLAIN.md` keeps stating the declared
+limit. It changes this one number: the checks, the review, the allowed classes and the protected
+paths stay as they are. Every gate prints the limit it decides with, `gate: max-diff-lines 3000
+(local override; declared 2000)` or `gate: max-diff-lines 2000 (declared)`, into the run's log. A file
+that cannot be read never raises a limit: the declared value applies and the gate's line says the
+setting was ignored.
+
+A layer whose gate does not read the local limit yet (it was generated before the setting existed)
+refuses the change with `al review: refused: this layer's gate does not read the local limit: run
+`al gen LAYER``, exit code 2, and writes nothing; an override that is there anyway is shown as
+`zero-touch: max-diff-lines 2000 (layer definition; the local override 3000 is not read by this
+layer's gate: run al gen)`. `al runs LAYER` ends with the same lines, prefixed `limit:`, and
+`al explain LAYER` with them under `Ship without review, on this machine`. The dashboard's layer
+page has the same switch: the "Ship without review" card lists every auto review option with what
+it ships by, its limit, its allowed classes and its required checks, each with its source, and
+changes or resets the limit after a confirmation.
+
+### The Bash time limit of an agent step
+
+Claude Code's Bash tool stops a command at a time limit: on its own 2 minutes for a call that names
+no timeout and 10 minutes at most. You would raise it in your `settings.json`, but a step's `claude`
+process is started with al's own environment and does not read your `settings.json`. So al sets the
+limit for every agent call, with built-in defaults:
+
+- build, test and check steps: 45 minutes at most, 10 minutes for a call that names none;
+- every other step: 20 minutes at most; a call that names none keeps Claude Code's own 2 minutes.
+
+A step counts as build, test or check when its command's template is `build`, `implement`, `test`,
+`resolve-test`, `e2e-test`, `run-plan` or `plan-build-improve`, or when the call is the resolve agent
+of a `check` step. Declare other values, in minutes, for the whole layer on the agent and for one
+step on the step (a run step, or a check step for its resolve agent):
+
+```racket
+(agent claude-code #:bash-timeout-min 60 #:bash-default-timeout-min 15)
+…
+(run build #:command implement #:args ("$plan") #:bash-timeout-min 90)
+```
+
+Each of the two values is decided on its own, first match wins: the step, the layer (the agent), a
+`BASH_MAX_TIMEOUT_MS` / `BASH_DEFAULT_TIMEOUT_MS` already in the environment the run was started in,
+the built-in default. A default longer than the maximum is cut to the maximum. Both keywords take a
+whole number from 1 to 240; anything else stops `al check` and `al gen`, e.g. `(agent claude-code):
+#:bash-timeout-min must be 1–240 minutes (got 0)`. A maximum above the agent's `#:timeout` (the wall
+clock of a step, 9000 seconds by default) gains nothing.
+
+The limit applies to agent steps started after the layer is regenerated (`al gen`), not to a step
+that is already running, and only to claude-code agents: codex and custom agents have no such
+setting. Build, test and check prompts also have a "Long commands" section, which tells the agent to
+start a long suite in the background with a log, wait for it in a loop and never split it by hand.
+The dashboard's step page shows the limit and its source, e.g. `Bash limit: max 45 min, default 10
+min (built-in default)`. al passes the two values to the CLI as `BASH_MAX_TIMEOUT_MS` and
+`BASH_DEFAULT_TIMEOUT_MS`, in milliseconds; the names were checked against Claude Code 2.1.326.
 
 ## Step 10 — Hand out work without typing commands
 
@@ -1626,16 +1826,69 @@ approve: after:     resume from prove
 approve: approved vocabulary for run 4ddebf7e; resuming from step prove
 ```
 
-Give either WHAT … or `--all`, not both; `--note TEXT` goes with `--all`. Exit: 0 resumed, 1 refused
-(`al approve: refused (REASON): …`, e.g. `not-waiting` with why nothing is offered, or `running`),
-2 bad use.
+Give either WHAT … or `--all`, not both; `--note TEXT` goes with `--all` or `ship`. Exit: 0 resumed
+(or merged or shipped, below), 1 refused (`al approve: refused (REASON): …`, e.g. `not-waiting` with
+why nothing is offered, or `running`), 2 bad use.
+
+**A gate stop that only needs your yes.** A run can pass its checks and its review and still be handed
+to you by the gate: the diff is larger than the review allows (`diff-too-large:N>M`), its class is not
+one the gate ships (`class-not-allowed:CLASS`), or the ship failed and fell back to a pull request
+(`ship-failed:…`). Nothing is wrong with the work; the gate asked for a person. Under Needs you such
+a row has **Approve & merge** (the target is a stage branch agents may merge into) or **Approve &
+ship** (the run has a pull request, or the target is a branch only a person merges), and **Approve &
+ship all N** takes every shown run of one layer. The confirmation lists exactly what you approve: the
+gate's reasons, the size of the diff and the changed files, the target branch or the pull request,
+and every check with its state. From the command line the one word `ship` does the same (and so does
+`--all`):
+
+```bash
+$ tools/al approve ~/code/myapp.al f4000001 ship --who ana --note agreed
+approve: run f4000001 waits for your approval of 1 item(s):
+approve:   diff-too-large:3148>400: 3148 lines in 1 file(s) → integration; checks: 1 passed
+approve:   target:    integration
+approve:   diff:      3148 lines, 1 file(s)
+approve:     shelf_f4000001.py
+approve:   checks:    test passed
+approve: after:     the run's branch is merged into integration (fast-forward)
+approve: approved by ana: chore/f4000001-ship-fixture is merged into integration (70feac6)
+```
+
+The usage line is the one above (`usage: al approve [-h] [--all] [--note TEXT] [--who NAME] layer RUN
+[WHAT ...]`), with `ship` as WHAT. The approval is recorded in the run's `state.approvals` as
+`ship:<reason>` with who, when, how and the note, and in its events (`approval.granted`, then
+`ship.approved` with what was done). Then the runtime acts, never the dashboard:
+
+- **a merge** only into a stage branch agents may merge into, never into the default branch or the
+  final stage, and fast-forward only, so what lands is exactly the commit the gate judged; the run is
+  settled as landed. When that stage branch is checked out in a working tree, the result goes to
+  `al/ship/STAGE` and the answer names the `git merge --ff-only` to run;
+- **a pull request** the run already has is kept, or one is opened where the forge takes pull
+  requests; the run is settled as shipped to it and listed as landed once git shows it;
+- **anything else** (the default branch, a stage only a person merges into) is settled as shipped by
+  its commit: a person merges the branch.
+
+It is never offered when the review rejected the run, when a check failed, did not run or is stale
+(`checks-not-green`), when the gate also named a protected path (that is Approve & resume, above), for
+a spending limit, a `REQUIRES HUMAN` blocker or a workflow that changes the layer, when someone
+changed the run's branch since the gate judged it (`branch-changed`), or when the stage branch moved
+(`target-moved`: give the run to an agent, or merge it by hand). A refusal says why and records
+nothing:
+
+```bash
+$ tools/al approve ~/code/myapp.al f4000001 ship --who ana
+approve: run f4000001 does not wait for an approval: checks are not all green: test failed
+al approve: refused (checks-not-green): checks are not all green: test failed
+```
+
+A layer generated before this needs `al gen` first (the command says so).
 
 Every approval is recorded with who, when, how (`cli` or `dashboard`) and the note, where the runtime
 already reads it: `state.approvals` of the run, `agents/<run>/assign.json`, the answers of the
 stand-in's decision, or an integration's `approval.json`. An approval of protected paths holds for
 that run only and is marked for the gate; an approval given at the start (`al run --approve`) or
-with `al approve LAYER RUN WHAT` never lowers the gate. Nothing ships because of an approval: the
-resumed run goes on through its checks, its review and the gate.
+with `al approve LAYER RUN WHAT` never lowers the gate. Nothing ships because of an approval, with
+the one exception above (`ship`, which is the yes the gate asked for): the resumed run goes on
+through its checks, its review and the gate.
 
 ## Step 12 — Let small things ship by themselves
 
@@ -1950,7 +2203,9 @@ batch rhythm is declared, with the compiler's words.
 **Batches.** The kit workflow `verify-batch` runs every check at full depth on a stage head or the
 default branch. It starts by itself when a landing makes it due, when a cycle closes, and a
 promotion's checks on a stage head count as that stage's batch; `al batch LAYER run [--stage S]
-[--if-due]` starts one by hand. `al batch LAYER status`:
+[--if-due]` starts one by hand. A batch run that failed is run again the same way, with `al batch LAYER
+run [--stage S]`, or settled (`al settle`); it is never started again as a request or given to an agent,
+and the earlier failed batch run stays under Needs you until you settle it. `al batch LAYER status`:
 
 ```text
 main: no batch yet
@@ -2221,6 +2476,221 @@ checked out in your working tree: a target branch you have checked out gets `al/
 `al promote LAYER sprint main --dry-run` builds the pack and says what would happen (`would merge …`,
 `would set version …`, `would tag …`) without changing a branch, a tag or a record. A stage whose
 `{date}` branch pattern matches several open branches needs `--branch`.
+
+### Check evidence: the forge's CI or the local checks
+
+A stage's check matrix can take long, and the forge's CI usually ran it already. So before any local check
+runs, the `checks` step asks the forge for the workflow runs of the pinned commit (the stage head the
+promotion opened on). When every job of them succeeded **on that exact commit**, the matrix is not run
+again. A smoke runs instead: `al check` on the layer, and the `#:smoke` form of each check cmd that has one
+(a cmd without one is not run: the forge's CI is its evidence). pytest's temp files of the smoke go under
+`agents/<id>/smoke-tmp`, one kept at most, and are removed afterwards.
+
+```
+checks on sprint/2026-s47 at cd991ef: forge CI passed (run 101; 6 jobs); smoke: al check=0, test=0
+```
+
+Anything else (no run for that commit, a run for another commit, a job that failed or is still running, no
+network) and the full local checks run, as without a forge:
+
+```
+forge CI on cd991ef: failed: tools (3.12) (run 101)=failure; running the local checks
+checks on sprint/2026-s47 at cd991ef: test=0
+```
+
+`al promote LAYER FROM TO --checks MODE` chooses, and the environment variable `AL_PROMOTE_CHECKS` sets the
+default of a new promotion; a continued promotion keeps the mode it was opened with unless you pass the
+option again.
+
+| `--checks` | what the `checks` step does |
+|---|---|
+| `ci-or-local` (the default) | a green forge CI run on the exact commit and the smoke; else the full local checks |
+| `ci-required` | a green forge CI run on the exact commit and the smoke; else it stops, and no local check runs |
+| `local` | the full local checks; the forge is never asked |
+
+With `ci-required` the promotion stops with the commit, the run and the jobs, and nothing is merged:
+
+```
+promotion:ci-required: the promotion requires a green forge CI on cd991ef4a1b2 (sprint/2026-s47): failed: tools (3.12) (run 101)=failure; no local check was run; push the commit or wait for its CI, then run `al promote` again (or pass --checks ci-or-local)
+```
+
+Which jobs must be green: every job of the workflow runs the forge reports for the commit. A job that was
+`skipped` is not required. Runs started by a push and by a pull request both count; per workflow a fully
+green run is taken, else its newest run decides. If only a small workflow ran on the commit, it alone
+would decide, so name the jobs that must be there with `--ci-jobs runtime,tools,docs` (or
+`AL_PROMOTE_CI_JOBS`): each must be present and successful (`tools` matches the matrix jobs `tools (3.12)`
+and `tools (3.15)`), else the line says `missing jobs: docs` and the run does not count.
+
+The token is the one the forge declares (`#:token-env`), else `GH_TOKEN`, else `GITHUB_TOKEN`, from the
+environment or the layer's private env files; without one the calls are unauthenticated, which is enough
+for a public repository. It is sent as a request header only and never printed or stored. Workflow runs
+are read from GitHub only for now: a layer without a forge, or with a Forgejo forge, runs the local
+checks as before (and `ci-required` refuses). After a refused change is reverted, the stage head is a new
+commit the forge has not seen, so the local checks run on it, whatever the mode. Every other gate is as
+before: the approval, and `#:requires forge-ci` on the commit that enters TO.
+
+Which path was taken is recorded: `artefacts/<id>/pack/summary.md` has a line `Check evidence: forge CI on
+…` with the run ids and each job's conclusion (or `Check evidence: local checks (forge CI on …: …)`), the
+pack page lists the jobs under the checks, and `promotions/<id>/promotion.json` has the key `checks`
+(`path`: `ci` or `local`, `mode`, `commit`, `runs`, `jobs`).
+
+### The demo video of a promotion
+
+A team that accepts a stage wants to watch what the promotion brings: one video with a chapter per
+feature or fix, with the real interaction where the change is graphical (a click, typed text, a drag that
+draws a tool on a chart) and a terminal recording or a note otherwise. The layer declares a **recipe**,
+written once; the scenes are generated from whatever is being promoted. Nothing is written per feature.
+
+```racket
+(demo #:require #f
+  #:fixture "node scripts/demo-data.js {work}"
+  #:start "node server.js --port {port} --data {work}"
+  #:url "http://127.0.0.1:{port}/"
+  #:viewport (1280 720)
+  #:programs ("node")
+  #:focus ("The demo data holds one symbol, DEMO, with 300 daily bars; its chart is at /#/chart/DEMO."
+           "Browser tests are under test/e2e; reuse their selectors.")
+  (show browser #:paths ("src/ui/**" "public/**")
+        #:hint "Show the interaction itself, e.g. drag on #chart to draw a tool.")
+  (show terminal #:paths ("cli/**") #:hint "Run the command the change adds or fixes.")
+  (show terminal #:paths ("src/server/**") #:classes (bug)
+        #:hint "Run the test that proves the fix: node --test FILE.")
+  (show note #:paths ("docs/**")))
+```
+
+(`racket/al/examples/demo.rkt`; the fields are in `docs/AL-DSL.llms.txt`, records `demo` and `demo-rule`.)
+The recipe says how the application is started on demo data (`#:fixture`, `#:start`, `#:url`, the
+viewport), which kind of change gets which kind of scene (`(show KIND #:paths … #:classes …)`, tried in the
+order written, the first match wins), which steps, assertions and programs a scene may use (`#:steps`,
+`#:assertions`, `#:programs`), and whether a reviewed mark is required. `al demo LAYER --from FROM --to TO`
+then does this:
+
+1. **Units.** It reads the commits FROM has and TO lacks and groups them: a run is any `[adw ID]` in a
+   message, or a run id in a merge subject that the layer knows (its folder `agents/ID` or its spec); a
+   merge commit that names a run brings the commits it merged; a commit naming a pull request (`(#7)`) and
+   no run belongs to that pull request. Every other commit is listed as "no visual change". A unit's
+   title is its document's heading, else its spec's, else its commit subject, else its request's first
+   line, always without a requester's preamble such as `FEATURE (who, where): `, and `Change ID` when
+   nothing is left.
+2. **Kind.** Each unit's changed paths and class are matched against the rules. No rule matches: a note.
+3. **Material.** For a run: its spec, its document with the demo hint (below), its request, the tests
+   that changed with it, its screenshots and recordings, and its diff. For a pull request: its commits and
+   diff.
+4. **The demo-author.** For each unit that gets a browser or terminal scene, the layer's own agent (base
+   tier, read only, the prompt `meta/commands/demo-author.md`) writes one scene script as JSON from that
+   material. It takes selectors, routes and commands from the tests, the diff and the code, and answers a
+   note when nothing can be shown. A unit of kind `note` is a card with one sentence and asks no one.
+5. **Validation.** The script is checked against the recipe: only its steps and assertions, a `run` only
+   of a program in `#:programs` and without a shell, `navigate` only on the application's own host, the
+   lengths. A script that is not valid is asked for once more with the validator's sentence; if it still
+   is not, the scene becomes a note that says why on its card (`Not recorded: …`); so does a unit over
+   `#:max-scenes`, and a note the demo-author answers with its reason.
+6. **Recording.** Each scene is recorded for real (`tools/showcase/review.py`): a browser scene in Chrome
+   or Chromium with Playwright, a terminal scene by running the commands. A page or console error, private
+   text on the page (a home folder, an address) or a failed assertion records nothing: the scene becomes a
+   note with the reason. Everything is joined into one 1280×720 video: a title card, then per unit a card
+   and its recording.
+
+| step of a script | keys | kind |
+|---|---|---|
+| `navigate` | `text`: a path or fragment of the application | browser |
+| `click` | `selector` | browser |
+| `drag` | `selector`, `points`: at least two `[X, Y]` from the element's corner | browser |
+| `type` | `selector`, `text` | browser |
+| `key` | `text`: a key name, e.g. `Enter` | browser |
+| `wait-for` | `selector` or `text`, `timeout` | browser |
+| `pause` | `seconds` (at most 30) | browser |
+| `run` | `text`: one program of `#:programs` with its arguments; `exit` | terminal |
+| assertion `visible` / `text` | `selector` / `text` | browser |
+| assertion `exit` / `output` | `code` / `text` | terminal |
+
+Every step takes a `caption` (one line of at most 90 characters, shown at the bottom). A scene needs at
+least one assertion, so the video proves something.
+
+```
+$ al demo agentic --from integration --to main --out review
+demo: integration -> main, 103 commits, 15 changes, 15 commits without one
+run dff32db5: note — No visual change.
+run 88ac53c4 (browser): recorded, 21.9 s — Show and set a layer's ship-without-review diff limit
+run 4efe1767 (browser): NOT RECORDED — the voice helper needs a microphone and speech engines that the recorded demo site does not provide; shown as a note
+run 38f7dc24 (browser): recorded, 20.2 s — A half-written change to the stand-in survives a page refresh
+run 9a5d352c (browser): NOT RECORDED — assertion failed: (visible "[data-role='timeline-lines'] li[data-step='plan-chore'] a.tl-line-step") is not visible on the page; shown as a note
+run 94f79ca7 (browser): recorded, 19.9 s — Switch on the stand-in's standing delegation
+run 8cb207bd (browser): recorded, 19.7 s — Widen the stand-in's scope and set its limits locally
+15 commits without a change: no visual change
+video: review/review.mp4 (139.8 s, sha256 5a1e271d328b…)
+chapters: review/chapters.md
+```
+
+(al's own recipe on al's own stages, some lines left out; the dashboard pages are the dashboard tests'
+fixture layers, served by `tools/showcase/demo_site.py`.) The command exits 0 when the video was written,
+also when a scene became a note; 1 when it could not do its work; 4 when a tool is missing.
+
+- `al demo LAYER --from FROM --to TO --list` says which runs the range holds, which kind of scene each
+  would get and what material it has (`run 0000aaaa (feature): browser — Draw on the pad [spec, document,
+  hint, 1 test, 1 screenshot]`); it asks no one and records nothing. `--json` gives the same as JSON.
+- `--scripts DIR` takes each unit's script from `DIR/<run id>.json` (`pr-7.json` for a pull request)
+  instead of asking the demo-author: to record again without a model call, from the `scripts/` folder of an
+  earlier recording, or to test a recipe. A script from there is validated like an authored one.
+- `--worktree DIR` records in a checkout that already holds FROM's work instead of an export of FROM's
+  head; `--promotion ID` takes the open promotion's pinned range and writes into its folder.
+
+The files land in `--out DIR`, else in the promotion's folder `artefacts/<promotion id>/review-video/`,
+else in `artefacts/review-video/<from>-<to>/`:
+
+| file | holds |
+|---|---|
+| `review.mp4` | the video |
+| `chapters.json`, `chapters.md` | where each chapter starts; why each note scene is a note; the commits in no unit |
+| `manifest.json` | the range, the video's checksum, and per scene: `status` (`recorded` or `note`), `kind`, `wanted` (the recipe's kind), `why`, the assertions with their results, `author` (`agent`, `scripts`, `pinned` or `none`, with the model), and `sources`: the spec, document, hint, tests, screenshots and diff it was generated from |
+| `scripts/<id>.json` | the scene script of each unit, as it was recorded |
+| `scenes/` | each scene's own clip, the browser's raw recording and a terminal scene's transcript |
+
+No path of your machine is in the manifest. The demo-author's transcripts are kept beside the video in
+`authors/` (with `--promotion`, in the promotion run's own `agents/<id>/demo-author/`); they hold local
+paths and are not for publishing.
+
+**The demo hint.** A run's document (the `document` step, `LAYER/docs/…`) may end with a section
+`## Demo hint`: three short lines, `Interaction:`, `Where:`, `Result:`, or the one word `none`. The
+generator hands it to the demo-author; it works without one. The video is built where the layer lives:
+on a fresh clone without the layer's `specs/`, `docs/` and `agents/`, only `[adw ID]` commits are
+recognised as runs and their material is the diff alone.
+
+**A pinned scene** is the exception, for one run whose scene you want to write yourself:
+
+```racket
+(scene export #:kind terminal #:shows "Export from the command line" #:source (run "0a1b2c3d")
+  (steps (run "node cli.js export" #:caption "As CSV"))
+  (expect (exit 0) (output "61.8")))
+```
+
+It goes inside `(demo …)`, is held to the recipe's steps, assertions and programs, and is used instead of
+a generated scene for that run or pull request (`#:source (pr "42")`).
+
+**In a promotion.** With a `(demo …)` clause every promotion gets a step `review-video` after `checks`: it
+runs `al demo LAYER --from FROM --to TO --promotion ID` and links the video from the summary (the pull
+request's body or `approval.md`), the sign-off and `promotion.json`:
+
+```
+review video: artefacts/3f680cec/review-video/review.mp4 (2 scenes recorded, 1 note, 15.2 s; 2 commits without a change)
+```
+
+The video is **advisory** by default: the promotion never waits for it, and a tool that is missing is a
+line, not a stop. With `#:require #t` the promotion merges only after the video exists and a person
+marked exactly that file reviewed:
+
+```
+$ al decide LAYER sprint main reviewed --by "Ada Example"
+```
+
+(or **Mark reviewed** on the promotion card). The mark records who and when and the video's checksum, so a
+mark for an older recording does not count. A scene that became a note does not block. A promotion whose
+workflow runs in a sandbox does not record; it prints the command to run on the machine that holds the
+layer, and reads the folder again on every `al promote`.
+
+**What you need:** ffmpeg (with ffprobe), Chrome or Chromium for browser scenes (`AL_DASHBOARD_CHROME`
+names another one), uv, and the layer's agent for the demo-author. List only programs that read in
+`#:programs`: a generated `run` step is a model's text, run on your machine.
 
 ### A forge
 
@@ -2789,8 +3259,11 @@ Those six lines are **hard limits**: they are checked in code after the model an
 before the action, and no setting lifts them.
 
 **Switch it** on this machine, like `al models`. The setting lives in `agents/settings/decider.json`
-and is never committed (`al check` fails if it is). It wins over the declared mode, and it can only
-narrow the declared scope:
+and is never committed (`al check` fails if it is). It wins over the declared mode. Its `--may` list
+is what the stand-in takes alone on this machine: any kind except the layer's `#:never` kinds, also
+one beyond the declared `#:may` (the dashboard marks it "beyond the layer's declaration (local
+setting)"). The dashboard's Stand-in panel writes the same file and also sets the two limits there
+(per run, 1 to 20; per hour, 1 to 1000), which then take the place of the declared ones:
 
 ```console
 $ al decider ~/code/myapp.al --set suggest
@@ -2798,6 +3271,7 @@ mode: suggest (local setting)
 scope: may resume; suggests restart, answer, integrate, settle, land, promote, retry-job
 limits: 2 actions per run, 12 per hour
 declared: not declared
+delegation: off
 modes: off (a person reads every hand-off), suggest (the stand-in proposes, a person answers on the dashboard or with `al answer`), auto (the stand-in takes the decisions in its scope by itself, at most 2 per run, and proposes the others)
 settings: ~/code/myapp.al/agents/settings/decider.json (local to this machine, never committed); applies to runs that stop from now on; one run: --decider MODE
 ```
@@ -2811,8 +3285,8 @@ scope: may resume; suggests restart, answer, integrate, settle, land, retry-job;
 limits: 4 actions per run, 12 per hour
 declared: (stand-in auto #:may (resume restart) #:never (promote))
 …
-$ al decider ~/code/myapp.al --may resume,land
-al decider: land is not in the layer's (stand-in … #:may): it offers resume, restart
+$ al decider ~/code/myapp.al --may resume,promote
+al decider: promote is in the layer's (stand-in … #:never): the stand-in neither takes nor proposes it
 $ al decider ~/code/myapp.al --pause
 mode: auto (layer), paused
 ```
@@ -2833,6 +3307,79 @@ waiting**, which first lists what it would do with each and then **Do these M**.
 every decision (who, what, why, what happened next) and what the stand-in's calls cost. To keep the
 loop running without the page, add `#:systemd #t` to the declaration: `al gen` writes
 `systemd/al-<name>-stand-in.service`, which runs `adws/dashboard.py --stand-in-only`.
+
+### A standing delegation
+
+With a **standing delegation** the stand-in decides the items under Needs you instead of leaving them
+there, and hands an item to you only for a fixed list of **reserved classes**. It is one person's
+delegation, so it is a local setting of this machine (in the same `agents/settings/decider.json`,
+never committed), off by default, and it acts only in mode **auto**:
+
+```console
+$ al decider ~/code/myapp.al --set auto --delegate on --sweep-minutes 30
+mode: auto (local setting)
+…
+delegation: on (sweep every 30 min; reserved: live-trading, money, credentials, promotion, holdout, gate-waiver, delete-data, protected-path, irreversible)
+```
+
+`--delegate off` ends it; the dashboard's Stand-in panel has the same switch. Under the delegation:
+
+- **Always the heavy tier.** Every call of the stand-in runs on tier `heavy` with the layer's current
+  local model for it (`al models --set heavy=…`), whatever the run itself was started with
+  (`--model-set base` no longer carries over to the stand-in, in any mode). The decision records the
+  tier and the model.
+- **Reserved first, without a model call.** A spending or usage stop, a promotion, a protected path,
+  a credential the run asks for, a change under `live/` or `live.d/`, a rejected review (setting the
+  gate aside), and whatever the agents addressed to a person about money, credentials, holdout data or
+  forward looks, deleting data or anything irreversible: the item is not decided. You get one
+  `needs-human` message, `[al] LAYER: reserved: CLASS — run ID`, with one question, whatever
+  `#:escalate-to` says, and the item stays under Needs you marked `reserved: CLASS`. A request text
+  alone never makes an item reserved.
+- **The baseline rule.** A run's failing checks are compared with the target branch: when every
+  failing test of the run also fails in the last batch of the target at its current tip (the kit
+  workflow verify-batch, `al batch LAYER run`), the failures are the target's own. Then, and with
+  green checks, the stand-in may choose `approve`: what the run waits for is approved as `stand-in`
+  (Approve & resume, Approve & ship), or, for a run that stopped at such a check, the approval
+  `baseline:CHECK` is recorded and the run goes on from the next step. The gate still answers
+  `check-failed`; the ship approval shows the check as `baseline` and is offered only while the batch
+  still proves it. Without a batch for the target's tip the stand-in starts one and looks again when
+  it is done; a log without test ids can never be baseline.
+- **A defect becomes a bug run.** `bugfix` starts a new run whose request begins with `Bug:` (the
+  defect, the run it was found in, the failing tests), linked from the decision.
+- **Never loop.** When a run stops with the same failure set an earlier automatic attempt (the
+  stand-in's resume, restart, answer, integrate or land, or the Automatic switch) was meant to cure,
+  or the per-run limit is reached, those actions are not offered again: the stand-in approves, starts
+  a bug run, settles, or escalates. The Automatic switch refuses an identical failure set too, with
+  or without a delegation.
+- **The sweep.** The run's own decide step steps aside; the stand-in's loop (the dashboard, its
+  `--stand-in-only` unit or the cron trigger) offers every stuck run again once it waited
+  `--sweep-minutes` (also runs from before the switch-on), at most three times per stop. Without one
+  of them running nothing decides. To see what it would do, without a model call and without writing
+  anything:
+
+```console
+$ uv run adws/standin.py sweep --dry-run
+delegation: on (sweep every 30 min, mode auto)
+dec1de01  95 min  escalate reserved: money  [heavy claude-opus-5-5]
+dec1de02  95 min  ask the heavy model (actions: approve, resume, resume-with, restart, settle, bugfix, escalate)  [heavy claude-opus-5-5]
+```
+
+`escalate` with the class `none` (it could not decide) is recorded as failed. The Stand-in panel
+counts per day what it decided, escalated and failed.
+
+History: why items sat under Needs you before the delegation. The run logs named in the request were
+not readable from the run that added it, so these causes come from the code:
+
+| # | What was seen | The cause |
+|---|---|---|
+| A | "decider: not used: auto rounds used up" left runs stuck | at the per-run limit a call still ran, then ended as escalated, and with `#:escalate-to (dashboard)` nothing was sent and nothing looked again |
+| B | an item was looked at exactly once | any entry for a stop, also a failed call, marked it as seen for good |
+| C | existing items were never offered | the loop only takes runs that stopped after the switch-on |
+| D | the call ran below the heavy tier | a run's own tier override and its old model remap applied to the stand-in's call |
+| E | `ask-human` when the only failures were the target's own | nothing compared a run's failing tests with the target |
+| F | the same failing run restarted about hourly, three times | two separate budgets and no comparison of failure sets |
+| G | proof rows no check can satisfy made it ask a person | a stop for the layer author, the operator or an approver is not the stand-in's (unchanged) |
+| H | a pull request carrying a protected file an earlier reviewed commit changed was refused | the gate's refusal (unchanged); such an item now reaches you as one `reserved: protected-path` question |
 
 A suggestion for a stopped run also goes into `agents/<run id>/decision.md` and into the run's
 `needs-human` message (e-mail or command notifier), whose subject ends in `[decide <run id>-<code>]`.

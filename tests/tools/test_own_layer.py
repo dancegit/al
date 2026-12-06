@@ -15,7 +15,7 @@ def assert_declared_stand_in(s: dict) -> None:
     assert "land" not in s["may"] and "promote" not in s["may"] and s["never"] == []
     assert s["maxActionsPerRun"] == 2 and s["maxPerHour"] == 12
     assert s["escalateTo"] == ["dashboard"]
-    assert s["modelSet"] == "heavy" and s["systemd"] is False
+    assert s["modelSet"] == "base" and s["systemd"] is False          # owner request (model economy): base tier
 
 
 def test_own_layer_declares_its_stand_in() -> None:
@@ -61,3 +61,36 @@ def test_own_layer_requires_the_podman_suites_on_the_host() -> None:
     assert check["forbidSkipReason"] == "podman is not installed"
     zero_touch = next(r for r in ir["reviews"] if r["id"] == "zero-touch")
     assert "test-podman" in zero_touch["requireChecks"]
+
+
+def test_own_layer_runs_the_dashboard_suite_on_parallel_workers() -> None:
+    """Both dashboard checks of al's own layer run the suite on six workers, whole files per worker
+    (a file's browser and module fixtures stay on one worker). The proof command keeps its
+    screenshots, Playwright and timeout; the no-browser command stays without Playwright."""
+    layer = json.loads((LAYER / "agentic-layer.json").read_text())
+    commands = {c["name"]: c for c in layer["codebase"]["commands"]}
+    for name in ("test-dashboard", "test-dashboard-proof"):
+        run = commands[name]["run"]
+        assert "--with pytest-xdist" in run, (name, run)
+        assert run.endswith("pytest -q tests -n 6 --dist loadfile)"), (name, run)
+    proof = commands["test-dashboard-proof"]
+    assert proof["run"].startswith("(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots "
+                                   "uv run --with pytest --with playwright")
+    assert proof["timeout"] == 2400
+    assert "playwright" not in commands["test-dashboard"]["run"]
+
+
+def test_own_layer_declares_a_demo_recipe_and_no_scene() -> None:
+    """al's own demo video is generated: the layer holds the recipe (how the demo site starts, which
+    paths get which kind of scene) and not one hand-written scene; the video is advisory."""
+    ir = json.loads(al("compile", LAYER).stdout)
+    demo = ir["demo"]
+    assert demo["require"] is False
+    assert [r["kind"] for r in demo["rules"]] == ["browser", "terminal", "note"]
+    assert demo["scenes"] == [] and "(scene" not in (LAYER / "agentic.rkt").read_text()
+    assert demo["programs"] == ["tools/al", "racket"] and demo["maxScenes"] == 8
+    assert "tools/showcase/demo_site.py" in demo["start"] and "{port}" in demo["url"]
+    promotion = next(p for p in ir["promotions"] if (p["from"], p["to"]) == ("integration", "main"))
+    assert promotion["reviewVideo"] == "advisory"
+    assert json.loads((LAYER / "agentic-layer.json").read_text())["demo"] == demo
+    assert (ROOT / "tools" / "showcase" / "demo_site.py").is_file()       # what the recipe's #:start runs

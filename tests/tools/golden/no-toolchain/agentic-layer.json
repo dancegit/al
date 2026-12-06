@@ -21,6 +21,8 @@
           "args": [
             "$prompt"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "plan",
           "kind": "run",
           "modelSet": "inherit",
@@ -33,6 +35,8 @@
           "args": [
             "$plan"
           ],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "implement",
           "kind": "run",
           "modelSet": "inherit",
@@ -41,6 +45,8 @@
           "when": "always"
         },
         {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "test",
           "collect": [],
           "forbidSkipReason": "",
@@ -55,6 +61,8 @@
         {
           "agent": "",
           "args": [],
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "command": "commit",
           "kind": "run",
           "modelSet": "inherit",
@@ -89,6 +97,8 @@
         "Write",
         "Bash"
       ],
+      "bashDefaultTimeoutMin": null,
+      "bashTimeoutMin": null,
       "id": "claude-code",
       "kind": "claude-code",
       "maxTurns": 600,

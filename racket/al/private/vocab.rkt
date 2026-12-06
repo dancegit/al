@@ -44,7 +44,9 @@
   [allowed-tools (list-of string) ("Read" "Glob" "Grep" "Edit" "Write" "Bash")
    "Tools the headless agent may use without asking (passed as --allowedTools). Narrow it for read-only workflows."]
   [max-turns integer 600 "Turn cap per step (about two and a half hours of work at a usual pace)."]
-  [timeout integer 9000 "Wall-clock seconds per step."])
+  [timeout integer 9000 "Wall-clock seconds per step."]
+  [bash-timeout-min integer #:none "Longest one Bash tool call of a step may run, in minutes (1–240); passed to Claude Code as BASH_MAX_TIMEOUT_MS. none = a value already in the environment, else the built-in default: 45 for build, test and check steps, 20 for every other step."]
+  [bash-default-timeout-min integer #:none "Time limit of a Bash tool call that names none, in minutes (1–240); passed as BASH_DEFAULT_TIMEOUT_MS and never longer than the maximum. none = a value already in the environment, else 10 for build, test and check steps and Claude Code's own 2 minutes for every other step."])
 (define-kind agent codex
   "OpenAI Codex CLI (`codex exec`). It reports no cost, so spending limits count its calls as $0."
   [models (list-of (record model-tier)) () "Named model tiers (see claude-code)."]
@@ -433,7 +435,7 @@
   [require (enum all affected) all "all = every #:require-checks cmd has a passing result for the exact tree that ships (run at the gate, or reused from the same tree). affected = a required cmd with #:always #f whose #:covers no changed path touches is recorded as not affected instead; the compiler warns when this is combined with #:ship merge or deploy."]
   [allowed-classes (list-of (enum chore bug feature patch)) (chore bug)
    "Work classes allowed to ship untouched; others fall back to a human PR."]
-  [max-diff-lines integer 400 "Larger diffs fall back to a human PR."]
+  [max-diff-lines integer 10000 "Larger diffs fall back to a human PR."]
   [block-protected-paths boolean #t "Any change under codebase protected paths falls back to a human PR."]
   [body-cmd (optional-ref cmd) "" "Codebase command whose standard output opens the PR description (see review human)."])
 
@@ -619,7 +621,9 @@
   [model-set tier inherit "Model tier for this step; `inherit` = the command's, unless the request names a tier (a task-file tag or issue keyword)."]
   [retries integer 0 "Re-run on failure."]
   [when (enum always class-feature class-bug class-chore class-patch) always "Run only for this work class."]
-  [agent (optional-ref agent) "" "Agent for this step only; empty = the ADW's agent. Use it for a cheaper model on routine steps or a different vendor for an independent step."])
+  [agent (optional-ref agent) "" "Agent for this step only; empty = the ADW's agent. Use it for a cheaper model on routine steps or a different vendor for an independent step."]
+  [bash-timeout-min integer #:none "Bash time limit for this step only, in minutes (1–240); none = the agent's (see agent claude-code). It has an effect only when a claude-code agent runs the step."]
+  [bash-default-timeout-min integer #:none "Default Bash time limit for this step only, in minutes (1–240); none = the agent's."])
 
 (define-record step-check
   "(check NAME #:cmd C …): a deterministic feedback loop. Runs a codebase command; on failure an agent resolves and the command re-runs. (check NAME #:cmds affected …) stands for one check step per codebase cmd that declares #:covers, each named after its cmd, with #:when-affected #t and the other fields as written."
@@ -630,7 +634,9 @@
   [in (optional-ref environment) "" "Environment option the command runs in, together with the ADW's worktree: a podman option (its own container, e.g. one with #:nested-engine #t) or a nix-devshell option (on the host). \"\" = the ADW's own environment stack. The gate's re-run of the same cmd runs there too."]
   [max-skipped integer -1 "The check fails when more tests than this were skipped (counted from the output of pytest, go test, cargo test, mocha or a collected JUnit report); -1 = no limit. With a limit set, output al cannot count fails the check."]
   [forbid-skip-reason string "" "The check fails when a skipped test's reason contains this text (case-insensitive), e.g. \"no podman\"; \"\" = none. Skips without a visible reason then fail it too (pytest: -rs, go test: -v)."]
-  [when-affected boolean #f "#t = the step runs its cmd only when the run's changed paths (against the run's base; in a review round, since the cmd last passed) touch the cmd's #:covers, or the cmd is #:always #t. Not run, it is recorded as not affected with the paths compared, never as passed. A layer change, a changed path no check of the workflow covers, and a changed file two #:always #f checks cover run it anyway."])
+  [when-affected boolean #f "#t = the step runs its cmd only when the run's changed paths (against the run's base; in a review round, since the cmd last passed) touch the cmd's #:covers, or the cmd is #:always #t. Not run, it is recorded as not affected with the paths compared, never as passed. A layer change, a changed path no check of the workflow covers, and a changed file two #:always #f checks cover run it anyway."]
+  [bash-timeout-min integer #:none "Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's."]
+  [bash-default-timeout-min integer #:none "Default Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's."])
 
 (define-record step-script
   "(script NAME #:cmd C …): run a declared codebase cmd as a workflow step, e.g. a workflow script the team already has. It runs in the run's environment (worktree, container), gets the run context in environment variables (ADW_ID, ADW_PROMPT, ADW_CLASS, ADW_PLAN, ADW_BRANCH, ADW_WORKTREE, ADW_LAYER_DIR, ADW_RESUME), its output becomes the step's output ($out.NAME), and a non-zero exit fails the run, unless the exit code is one of its #:waiting-exit codes: then the run ends as `waiting`, and `--resume` runs the step again with ADW_RESUME=1 (empty otherwise). It is not a check: no resolve loop, and the gate does not count it as verification."
@@ -697,6 +703,55 @@
   "A reservation of (placement … #:reserve …), written as pairs: ((host ID) (classes (CLASS …)))."
   [host symbol #:required "The reserved host: one of #:hosts, not `home`."]
   [classes (list-of (enum chore bug feature patch)) #:required "Work classes the host is kept for; at least one."])
+
+(define-record demo
+  "(demo #:k v … (show KIND …) … [(scene NAME …) …]): the recipe of the demo video of a promotion, written once per repository. `al demo LAYER --from FROM --to TO` finds the runs and pull requests among the commits FROM has and TO lacks, picks a kind of scene for each by the (show …) rules, has the demo-author agent write a scene script from the run's own material, checks the script against #:steps, #:assertions and #:programs, records it and joins one review video with a chapter per run. Declared at most once; needs declared stages."
+  [require boolean #f "#f: the video is advisory. #t: a promotion merges only after the video exists and a person marked it reviewed (al decide LAYER FROM TO reviewed --by NAME)."]
+  [fixture string "" "Shell command that makes the demo data, run before each recorded scene in a checkout of FROM's head; {work} is the scene's own empty folder. It must exit 0."]
+  [start string "" "Shell command that starts the application; it runs during a scene and is stopped after it. {port} is a free local port, {work} the scene's folder."]
+  [url string "" "The address a browser scene opens first, on 127.0.0.1 or localhost; {port} as in #:start. Needed when a (show browser …) rule or a pinned browser scene exists."]
+  [ready-timeout integer 60 "Seconds to wait for #:url to answer after #:start, 1–600."]
+  [viewport (list-of integer) (1280 720) "Width and height of the page in CSS pixels, 320–1920 by 240–1080. The review video is always 1280×720; another shape is fitted with bars."]
+  [steps (list-of (enum navigate click drag type key wait-for pause run)) (navigate click drag type key wait-for pause run) "The steps a generated scene may use; see record demo-step. A script with another step is refused."]
+  [assertions (list-of (enum visible text exit output)) (visible text exit output) "The assertions a generated scene may use; see record demo-expect."]
+  [programs (list-of string) () "The programs a (run …) step of a generated terminal scene may start: the first word of its command must be one of these. Needed when a (show terminal …) rule exists."]
+  [max-scenes integer 12 "At most this many scenes are authored and recorded per video, newest runs first, 1–100; further runs become notes that say so."]
+  [focus (list-of string) () "Sentences for the demo-author about this repository's demo: what the demo data holds, which routes exist, where the browser tests are."])
+
+(define-record demo-rule #:positional (kind)
+  "(show KIND #:paths (GLOB …) #:classes (CLASS …) #:hint \"…\"): a rule of (demo …). A run whose changed paths match one of #:paths (and whose class is one of #:classes, when given) gets a scene of KIND. Rules are tried in the order written; the first that matches wins; a run no rule matches gets a note."
+  [kind (enum browser terminal note) #:required "browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording (also the way to show a test's output); note: a title card with one sentence, nothing recorded and no agent asked."]
+  [paths (list-of string) () "Globs over the run's changed paths, relative, as in (testing … #:escalate (paths …)); empty: any path."]
+  [classes (list-of (enum chore bug feature patch)) () "Work classes; empty: any class."]
+  [hint string "" "One sentence for the demo-author about scenes of this rule, e.g. which command shows such a change."])
+
+(define-record demo-scene
+  "(scene NAME #:source (run|pr \"…\") #:kind browser|terminal|note #:shows \"…\" … (steps …) (expect …)): a pinned, hand-written scene for one run or pull request; it is used instead of a generated one. The exception: write a rule, not scenes."
+  [kind (enum browser terminal note) #:required "browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording; note: a title card with #:note, nothing recorded."]
+  [shows string #:required "The title card and chapter name: one line of at most 64 characters."]
+  [source (record demo-source) #:required "The run or pull request the scene is pinned to: (run \"ID\") or (pr \"N\")."]
+  [note string "" "note: the sentence under the title, one line of at most 90 characters."])
+
+(define-record demo-source #:positional (by ref)
+  "The run or pull request a pinned scene is for: (run \"ID\") = the run with the id ID (8 hexadecimal characters); (pr \"N\") = the pull request number N (digits)."
+  [by (enum run pr) #:required "run or pr."]
+  [ref string #:required "The run id or the pull request number, in double quotes."])
+
+(define-record demo-step
+  "A step of a scene script (generated by the demo-author as JSON `{\"do\": …}`, or written in a pinned scene's (steps …)). browser: (navigate \"PATH\"), (click \"SELECTOR\"), (drag \"SELECTOR\" ((X Y) (X Y) …)), (type \"SELECTOR\" \"TEXT\"), (key \"NAME\"), (wait-for #:selector \"S\") or (wait-for #:text \"T\"), (pause SECONDS). terminal: (run \"COMMAND\"). Every step takes #:caption; a caption stays until the next one."
+  [selector string "" "click, drag, type, wait-for: a CSS selector."]
+  [text string "" "navigate: a path or fragment appended to #:url, or a full loopback URL; type: the text typed; key: the key name, e.g. Enter or Control+a; wait-for: text that must appear; run: the command, one program with its arguments, no shell operators."]
+  [points (list-of (list-of integer)) () "drag: at least two (X Y) points in CSS pixels from the element's top-left corner; the mouse is pressed at the first, moves through each and is released at the last."]
+  [seconds decimal 0 "pause: how long, above 0 and at most 30."]
+  [timeout integer 15 "wait-for: seconds to wait, 1–300."]
+  [exit integer 0 "run: the exit code the command must end with."]
+  [caption string "" "One line of at most 90 characters shown at the bottom from this step on."])
+
+(define-record demo-expect
+  "An assertion of a scene script (generated by the demo-author as JSON `{\"that\": …}`, or written in a pinned scene's (expect …)), checked after its steps; a scene with a failed assertion records nothing. browser: (visible \"SELECTOR\"), (text \"TEXT\"). terminal: (exit N) for the last command, (output \"TEXT\") for the scene's whole output."
+  [selector string "" "visible: a CSS selector that must match a visible element."]
+  [text string "" "text, output: words that must be present."]
+  [code integer 0 "exit: the exit code."])
 
 ;; ---------------------------------------------------------------------------------------
 ;; Derived lists and the semantic rules the compiler enforces (also printed in the reference)
@@ -807,6 +862,7 @@
     "An ADW with #:changes layer must use a review option of kind `human` or `agent`: a change to how agents work always passes a person."
     "(dashboard …) is declared at most once; omitted, it is (dashboard local) on 127.0.0.1:8765. A #:bind that is not a loopback address (127.x.x.x, ::1, localhost) needs #:token-env naming the environment variable that holds the access token; #:port is 1–65535 and #:poll-ms at least 100."
     "Model tiers: an agent's tiers are `base` and `heavy` (from #:model-base / #:model-heavy, which have defaults) plus every (TIER \"MODEL\") in its #:models; a tier given both ways, or twice, is an error, and `inherit` is not a tier name. Every tier a workflow can use must be declared on the agent that runs it: run steps (their #:model-set, else their command's) on the step's #:agent or the ADW's agent; check #:resolve commands and review #:patch / #:implement commands on the ADW's agent; the review command on the review option's #:agent, else the ADW's agent. The mock agent accepts every tier. #:effort is only available for claude-code and codex (codex: not `max`)."
+    "#:bash-timeout-min and #:bash-default-timeout-min are 1–240 minutes. A step's value wins over the agent's, the agent's over a BASH_MAX_TIMEOUT_MS / BASH_DEFAULT_TIMEOUT_MS already in the environment, and that over the built-in default; a default longer than the maximum is cut to the maximum."
     "(budget limits …) is declared at most once; every limit given is greater than 0; #:limit-stop-percent is 0–100 (0 = off), #:on-limit wait needs a #:limit-stop-percent above 0, and #:limit-wait-minutes is at least 1."
     "(stand-in off|suggest|auto …) is declared at most once; omitted, the stand-in is off. #:may and #:never share no kind; kind auto needs a non-empty #:may; #:max-actions-per-run is 1–20 and #:max-per-hour 1–1000; #:escalate-to lists at least one of dashboard, notify, and notify needs a notifier that lists needs-human; #:model-set is a tier declared on the agent of every ADW."
     "#:may land needs a review option of kind auto with #:ship merge or deploy used by an ADW with a (ship) step; #:may promote needs declared stages; #:systemd #t needs (dashboard local)."
@@ -844,7 +900,10 @@
     "A review with #:require affected and #:ship merge or deploy compiles with a warning: required checks no changed path touches are not run before the change ships without a person."
     "(cmd … #:targeted T): T contains {tests}, {files} or {packages} and no other {…} placeholder; `path-map` in #:select needs #:path-map, `command` needs #:select-cmd (and #:select-cmd needs `command`), `coverage` needs #:record-coverage; #:max-targeted is at least 1; #:record-coverage other than none needs #:coverage-run and #:coverage-file; #:test-root, #:coverage-file and #:path-map patterns are relative, without `..` or a leading `/`, and path-map patterns use only {name} and {dir}."
     "(testing …) is declared at most once; #:escalate items are (paths G …), (diff-lines N), (files N), (lockfile), (layer), (unmapped), (class C …); #:batch items are (every N) and (after-hours H), N and H at least 1; an item and the field it stands for are not both given; #:max-miss-percent is 0–100."
-    "Without (testing …) every check runs its full form. A zero-touch ADW (review auto with #:ship merge or deploy) whose runs can land on the final stage (no stages, or a class routed to the final stage) at a #:per-run depth other than full needs #:batch-every or #:batch-after-hours: the full suites must be proven per batch on that branch."))
+    "Without (testing …) every check runs its full form. A zero-touch ADW (review auto with #:ship merge or deploy) whose runs can land on the final stage (no stages, or a class routed to the final stage) at a #:per-run depth other than full needs #:batch-every or #:batch-after-hours: the full suites must be proven per batch on that branch."
+    "(demo …) is declared at most once and needs declared stages. A (show browser …) rule or a pinned browser scene needs #:url on 127.0.0.1 or localhost (with {port} when #:start is given) and the steps navigate and wait-for among #:steps; a (show terminal …) rule or a pinned terminal scene needs run among #:steps and at least one of #:programs. #:viewport is (WIDTH HEIGHT) within 320–1920 by 240–1080; #:ready-timeout is 1–600; #:max-scenes is 1–100; #:paths globs are relative, without `..` or a leading `/`; a #:hint and a #:focus sentence are one line."
+    "A scene script, generated or pinned, has a kind, #:shows of at most 64 characters, steps and assertions: a browser scene uses navigate, click, drag, type, key, wait-for and pause and at least one of the assertions visible and text; a terminal scene uses run only (one program of #:programs with its arguments, no shell operators) and at least one of exit and output; a note has #:note of at most 90 characters and neither steps nor assertions. drag takes at least two (X Y) points of integers ≥ 0; wait-for takes exactly one of #:selector and #:text; pause is above 0 and at most 30 seconds; a caption is one line of at most 90 characters."
+    "Pinned (scene NAME …) names are unique, and so are their #:source; (run \"ID\") has 8 hexadecimal characters, (pr \"N\") digits. With (demo …), every promotion carries reviewVideo: \"required\" when #:require is #t, else \"advisory\"."))
 
 ;; What each toolchain feature adds (enum order of the `features` field of (toolchain nix …));
 ;; printed in the reference and by `al explain`.

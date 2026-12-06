@@ -194,12 +194,14 @@ def test_scope_is_declared_may_minus_never_narrowed_locally(make_layer, tmp_path
     assert standin.scope(layer)["paused"] is True
 
 
-def test_a_local_kind_the_layer_does_not_offer_is_ignored(make_layer, tmp_path):
+def test_a_local_kind_beyond_the_declaration_is_allowed_never_is_not(make_layer, tmp_path):
     layer_dir = _layer(make_layer, tmp_path)
     set_ir(layer_dir, standIn=declared("auto", may=["resume"], never=["promote"]))
     decide.write_setting(layer_dir, may=["resume", "land", "promote", "settle"])
     scope = standin.scope(ir.load(layer_dir))
-    assert scope["may"] == ["resume"] and "land" in scope["suggests"] and "promote" not in scope["suggests"]
+    assert scope["may"] == ["resume", "settle", "land"]          # the local list in standin.KINDS order, without #:never
+    assert scope["beyond"] == ["settle", "land"]
+    assert "promote" not in scope["may"] and "promote" not in scope["suggests"]
 
 
 # ------------------------------------------------------------------------------------ the contract
@@ -375,6 +377,45 @@ def test_not_eligible_as_before(make_layer, tmp_path, spawned):
     # a running run is not recorded: it will stop again, and that stop is looked at
     assert spawned == [] and [e["status"] for e in log(layer_dir)] == ["skipped"] * 4
     assert "decision" not in json.loads(original)
+
+
+def test_a_fable_limit_stop_is_not_skipped_for_the_usage_limit(make_layer, tmp_path, spawned):
+    layer_dir = stopped_run(make_layer, tmp_path, stand_in=declared("auto", may=ALL))
+    decider(layer_dir, "resume")
+    path = layer_dir / "agents" / ADW_ID / "state.json"
+    data = json.loads(path.read_text())
+    data["usage"] = {"stopped": {"window": "seven_day", "step": "build", "model": "claude-fable-5-2"}}
+    path.write_text(json.dumps(data))
+    result = standin.consider(ir.load(layer_dir), item_for(), force_suggest=True)
+    reason = str((result.get("entry") or result).get("reason") or "")
+    assert not (result["status"] == "skipped" and "usage limit" in reason), result
+
+
+def test_a_batch_run_is_not_eligible_and_is_looked_at_once(make_layer, tmp_path, spawned):
+    """A failed run of the kit workflow verify-batch is not a request: the stand-in never restarts or
+    resumes it (`al batch` runs the full suites again), and it looks at the stop once."""
+    layer_dir = stopped_run(make_layer, tmp_path, stand_in=declared("auto", may=["restart", "resume", "settle"]))
+    decider(layer_dir, "restart")
+    definition = {"name": "verify-batch", "batch": {"branch": "main", "stage": "", "base": "demo"},
+                  "steps": [{"kind": "batch", "name": n, "action": n} for n in ("open", "checks", "record", "close")]}
+    path = layer_dir / "agents" / ADW_ID / "state.json"
+    data = json.loads(path.read_text())
+    data.update(adw="verify-batch", prompt="verify the full suites on main", definition=definition, ship={})
+    path.write_text(json.dumps(data))
+    layer = ir.load(layer_dir)
+    state = ADWState(adw_id=ADW_ID, adw="verify-batch", prompt="verify the full suites on main", status="failed",
+                     definition=definition)
+    why = standin.not_eligible(layer, state, definition, item_for())
+    assert "a batch run (kit workflow verify-batch)" in why and "`al batch`" in why
+    assert standin.not_eligible(layer, ADWState(adw_id=ADW_ID, adw="demo", prompt=PROMPT, status="failed"), ADW,
+                                item_for()) == "", "an ordinary failed run is looked at as before"
+    calls = len(state_module.load(layer_dir, ADW_ID).agent_calls)
+    result = standin.consider(layer, item_for())
+    assert result["status"] == "skipped" and result["entry"]["reason"] == why, result
+    assert spawned == [] and len(state_module.load(layer_dir, ADW_ID).agent_calls) == calls
+    assert standin.consider(ir.load(layer_dir), item_for())["status"] == "seen", "the same stop is not looked at twice"
+    assert spawned == [] and [(e["status"], e["reason"]) for e in log(layer_dir)] == [("skipped", why)]
+    assert sorted(p.name for p in (layer_dir / "agents").iterdir() if (p / "state.json").is_file()) == [ADW_ID]
 
 
 # ------------------------------------------------------------------------------------ every decision kind

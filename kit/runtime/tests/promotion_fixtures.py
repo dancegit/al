@@ -1,6 +1,7 @@
 """Helpers for the promotion tests: a layer that delivers into a sprint (the compiler's real stages
 and promotion, data/delivery-sprint.json), real delivered runs (runner.main with mock scripts), and
-a fake Forgejo that records pull requests, reviews, comments, assets and merges."""
+a fake Forgejo that records pull requests, reviews, comments, assets and merges, and a fake of GitHub's
+workflow runs (FakeGitHubActions)."""
 from __future__ import annotations
 
 import base64
@@ -347,6 +348,60 @@ class FakeForgeCI:
 
             raise forge.ForgeError(f"GET {url} -> HTTP 404: not found")
         raise AssertionError(f"unexpected forge call {method} {path}")
+
+
+class FakeGitHubActions:
+    """An `http_request` replacement for GitHubForge.workflow_runs: the workflow runs of a commit and the
+    jobs of a run; any other call fails the test.
+
+    `rule(sha)` gives the runs of a commit, each `{"id", "name", "workflow_id", "event", "status",
+    "conclusion", "jobs": [(name, status, conclusion), …]}`; `fail` is an exception raised on every call
+    (no network). `calls` holds (method, path), `queried` the head_sha values asked for and `headers` a
+    copy of the headers of every call."""
+
+    def __init__(self, rule: Any = None, fail: BaseException | None = None) -> None:
+        self.rule = rule or (lambda sha: [])
+        self.fail = fail
+        self.calls: list[tuple[str, str]] = []
+        self.queried: list[str] = []
+        self.headers: list[dict[str, str]] = []
+        self.urls: list[str] = []
+        self._runs: dict[int, dict[str, Any]] = {}
+
+    @staticmethod
+    def _url(run_id: Any, job: int | None = None) -> str:
+        return f"https://github.com/acme/webshop/actions/runs/{run_id}" + ("" if job is None else f"/job/{job}")
+
+    def __call__(self, method: str, url: str, headers: Any, body: bytes | None, timeout: float = 30.0):
+        path, _, query = url.split("/repos/", 1)[-1].partition("?")
+        path = "/" + path.split("/", 2)[2] if path.count("/") >= 2 else "/" + path
+        self.calls.append((method, path))
+        self.headers.append(dict(headers))
+        self.urls.append(url)
+        if self.fail is not None:
+            raise self.fail
+        parts = path.strip("/").split("/")
+        if method == "GET" and parts == ["actions", "runs"]:
+            sha = dict(item.partition("=")[::2] for item in query.split("&")).get("head_sha", "")
+            self.queried.append(sha)
+            runs = [dict(run) for run in self.rule(sha)]
+            for run in runs:
+                self._runs[int(run["id"])] = run
+            listed = [{**{k: v for k, v in run.items() if k != "jobs"}, "head_sha": sha,
+                       "html_url": self._url(run["id"])} for run in runs]
+            return 200, {"total_count": len(listed), "workflow_runs": listed}
+        if method == "GET" and len(parts) == 4 and parts[:2] == ["actions", "runs"] and parts[3] == "jobs":
+            run = self._runs[int(parts[2])]
+            return 200, {"jobs": [{"name": name, "status": status, "conclusion": conclusion,
+                                   "html_url": self._url(run["id"], index)}
+                                  for index, (name, status, conclusion) in enumerate(run.get("jobs") or [], 1)]}
+        raise AssertionError(f"unexpected forge call {method} {path}")
+
+
+def github_forge(pull_requests: bool = False) -> dict[str, Any]:
+    """The IR forge object of a GitHub forge (#:pull-requests as given)."""
+    return {"id": "github", "kind": "github", "status": "stable", "host": "github.com", "repo": "acme/webshop",
+            "tokenEnv": "GITHUB_TOKEN", "botMarker": "[ADW-BOT]", "pullRequests": pull_requests}
 
 
 def forgejo_forge(pull_requests: bool = False) -> dict[str, Any]:

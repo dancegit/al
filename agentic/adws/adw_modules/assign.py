@@ -18,7 +18,7 @@ function that says what an agent would do about it; `al assign LAYER RUN` (the l
     a login failure, a time limit, a process    resume       --resume from the step that stopped, unchanged
     that died, a waiting step
     it failed before changing anything          start-again  the same request again; the new run replaces it
-    settled, passed, or under way               none         nothing
+    settled, passed, under way, or a batch run  none         nothing
 
 No second engine: an integration run (a rejected run has no worktree any more, so it continues in
 a new run), `--resume` of the run itself (a failed run keeps its worktree), or launch.start. A
@@ -39,7 +39,8 @@ Records:
 Limits: a person gives a run to an agent MAX_CLICKS times (`--override` once more); the stand-in
 MAX_STAND_IN time, never counted as a click, and counted over a run and every run it replaces (a
 request that was started again is a new run; the stand-in does not start it a second time). A run
-that stopped twice for the same reason stays with the person.
+that stopped twice for the same reason stays with the person. The stand-in (`--by decider`) starts
+nothing unless its mode (decide.mode_for, read at the call) is `auto`.
 
 Refusals are classified (REASONS) and printed as `assign:<reason>: <words>`.
 
@@ -61,7 +62,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Mapping
 
-from . import affected, artefacts, decide, events, integrate, ir, models, state as state_module
+from . import affected, artefacts, batch, decide, events, integrate, ir, models, state as state_module
+from . import usage as usage_module
 from .errors import LayerError, StepFailed
 from .integrate import IntegrateError, first_line
 
@@ -581,6 +583,12 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
     if stopped["status"] not in ("handed-over", "failed", "died", "waiting"):
         return done("none", f"it is {stopped['status'] or 'unknown'}", blocked="not-stopped",
                     why=f"run {run_id} is {stopped['status'] or 'unknown'}: not a stopped run")
+    if batch.is_batch_run(state):       # never a request launch.start can start, and never resumed as one
+        again = batch.rerun_words(state)
+        return done("none", f"a batch run (kit workflow {batch.ADW_NAME}): run the full suites again with "
+                            f"`{again}`, or settle it", blocked="not-stopped",
+                    why=f"run {run_id} is a batch run (kit workflow {batch.ADW_NAME}), not a request an agent "
+                        f"takes: `{again}` runs the full suites again")
 
     source = _source(layer, run_id, found)
     work = _state(layer, source) if source else state
@@ -743,6 +751,11 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
     usage = (state.get("usage") or {}).get("stopped") if isinstance(state.get("usage"), dict) else None
     if can_resume and (key in ("login", "time-limit", "died") or key.startswith("waiting:") or usage):   # 7
         out["from_step"] = step
+        if usage and usage_module.on_fallback(state.get("usage") or {}, state.get("steps") or []):
+            return done("resume", f"resume from {step} on the fallback model claude-opus-5-5 (Fable usage limit)",
+                        [f"resume run {run_id} in its own worktree from step {step}",
+                         "agent calls routed to claude-fable-5-2 run on claude-opus-5-5 until its limit resets",
+                         "then the remaining steps: the checks, the review and the unchanged gate"])
         return done("resume", f"resume from {step}, unchanged",
                     [f"resume run {run_id} in its own worktree from step {step}, unchanged",
                      "then the remaining steps: the checks, the review and the unchanged gate"])
@@ -789,7 +802,9 @@ def plan_lines(found: Mapping[str, Any]) -> list[str]:
             lines.append(f"  {item.get('n')}. {item.get('at')} by {item.get('by')}: {item.get('kind')}"
                          + (f", run {item['run']}" if item.get("run") else "") + f": {item.get('outcome')}"
                          + (f" ({item['why']})" if item.get("why") else ""))
-    limit = f"limit:      {found.get('clicks', 0)} of {MAX_CLICKS} used"
+    clicks = int(found.get("clicks", 0) or 0)
+    limit = (f"limit:      {clicks} of {MAX_CLICKS} used" if clicks <= MAX_CLICKS else
+             f"limit:      {MAX_CLICKS} of {MAX_CLICKS} used, and {clicks - MAX_CLICKS} more by --override")
     if found.get("blocked"):
         limit += f"; not started: {found['blocked']}: {found.get('blocked_why')}"
     lines.append(limit)
@@ -938,6 +953,26 @@ def _stand_in_attempts(layer: Any, run_id: str) -> tuple[int, str]:
     return count, where
 
 
+def _looping(layer: Any, run_id: str) -> str:
+    """delegation.looping for the run: its failure set is one an earlier automatic attempt was meant to cure."""
+    from . import delegation
+
+    try:
+        return delegation.looping(layer, state_module.load(layer.layer_dir, run_id))
+    except (LayerError, OSError, ValueError):
+        return ""
+
+
+def _failures(layer: Any, run_id: str) -> str:
+    """delegation.failure_key of the run's stop ("" when its state cannot be read)."""
+    from . import delegation
+
+    try:
+        return delegation.failure_key(layer, state_module.load(layer.layer_dir, run_id))
+    except (LayerError, OSError, ValueError):
+        return ""
+
+
 def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str = "", override: bool = False,
          detach: bool = True, dry_run: bool = False, model_set: str = "", spawn: Any = None,
          quiet: bool = False) -> dict[str, Any]:
@@ -960,18 +995,29 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
                               f"the stand-in gave run {where}, which run {run_id} replaces, to an agent already; "
                               "it stays with a person")
         refused = found["blocked"] not in ("", "limit")
+        if kind in RESUME_KINDS + ("start-again",):
+            loop = _looping(layer, run_id)
+            if loop:
+                raise AssignError("limit", f"run {run_id} stopped with {loop}: it is not started again "
+                                           "automatically; it stays with a person")
     else:
         refused = bool(found["blocked"]) and not (found["blocked"] == "limit" and override)
     if refused or kind in ("none", "person"):
         raise AssignError(found["blocked"] or "not-stopped", found["blocked_why"] or found["summary"])
     if kind in RESUME_KINDS + ("start-again",) and not (layer_dir / "adws").is_dir():
         raise AssignError("no-script", "the layer has no adws/ directory: run `al gen` on it")
+    if by == "decider":                                       # the stand-in acts only in `auto`, whoever asks
+        mode, source = decide.mode_for(layer, str(_state(layer, run_id).get("decider") or "") or None)
+        if mode != "auto":
+            raise AssignError("needs-a-person", f"the stand-in's mode is {mode} ({source}), not auto: run {run_id} "
+                                                "is not given to an agent without a person's answer; it stays with "
+                                                "a person")
     record = read_record(layer, run_id)
     n = len(record["attempts"]) + 1
     new_id = _new_id(layer_dir) if kind in INTEGRATION_KINDS else run_id if kind in RESUME_KINDS else ""
     attempt = {"n": n, "at": _stamp(), "by": by, "who": " ".join(str(who or "").split())[:MAX_WHO], "kind": kind,
                "note": found["note"], "run": new_id, "reason": found["stop"]["key"], "outcome": "started",
-               "after": "", "why": ""}
+               "after": "", "why": "", "failures": _failures(layer, run_id)}
     record["attempts"].append(attempt)
     _write_record(layer, run_id, record)
     _event(layer, run_id, "assign.attempt", n=n, by=by, kind=kind, run=new_id, reason=attempt["reason"],
@@ -1024,7 +1070,8 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
 
 def stopped_runs(layer: Any) -> list[str]:
     """Ids of the layer's runs that wait for a person: ended handed over, failed or waiting, or
-    died; not settled, not started again by another run, not an integration or promotion run."""
+    died; not settled, not started again by another run, not an integration or promotion run, and
+    not a batch run (kit workflow verify-batch: `al batch` runs the full suites again)."""
     states: dict[str, dict[str, Any]] = {}
     for path in sorted((Path(layer.layer_dir) / "agents").glob("*/state.json")):
         data = integrate._read_json(path)
@@ -1034,7 +1081,7 @@ def stopped_runs(layer: Any) -> list[str]:
     found = []
     for run_id, data in states.items():
         if (data.get("adw") == integrate.ADW_NAME or data.get("integration") or data.get("promotion")
-                or data.get("fanout_parent") or run_id in replaced):
+                or data.get("fanout_parent") or run_id in replaced or batch.is_batch_run(data)):
             continue
         if (state_module.run_dir(layer.layer_dir, run_id) / integrate.SETTLEMENT_FILE).is_file():
             continue

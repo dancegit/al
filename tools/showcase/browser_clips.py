@@ -78,8 +78,11 @@ class Recorder:
         webm, cues = r.result
     """
 
-    def __init__(self, base: str, video: bool = True, ignore: tuple[str, ...] = ("favicon",)) -> None:
+    def __init__(self, base: str, video: bool = True, ignore: tuple[str, ...] = ("favicon",),
+                 viewport: dict[str, int] | None = None) -> None:
         self.base, self.video, self.ignore = base, video, ignore
+        self.viewport = viewport           # None: VIEWPORT (the showcase); a review scene may give its own
+        self.seconds = 0.0                 # set on exit: how long the page was recorded for, on the cues' clock
         self.cues: list[tuple[float, str]] = []
         self.errors: list[str] = []
         self.result: tuple[Path | None, list[tuple[float, str]]] = (None, [])
@@ -90,9 +93,10 @@ class Recorder:
         system_ffmpeg_for_playwright(self._tmp / "playwright")
         self._pw = sync_playwright().start()
         self.browser = self._pw.chromium.launch(executable_path=chrome_path(), headless=True)
-        options = {"viewport": VIEWPORT, "device_scale_factor": 1}
+        viewport = self.viewport or VIEWPORT
+        options = {"viewport": viewport, "device_scale_factor": 1}
         if self.video:
-            options.update(record_video_dir=str(self._tmp), record_video_size=VIEWPORT)
+            options.update(record_video_dir=str(self._tmp), record_video_size=viewport)
         self.context = self.browser.new_context(**options)
         self.page = self.context.new_page()
         self.t0 = time.monotonic()
@@ -108,15 +112,20 @@ class Recorder:
         if errors:
             raise RuntimeError(f"the page reported errors; nothing is recorded: {errors}")
 
-    def cue(self, text: str) -> None:
+    def guard(self) -> None:
+        """No page or console error so far, and nothing private in the page's whole text."""
         self.check()
         privacy.check_private(self.page.inner_text("body"), FORBIDDEN, allowed=(str(Path.home()),))
+
+    def cue(self, text: str) -> None:
+        self.guard()
         self.cues.append((time.monotonic() - self.t0, text))
 
     def pause(self, seconds: float) -> None:
         self.page.wait_for_timeout(int(seconds * 1000))
 
     def __exit__(self, kind, value, tb) -> None:
+        self.seconds = time.monotonic() - self.t0
         video = self.page.video if self.video else None
         try:
             self.context.close()

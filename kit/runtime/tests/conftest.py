@@ -64,6 +64,17 @@ def make_layer(tmp_path: Path, app_repo: Path):
     return factory
 
 
+@pytest.fixture(autouse=True)
+def forge_ci_offline(monkeypatch):
+    """No test asks a real forge for workflow runs: a promotion on a GitHub forge behaves as "CI missing"
+    and runs its local checks. test_promotion_ci_evidence.py overrides this with its own double."""
+    from adw_modules import forge
+
+    def offline(self, sha):
+        raise forge.ForgeError("no forge CI lookup in this test")
+
+    monkeypatch.setattr(forge.GitHubForge, "workflow_runs", offline)
+
 
 @pytest.fixture(scope="session", autouse=True)
 def _al_labelled_podman():

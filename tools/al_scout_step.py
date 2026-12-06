@@ -61,6 +61,8 @@ def verify_commands(al: Any, app: Path, layer: Path, commands: list[dict], timeo
         raise ScoutError(f"cannot create the scout worktree: {cp.stderr.strip()}")
     try:
         say(f"scout: running {len(commands)} detected command(s) once in a throwaway worktree ({timeout}s each at most)")
+        if network:
+            say("scout: network allowed: commands that need the network run too (--network)")
         for c in commands:
             row: dict[str, Any] = {"name": c["name"], "shell": c["shell"], "network": c["network"]}
             if c.get("network") == "yes" and not network:
@@ -92,8 +94,10 @@ def scout_prompt(app: Path, layer: Path, root: Path = ROOT) -> str:
             f"You may write only inside {layer}.\n\n--- meta/commands/scout-codebase.md ---\n\n{command}")
 
 
-def scout_isolation(app: Path, layer: Path) -> al_tools.Isolation:
-    return al_tools.agent_isolation(layer, layer, [*SCOUT_TOOLS, f"Bash(git -C {app}:*)"])
+def scout_isolation(app: Path, layer: Path, root: Path = ROOT) -> al_tools.Isolation:
+    """Scout may read al's meta/ and the application and run the read-only commands; it writes in the layer only."""
+    return al_tools.agent_isolation(layer, layer, [*SCOUT_TOOLS, *al_tools.read_rules(app)],
+                                    read_dirs=[root / "meta", app])
 
 
 def complete(al: Any, app: Path, layer: Path, agent: str = "claude-code", mock: Path | None = None,

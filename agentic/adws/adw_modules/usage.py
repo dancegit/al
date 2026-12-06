@@ -43,6 +43,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -50,7 +51,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
-from . import events
+from . import events, models
 from .errors import StepFailed
 
 FILE_NAME = "subscription-usage.json"
@@ -60,6 +61,13 @@ API_KEY = "api-key"
 API_KEY_SOURCES = ("ANTHROPIC_API_KEY", "apiKeyHelper", "/login managed key")
 LABELS = {"five_hour": "5-hour", "seven_day": "weekly"}
 DEFAULT_WAIT_MINUTES = 300
+MODEL_LIMITS_NAME = "model-limits.json"   # agents/: the per-model limit memory (never agents/settings/models.json)
+# what a provider says when it refuses a call at a usage or rate limit; only used to decide whether
+# a call routed to a model with a fallback (models.FALLBACK_MODELS) is retried on it. Narrow on purpose:
+# an error text may end with the transcript itself, so the CLI's own keys (`rate_limit_event`,
+# `rateLimitType`) and a bare number such as a token count of 429 do not match
+PROVIDER_LIMIT = re.compile(r"usage limit|\brate[ _-]?limit(?:s|ed|ing)?\b|hit your limit|limit reached"
+                            r"|(?:error|status|http)\W{0,3}429\b|\b429 too many requests", re.I)
 
 # the clock, replaceable by tests: always called through the module attribute
 now = time.time
@@ -295,6 +303,101 @@ def record(layer: Any, state: Any, step: str, owner: str, raw_path: Path) -> dic
             print(f"[usage] warning: cannot record subscription usage in {target}: {type(exc).__name__}: {exc}; "
                   "continuing without it", file=sys.stderr, flush=True)
     return found
+
+
+# ---------------------------------------------------------------- the per-model limit memory
+#
+# agents/model-limits.json, layer level, written under the same flock as the status file:
+#
+#     {"version": 1, "models": {"claude-fable-5-2": {"until": "2026-11-19T14:00:00+00:00",
+#                                                    "reason": "limit:seven_day", "run": "1a2b3c4d",
+#                                                    "step": "plan", "at": "…"}}}
+#
+# While `until` has not passed, calls routed to that model go straight to its fallback.
+
+def provider_limit(text: str) -> bool:
+    """True when an agent's error text reads as a provider usage or rate limit."""
+    return bool(PROVIDER_LIMIT.search(str(text or "")))
+
+
+def limits_path(layer_dir: Any) -> Path:
+    return Path(layer_dir) / "agents" / MODEL_LIMITS_NAME
+
+
+def _load_limits(layer_dir: Any) -> dict[str, Any]:
+    try:
+        data = json.loads(limits_path(layer_dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def remember(layer_dir: Any, model: str, until: str, reason: str, run: str, step: str) -> None:
+    """Remember that `model` refused calls at a limit until `until`. Never raises."""
+    target = limits_path(layer_dir)
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = os.open(target.with_name(LOCK_NAME), os.O_CREAT | os.O_RDWR, 0o644)
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            data = _load_limits(layer_dir)
+            kept = data.get("models")
+            kept = kept if isinstance(kept, dict) else {}
+            kept[model] = {"until": until, "reason": reason, "run": run, "step": step, "at": _stamp()}
+            data = {**data, "version": 1, "models": kept}
+            temporary = ""
+            try:
+                with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, prefix=".limits-",
+                                                 delete=False) as out:
+                    temporary = out.name
+                    json.dump(data, out, indent=2, sort_keys=True)
+                    out.write("\n")
+                os.replace(temporary, target)
+            except BaseException:
+                if temporary:
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass  # the temp file is already gone; the original error is the one to report
+                raise
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+            os.close(handle)
+    except OSError as exc:
+        print(f"[usage] warning: cannot remember the limit of {model} in {target}: {type(exc).__name__}: {exc}; "
+              "continuing without it", file=sys.stderr, flush=True)
+
+
+def remembered(layer_dir: Any, model: str) -> dict[str, Any] | None:
+    """The remembered limit of `model` while its `until` has not passed, else None (also for a broken file)."""
+    kept = _load_limits(layer_dir).get("models")
+    entry = kept.get(model) if isinstance(kept, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    until = epoch(entry.get("until"))
+    if until is None or until <= now():
+        return None
+    return entry
+
+
+def stopped_model(usage_record: Mapping[str, Any], steps: list[Any]) -> str:
+    """The model a usage stop happened on: the stop's own `model`, or (for a stop recorded before it
+    had one) the `model` of the last record of the stopped step; "" when neither says."""
+    stopped = (usage_record or {}).get("stopped")
+    if not isinstance(stopped, Mapping):
+        return ""
+    if stopped.get("model"):
+        return str(stopped["model"])
+    step = stopped.get("step")
+    for record in reversed(list(steps or [])):
+        if isinstance(record, Mapping) and record.get("name") == step:
+            return str(record.get("model") or "")
+    return ""
+
+
+def on_fallback(usage_record: Mapping[str, Any], steps: list[Any]) -> bool:
+    """True when the usage stop happened on a model that has a fallback (models.FALLBACK_MODELS)."""
+    return stopped_model(usage_record, steps) in models.FALLBACK_MODELS
 
 
 # ---------------------------------------------------------------- stopping and waiting

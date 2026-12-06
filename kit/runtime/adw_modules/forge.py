@@ -18,6 +18,11 @@ row with the same names), something failed or was cancelled, or the time ran out
 (`timeout` when something was reported, `missing` when nothing was). A promotion with
 #:requires forge-ci uses it (see promotion.py).
 
+`client.workflow_runs(sha)` lists the CI workflow runs of one commit with their jobs (GitHub
+Actions over `http_request`, so without a `gh` login; other forges have none) and
+`ci_evidence(runs, sha, required)` says whether they prove the commit: the `checks` step of a
+promotion takes a green run on the exact commit instead of the local check matrix.
+
 `as_layer(x)` normalises what callers pass as "layer": an object with
 `.ir/.layer_dir/.app_root` (what `ir.load` returns), or a layer directory path.
 """
@@ -173,6 +178,7 @@ class ForgeClient:
 
     def create_pr(self, branch: str, base: str, title: str, body: str, draft: bool = False,
                   reviewers: Iterable[str] = ()) -> dict:
+        """An open pull request from `branch` into `base` is updated in place and returned; otherwise one is opened."""
         raise NotImplementedError
 
     def merge_pr(self, number: int, method: str | None = None) -> None:
@@ -217,6 +223,12 @@ class ForgeClient:
         """Every check run and commit status the forge reports for commit `sha`:
         [{"name", "state": success | pending | failure | cancelled, "url"}]."""
         raise ForgeError(f"forge {self.kind} has no CI status")
+
+    def workflow_runs(self, sha: str) -> list[dict]:
+        """Every CI workflow run the forge reports for commit `sha`, each with its jobs:
+        [{"id", "name", "workflow_id", "event", "status", "conclusion", "head_sha", "url",
+        "jobs": [{"name", "status", "conclusion", "url"}]}]."""
+        raise ForgeError(f"forge {self.kind} has no workflow runs")
 
 
 def multipart_file(field: str, filename: str, data: bytes) -> tuple[bytes, str]:
@@ -355,6 +367,19 @@ class GitHubForge(ForgeClient):
         return {"number": int(m.group(1)) if m else 0, "url": url}
 
     def create_pr(self, branch, base, title, body, draft=False, reviewers=()):
+        # GitHub refuses a second open pull request for the same head and base (a handed-over
+        # run's [needs human] one, say): that one is updated in place and returned instead.
+        found = next((p for p in self.find_prs(branch, base) if p["state"] == "open"), None)
+        if found:
+            number = found["number"]
+            self.update_pr(number, title, body)
+            if not draft:
+                view = json.loads(self.gh("pr", "view", str(number), "--json", "isDraft") or "{}")
+                if isinstance(view, dict) and view.get("isDraft"):
+                    self.gh("pr", "ready", str(number))
+            for r in reviewers:
+                self.gh("pr", "edit", str(number), "--add-reviewer", r)
+            return {"number": number, "url": found["url"]}
         args = ["pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body]
         if draft:
             args.append("--draft")
@@ -446,6 +471,45 @@ class GitHubForge(ForgeClient):
             checks.append({"name": str(item.get("context") or ""), "state": state,
                            "url": str(item.get("target_url") or "")})
         return checks
+
+    def _rest(self, path: str) -> Any:
+        """GET `path` of the REST API over `http_request` (not `gh`, so it works without a login);
+        the decoded JSON object. The token (the forge's tokenEnv, else GH_TOKEN, else GITHUB_TOKEN;
+        none: an unauthenticated call) is a request header only: never in an error, a log or state."""
+        root = "https://api.github.com" if self.host == "github.com" else f"https://{self.host}/api/v3"
+        headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "al"}
+        token = (self.token(self.option.get("tokenEnv") or "") or self.token("GH_TOKEN")
+                 or self.token("GITHUB_TOKEN"))
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            _status, data = http_request("GET", root + path, headers, None)  # looked up at call time (tests)
+        except ForgeError as exc:
+            text = str(exc)
+            if token and token in text:  # a server or a proxy that echoes the request: never the token
+                raise ForgeError(text.replace(token, "***")) from None
+            raise
+        if not isinstance(data, dict):
+            raise ForgeError(f"GET {root + path} returned no JSON object")
+        return data
+
+    def workflow_runs(self, sha):
+        listed = self._rest(f"/repos/{self.repo}/actions/runs?head_sha={sha}&per_page=100")
+        found = [item for item in listed.get("workflow_runs") or []
+                 if isinstance(item, dict) and str(item.get("head_sha") or "") == sha and item.get("id")]
+        found = sorted(found, key=lambda item: int(item["id"]), reverse=True)[:20]
+        runs: list[dict] = []
+        for item in found:
+            run_id = int(item["id"])
+            data = self._rest(f"/repos/{self.repo}/actions/runs/{run_id}/jobs?per_page=100&filter=latest")
+            jobs = [{"name": str(job.get("name") or ""), "status": str(job.get("status") or ""),
+                     "conclusion": str(job.get("conclusion") or ""), "url": str(job.get("html_url") or "")}
+                    for job in data.get("jobs") or [] if isinstance(job, dict)]
+            runs.append({"id": run_id, "name": str(item.get("name") or ""),
+                         "workflow_id": int(item.get("workflow_id") or 0), "event": str(item.get("event") or ""),
+                         "status": str(item.get("status") or ""), "conclusion": str(item.get("conclusion") or ""),
+                         "head_sha": sha, "url": str(item.get("html_url") or ""), "jobs": jobs})
+        return runs
 
     def branch_protection(self, branch):
         argv = ["gh", "api", f"repos/{self.repo}/branches/{urllib.parse.quote(branch, safe='')}/protection"]
@@ -561,9 +625,18 @@ class ForgejoForge(ForgeClient):
         # The Forgejo API has no draft flag; a "WIP: " title prefix is the forge's draft convention.
         if draft and not title.startswith("WIP:"):
             title = f"WIP: {title}"
+        reviewers = list(reviewers)
+        # Forgejo answers 409 to a second open pull request for the same head and base (a
+        # handed-over run's [needs human] one, say): that one is updated in place and returned.
+        found = next((p for p in self.find_prs(branch, base) if p["state"] == "open"), None)
+        if found:
+            number = found["number"]
+            self.update_pr(number, title, body)  # a title without "WIP:" is no longer a draft
+            if reviewers:
+                self.request("POST", f"/pulls/{number}/requested_reviewers", {"reviewers": reviewers})
+            return {"number": number, "url": found["url"]}
         data = self.request("POST", "/pulls", {"head": branch, "base": base, "title": title, "body": body})
         number = int(data.get("number") or 0)
-        reviewers = list(reviewers)
         if reviewers and number:
             self.request("POST", f"/pulls/{number}/requested_reviewers", {"reviewers": reviewers})
         return {"number": number, "url": data.get("html_url") or data.get("url") or ""}
@@ -696,6 +769,65 @@ def wait_for_ci(client: ForgeClient, sha: str, timeout_s: float, poll_s: float |
         previous = names if runs and states == {"success"} else None
         sleep(max(0.0, min(float(poll_s or CI_POLL_SECONDS), deadline - monotonic())))
     return {"commit": sha, "outcome": outcome, "runs": runs, "waited_s": int(monotonic() - start), "error": error}
+
+
+def ci_evidence(runs: Iterable[Mapping], sha: str, required: Iterable[str] = ()) -> dict:
+    """Whether the workflow runs of commit `sha` (`client.workflow_runs(sha)`) prove it. Pure.
+
+    Only runs of exactly `sha` count; none: missing. Per workflow (`workflow_id`) a green run is
+    taken (completed, every job success or skipped, at least one success), else the newest; push
+    and pull_request runs count alike. Of the chosen runs: a job concluded otherwise is in `failed`,
+    a run or job not completed in `pending`, a completed run without a job is failed. Each name in
+    `required` must also match a job (`name`, or a matrix job `name (…)`), else it is in `missing`;
+    a skipped job is never required. outcome: failed, else pending, else missing, else passed.
+    """
+    def run_id(run: Mapping) -> int:
+        try:
+            return int(run.get("id") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def green(run: Mapping) -> bool:
+        results = [str(job.get("conclusion") or "") for job in run.get("jobs") or []]
+        return (str(run.get("status") or "") == "completed" and "success" in results
+                and all(r in ("success", "skipped") for r in results))
+
+    result: dict[str, Any] = {"commit": sha, "outcome": "missing", "runs": [], "jobs": [], "failed": [],
+                              "pending": [], "missing": []}
+    workflows: dict[Any, list[Mapping]] = {}
+    for run in runs:
+        if isinstance(run, Mapping) and str(run.get("head_sha") or "") == sha:
+            workflows.setdefault(run.get("workflow_id"), []).append(run)
+    if not workflows:
+        return result
+    chosen = [next((r for r in sorted(group, key=run_id, reverse=True) if green(r)), max(group, key=run_id))
+              for group in workflows.values()]
+    for run in sorted(chosen, key=run_id):
+        rid, done = run_id(run), str(run.get("status") or "") == "completed"
+        jobs = [job for job in run.get("jobs") or [] if isinstance(job, Mapping)]
+        result["runs"].append({"id": rid, "name": str(run.get("name") or ""), "event": str(run.get("event") or ""),
+                               "url": str(run.get("url") or ""), "conclusion": str(run.get("conclusion") or "")})
+        if done and not jobs:
+            result["failed"].append(f"no job (run {rid})")
+        waiting = False
+        for job in jobs:
+            name, conclusion = str(job.get("name") or ""), str(job.get("conclusion") or "")
+            finished = bool(conclusion) and str(job.get("status") or "completed") == "completed"
+            result["jobs"].append({"name": name, "conclusion": conclusion if finished else "pending", "run": rid})
+            if not finished:
+                waiting = True
+                result["pending"].append(f"{name} (run {rid})")
+            elif conclusion not in ("success", "skipped"):
+                result["failed"].append(f"{name} (run {rid})")
+        if not done and not waiting:  # the run itself is not completed, though no job of it is waiting
+            result["pending"].append(f"{run.get('name') or 'workflow'} (run {rid})")
+    names = [job["name"] for job in result["jobs"]]
+    for wanted in required:
+        if not any(name == wanted or name.startswith(wanted + " (") for name in names):
+            result["missing"].append(wanted)
+    result["outcome"] = ("failed" if result["failed"] else "pending" if result["pending"]
+                         else "missing" if result["missing"] else "passed")
+    return result
 
 
 # --------------------------------------------------------------------------- factory

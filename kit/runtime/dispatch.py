@@ -7,11 +7,13 @@
   dispatch.py --grant RUN --approve WHAT [--approve WHAT …] [--who WHO] [--json]
   dispatch.py --approvable RUN [RUN …] [--json]
   dispatch.py --approve-resume RUN [--item ID …] [--token T] --who NAME [--note TEXT] [--json]
+  dispatch.py --approve-ship RUN [--token T] --who NAME [--note TEXT] [--json]
   dispatch.py --pr-state N [--json]
   dispatch.py --command NAME [runner flags: --prompt-file F --adw-id ID --class C --dry-run …]
   dispatch.py --resume ID [--answer] [--json]   [< answer]
   dispatch.py --stop ID [--json]
   dispatch.py --helper [--json]   < prompt
+  dispatch.py --summarise RUN --path REL [--json]
   dispatch.py --registry [--json]
 
 The first form is used by CI workflows and triggers that do not know which ADW applies. --start is
@@ -27,7 +29,11 @@ and where it resumes (adw_modules/approvable.py), stores that as agents/RUN/appr
 dashboard reads it) and prints it (with --json: one line {"runs": {RUN: record}}); exit 0.
 --approve-resume RUN approves the items the run waits for (--item ID, repeatable; none means all of them;
 --token T is the token of the derivation that was shown) as --who, with an optional one-line --note, and
-resumes the run; exit 0 resumed, 1 refused. --command alone runs one
+resumes the run; exit 0 resumed, 1 refused. --approve-ship RUN approves a gate stop that only needs a
+person's yes (kind ship of approvable.json: the diff is too large, the class is not one the gate ships, the
+ship failed) as --who, with --token and --note as above; the runtime records the approval, then
+fast-forwards the stage branch or settles the run as shipped to its pull request or branch
+(adw_modules/shipapproval.py); exit 0 merged or shipped, 1 refused. --command alone runs one
 command or hop in the foreground as a recorded run (what a single-command start executes).
 --registry prints what the layer can run (adw_modules/registry.py: its workflows, the kit's
 workflows, its commands), read only; with --json the whole registry as one JSON line.
@@ -43,7 +49,14 @@ exit 0 done, 2 invalid, 3 refused (the run is running), 1 failed.
 --helper answers the dashboard's voice helper: the prompt (at most 64 KiB) on stdin, one answer of the
 layer's helper agent with no tools (adw_modules/helper.py); prints one JSON line {"status": "ok",
 "reply", "cost", "model"} or {"status": unavailable|failed|invalid, "error"}; exit 0 ok, 2 invalid,
-1 otherwise. In a layer with `(placement …)` the launched workflow script decides where the run
+1 otherwise.
+--summarise RUN --path REL makes, or reads from its cache, the short plain-language summary the dashboard
+shows above one text artefact of run RUN (adw_modules/summaries.py): REL is the file's path relative to the
+layer directory, under specs/, agents/RUN/ or artefacts/RUN/. The summary is cached by the sha256 of the
+file's bytes in agents/RUN/summaries/; unchanged content makes no model call. Prints the summary's lines
+(with --json: one JSON line {"status": "ok", "line", "summary", "sha256", "model", …} or {"status":
+unavailable|failed|invalid, "error"}); exit 0 ok, 2 invalid, 1 otherwise.
+In a layer with `(placement …)` the launched workflow script decides where the run
 executes and, when that is another host, stays as the run's proxy (adw_modules/remoterun.py); nothing
 here changes for that. The (PEP 723) script header is prepended by `al gen`.
 """
@@ -147,6 +160,19 @@ def approve_resume_cli(a: argparse.Namespace) -> int:
     return 0 if result["status"] == "resumed" else 1
 
 
+def approve_ship_cli(a: argparse.Namespace) -> int:
+    """--approve-ship RUN [--token T] --who NAME [--note TEXT]: approve a gate stop and merge or ship."""
+    from adw_modules import approvable
+
+    result = approvable.approve_ship(LAYER, a.approve_ship, a.who or "", "dashboard", note=a.note or "",
+                                     token=a.token or "")
+    if a.json:
+        print(json.dumps(result), flush=True)
+    else:
+        print(f"dispatch: {result['status']}: {result.get('message') or ''}", flush=True)
+    return 0 if result["status"] in ("merged", "shipped") else 1
+
+
 def pr_state(a: argparse.Namespace) -> int:
     from adw_modules import forge, ir
 
@@ -240,6 +266,27 @@ def helper(a: argparse.Namespace) -> int:
     return done(helper_module.reply(layer, prompt))
 
 
+def summarise(a: argparse.Namespace) -> int:
+    """--summarise RUN --path REL: the summary of one artefact of a run, from the cache or one agent call."""
+    from adw_modules import ir, summaries
+    from adw_modules.errors import LayerError
+
+    def done(result: dict) -> int:
+        if a.json:
+            print(json.dumps(result), flush=True)
+        elif result["status"] == "ok":
+            print("\n".join(result["summary"]), flush=True)
+        else:
+            _emit(a, result)
+        return {"ok": 0, "invalid": 2}.get(result["status"], 1)
+
+    if not a.path:
+        return done({"status": "invalid", "error": "--summarise needs --path REL"})
+    try:
+        layer = ir.load(LAYER)
+    except LayerError as exc:
+        return done({"status": "invalid", "error": str(exc)})
+    return done(summaries.summarise(layer, a.summarise, a.path))
 
 
 def registry_cli(a: argparse.Namespace) -> int:
@@ -295,24 +342,32 @@ def main() -> int:
                     help="with --start: the stand-in's mode for this run")
     ap.add_argument("--approve", action="append", default=[], metavar="WHAT",
                     help="with --start or --grant: an approval for the run (repeatable)")
-    ap.add_argument("--who", metavar="WHO", help="with --approve or --approve-resume: who approves")
+    ap.add_argument("--who", metavar="WHO", help="with --approve, --approve-resume or --approve-ship: who approves")
     ap.add_argument("--grant", metavar="RUN", help="approve --approve WHAT for stopped run RUN and resume it")
     ap.add_argument("--approvable", nargs="+", metavar="RUN",
                     help="what each stopped run waits for a person's approval of (stored as approvable.json)")
     ap.add_argument("--approve-resume", metavar="RUN", help="approve what stopped run RUN waits for and resume it")
     ap.add_argument("--item", action="append", default=[], metavar="ID",
                     help="with --approve-resume: an item to approve (repeatable; none means all of them)")
-    ap.add_argument("--token", metavar="T", help="with --approve-resume: the token of what was shown")
-    ap.add_argument("--note", metavar="TEXT", help="with --approve-resume: one line kept with the approval")
+    ap.add_argument("--approve-ship", metavar="RUN",
+                    help="approve a gate stop of run RUN that only needs a person's yes, then merge or ship it")
+    ap.add_argument("--token", metavar="T",
+                    help="with --approve-resume or --approve-ship: the token of what was shown")
+    ap.add_argument("--note", metavar="TEXT",
+                    help="with --approve-resume or --approve-ship: one line kept with the approval")
     ap.add_argument("--pr-state", type=int, metavar="N", help="is pull request N merged? (read only)")
     ap.add_argument("--registry", action="store_true", help="print what the layer can run (read only)")
     ap.add_argument("--json", action="store_true",
-                    help="with --start, --grant, --approvable, --approve-resume, --pr-state, --resume, --stop, "
-                         "--helper or --registry: print one JSON line")
+                    help="with --start, --grant, --approvable, --approve-resume, --approve-ship, --pr-state, --resume, --stop, "
+                         "--helper, --summarise or --registry: print one JSON line")
     ap.add_argument("--resume", metavar="ID", help="continue a waiting, failed or handed-over run, detached")
     ap.add_argument("--answer", action="store_true", help="with --resume: a person's answer to a waiting run on stdin")
     ap.add_argument("--stop", metavar="ID", help="stop a run running on this host")
     ap.add_argument("--helper", action="store_true", help="one answer of the voice helper's agent (prompt on stdin)")
+    ap.add_argument("--summarise", metavar="RUN",
+                    help="the short summary of one text artefact of run RUN (needs --path)")
+    ap.add_argument("--path", metavar="REL",
+                    help="with --summarise: the artefact's path relative to the layer directory")
     a = ap.parse_args()
     if a.registry:
         return registry_cli(a)
@@ -322,10 +377,14 @@ def main() -> int:
         return approvable_cli(a)
     if a.approve_resume:
         return approve_resume_cli(a)
+    if a.approve_ship:
+        return approve_ship_cli(a)
     if a.pr_state is not None:
         return pr_state(a)
     if a.helper:
         return helper(a)
+    if a.summarise:
+        return summarise(a)
     if a.resume or a.stop or a.answer:
         return run_control(a)
     if a.start:

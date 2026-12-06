@@ -88,6 +88,20 @@
                       },
                       "type": "array"
                     },
+                    "bashDefaultTimeoutMin": {
+                      "description": "Default Bash time limit for this step only, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "bashTimeoutMin": {
+                      "description": "Bash time limit for this step only, in minutes (1–240); none = the agent's (see agent claude-code). It has an effect only when a claude-code agent runs the step.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "command": {
                       "description": "Command or HOP to execute.",
                       "type": "string"
@@ -122,6 +136,8 @@
                   "required": [
                     "agent",
                     "args",
+                    "bashDefaultTimeoutMin",
+                    "bashTimeoutMin",
                     "command",
                     "kind",
                     "modelSet",
@@ -135,6 +151,20 @@
                   "additionalProperties": false,
                   "description": "(check NAME #:cmd C …): a deterministic feedback loop. Runs a codebase command; on failure an agent resolves and the command re-runs. (check NAME #:cmds affected …) stands for one check step per codebase cmd that declares #:covers, each named after its cmd, with #:when-affected #t and the other fields as written.",
                   "properties": {
+                    "bashDefaultTimeoutMin": {
+                      "description": "Default Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "bashTimeoutMin": {
+                      "description": "Bash time limit of this check's resolve agent, in minutes (1–240); none = the agent's.",
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
                     "cmd": {
                       "description": "Codebase command.",
                       "type": "string"
@@ -178,6 +208,8 @@
                     }
                   },
                   "required": [
+                    "bashDefaultTimeoutMin",
+                    "bashTimeoutMin",
                     "cmd",
                     "collect",
                     "forbidSkipReason",
@@ -373,6 +405,20 @@
                 },
                 "type": "array"
               },
+              "bashDefaultTimeoutMin": {
+                "description": "Time limit of a Bash tool call that names none, in minutes (1–240); passed as BASH_DEFAULT_TIMEOUT_MS and never longer than the maximum. none = a value already in the environment, else 10 for build, test and check steps and Claude Code's own 2 minutes for every other step.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "bashTimeoutMin": {
+                "description": "Longest one Bash tool call of a step may run, in minutes (1–240); passed to Claude Code as BASH_MAX_TIMEOUT_MS. none = a value already in the environment, else the built-in default: 45 for build, test and check steps, 20 for every other step.",
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
               "id": {
                 "type": "string"
               },
@@ -444,6 +490,8 @@
             },
             "required": [
               "allowedTools",
+              "bashDefaultTimeoutMin",
+              "bashTimeoutMin",
               "id",
               "kind",
               "maxTurns",
@@ -1604,6 +1652,319 @@
         "null"
       ]
     },
+    "demo": {
+      "additionalProperties": false,
+      "description": "(demo #:k v … (show KIND …) … [(scene NAME …) …]): the recipe of the demo video of a promotion, written once per repository. `al demo LAYER --from FROM --to TO` finds the runs and pull requests among the commits FROM has and TO lacks, picks a kind of scene for each by the (show …) rules, has the demo-author agent write a scene script from the run's own material, checks the script against #:steps, #:assertions and #:programs, records it and joins one review video with a chapter per run. Declared at most once; needs declared stages.",
+      "properties": {
+        "assertions": {
+          "description": "The assertions a generated scene may use; see record demo-expect.",
+          "items": {
+            "enum": [
+              "visible",
+              "text",
+              "exit",
+              "output"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "fixture": {
+          "description": "Shell command that makes the demo data, run before each recorded scene in a checkout of FROM's head; {work} is the scene's own empty folder. It must exit 0.",
+          "type": "string"
+        },
+        "focus": {
+          "description": "Sentences for the demo-author about this repository's demo: what the demo data holds, which routes exist, where the browser tests are.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "maxScenes": {
+          "description": "At most this many scenes are authored and recorded per video, newest runs first, 1–100; further runs become notes that say so.",
+          "type": "integer"
+        },
+        "programs": {
+          "description": "The programs a (run …) step of a generated terminal scene may start: the first word of its command must be one of these. Needed when a (show terminal …) rule exists.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "readyTimeout": {
+          "description": "Seconds to wait for #:url to answer after #:start, 1–600.",
+          "type": "integer"
+        },
+        "require": {
+          "description": "#f: the video is advisory. #t: a promotion merges only after the video exists and a person marked it reviewed (al decide LAYER FROM TO reviewed --by NAME).",
+          "type": "boolean"
+        },
+        "rules": {
+          "items": {
+            "additionalProperties": false,
+            "description": "(show KIND #:paths (GLOB …) #:classes (CLASS …) #:hint \"…\"): a rule of (demo …). A run whose changed paths match one of #:paths (and whose class is one of #:classes, when given) gets a scene of KIND. Rules are tried in the order written; the first that matches wins; a run no rule matches gets a note.",
+            "properties": {
+              "classes": {
+                "description": "Work classes; empty: any class.",
+                "items": {
+                  "enum": [
+                    "chore",
+                    "bug",
+                    "feature",
+                    "patch"
+                  ],
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "hint": {
+                "description": "One sentence for the demo-author about scenes of this rule, e.g. which command shows such a change.",
+                "type": "string"
+              },
+              "kind": {
+                "description": "browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording (also the way to show a test's output); note: a title card with one sentence, nothing recorded and no agent asked.",
+                "enum": [
+                  "browser",
+                  "terminal",
+                  "note"
+                ],
+                "type": "string"
+              },
+              "paths": {
+                "description": "Globs over the run's changed paths, relative, as in (testing … #:escalate (paths …)); empty: any path.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "classes",
+              "hint",
+              "kind",
+              "paths"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "scenes": {
+          "items": {
+            "additionalProperties": false,
+            "description": "(scene NAME #:source (run|pr \"…\") #:kind browser|terminal|note #:shows \"…\" … (steps …) (expect …)): a pinned, hand-written scene for one run or pull request; it is used instead of a generated one. The exception: write a rule, not scenes.",
+            "properties": {
+              "expect": {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "An assertion of a scene script (generated by the demo-author as JSON `{\"that\": …}`, or written in a pinned scene's (expect …)), checked after its steps; a scene with a failed assertion records nothing. browser: (visible \"SELECTOR\"), (text \"TEXT\"). terminal: (exit N) for the last command, (output \"TEXT\") for the scene's whole output.",
+                  "properties": {
+                    "code": {
+                      "description": "exit: the exit code.",
+                      "type": "integer"
+                    },
+                    "selector": {
+                      "description": "visible: a CSS selector that must match a visible element.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "text, output: words that must be present.",
+                      "type": "string"
+                    },
+                    "that": {
+                      "enum": [
+                        "visible",
+                        "text",
+                        "exit",
+                        "output"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "selector",
+                    "text",
+                    "that"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "kind": {
+                "description": "browser: a real video of the page in Chrome or Chromium; terminal: commands run for real, shown as a terminal recording; note: a title card with #:note, nothing recorded.",
+                "enum": [
+                  "browser",
+                  "terminal",
+                  "note"
+                ],
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              },
+              "note": {
+                "description": "note: the sentence under the title, one line of at most 90 characters.",
+                "type": "string"
+              },
+              "shows": {
+                "description": "The title card and chapter name: one line of at most 64 characters.",
+                "type": "string"
+              },
+              "source": {
+                "additionalProperties": false,
+                "description": "The run or pull request the scene is pinned to: (run \"ID\") or (pr \"N\").",
+                "properties": {
+                  "by": {
+                    "description": "run or pr.",
+                    "enum": [
+                      "run",
+                      "pr"
+                    ],
+                    "type": "string"
+                  },
+                  "ref": {
+                    "description": "The run id or the pull request number, in double quotes.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "by",
+                  "ref"
+                ],
+                "type": "object"
+              },
+              "steps": {
+                "items": {
+                  "additionalProperties": false,
+                  "description": "A step of a scene script (generated by the demo-author as JSON `{\"do\": …}`, or written in a pinned scene's (steps …)). browser: (navigate \"PATH\"), (click \"SELECTOR\"), (drag \"SELECTOR\" ((X Y) (X Y) …)), (type \"SELECTOR\" \"TEXT\"), (key \"NAME\"), (wait-for #:selector \"S\") or (wait-for #:text \"T\"), (pause SECONDS). terminal: (run \"COMMAND\"). Every step takes #:caption; a caption stays until the next one.",
+                  "properties": {
+                    "caption": {
+                      "description": "One line of at most 90 characters shown at the bottom from this step on.",
+                      "type": "string"
+                    },
+                    "do": {
+                      "enum": [
+                        "navigate",
+                        "click",
+                        "drag",
+                        "type",
+                        "key",
+                        "wait-for",
+                        "pause",
+                        "run"
+                      ],
+                      "type": "string"
+                    },
+                    "exit": {
+                      "description": "run: the exit code the command must end with.",
+                      "type": "integer"
+                    },
+                    "points": {
+                      "description": "drag: at least two (X Y) points in CSS pixels from the element's top-left corner; the mouse is pressed at the first, moves through each and is released at the last.",
+                      "items": {
+                        "items": {
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "type": "array"
+                    },
+                    "seconds": {
+                      "description": "pause: how long, above 0 and at most 30.",
+                      "minimum": 0,
+                      "type": "number"
+                    },
+                    "selector": {
+                      "description": "click, drag, type, wait-for: a CSS selector.",
+                      "type": "string"
+                    },
+                    "text": {
+                      "description": "navigate: a path or fragment appended to #:url, or a full loopback URL; type: the text typed; key: the key name, e.g. Enter or Control+a; wait-for: text that must appear; run: the command, one program with its arguments, no shell operators.",
+                      "type": "string"
+                    },
+                    "timeout": {
+                      "description": "wait-for: seconds to wait, 1–300.",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "caption",
+                    "do",
+                    "exit",
+                    "points",
+                    "seconds",
+                    "selector",
+                    "text",
+                    "timeout"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "expect",
+              "kind",
+              "name",
+              "note",
+              "shows",
+              "source",
+              "steps"
+            ],
+            "type": "object"
+          },
+          "type": "array"
+        },
+        "start": {
+          "description": "Shell command that starts the application; it runs during a scene and is stopped after it. {port} is a free local port, {work} the scene's folder.",
+          "type": "string"
+        },
+        "steps": {
+          "description": "The steps a generated scene may use; see record demo-step. A script with another step is refused.",
+          "items": {
+            "enum": [
+              "navigate",
+              "click",
+              "drag",
+              "type",
+              "key",
+              "wait-for",
+              "pause",
+              "run"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "url": {
+          "description": "The address a browser scene opens first, on 127.0.0.1 or localhost; {port} as in #:start. Needed when a (show browser …) rule or a pinned browser scene exists.",
+          "type": "string"
+        },
+        "viewport": {
+          "description": "Width and height of the page in CSS pixels, 320–1920 by 240–1080. The review video is always 1280×720; another shape is fitted with bars.",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "assertions",
+        "fixture",
+        "focus",
+        "maxScenes",
+        "programs",
+        "readyTimeout",
+        "require",
+        "rules",
+        "scenes",
+        "start",
+        "steps",
+        "url",
+        "viewport"
+      ],
+      "type": "object"
+    },
     "description": {
       "type": "string"
     },
@@ -2756,6 +3117,14 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "reviewVideo": {
+            "description": "Only with a (demo …) clause: whether the promotion needs a reviewed demo video.",
+            "enum": [
+              "advisory",
+              "required"
+            ],
+            "type": "string"
           },
           "tag": {
             "description": "Tag on the promoted commit; placeholders {version} {cycle} {date}; \"\" = no tag.",

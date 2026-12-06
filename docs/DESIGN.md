@@ -113,8 +113,8 @@ A declared `voice` also gives the dashboard a voice helper: a separate local ser
 loopback only, a token only the dashboard knows, models fetched once by `al voice LAYER setup` and checked
 against `models.json`) recognises and speaks, and the dashboard proxies to it so `dashboard.py` stays
 standard-library; the helper's agent runs with no tools and can only read runs through a fixed registry and
-propose a card. A proposal starts only after the person answers yes and clicks Approve, both enforced by the
-server (same browser session, unchanged digest, within two minutes).
+propose a card. A proposal is carried out only after the person's explicit yes; the page then sends the guarded
+approval, and the server checks both (same browser session, unchanged digest, within two minutes).
 
 Defaults when a family is omitted: cli prompt, manual trigger, worktree, human review, Claude Code,
 no forge, local storage, no notifications. The smallest layer is 12 lines (`racket/al/examples/minimal.rkt`).
@@ -389,6 +389,24 @@ the run), `request` (a pull request, or `promotions/<id>/approval.md`), `approva
 dashboard page of every run. The `approval` step raises `StepWaiting` until the declared approval exists:
 the run ends `waiting` (exit 75) and `al promote` again (or the dashboard's Continue) resumes it; one
 promotion per FROM → TO is open (`agents/promotions/<from>-<to>.json`).
+
+**The demo video of a promotion.** `(demo …)` is one record clause, compiled like `(testing …)`: a recipe
+(how the application starts on demo data, `(show KIND #:paths … #:classes …)` rules, the steps, assertions
+and programs a scene may use, `#:require`) and, as the exception, pinned scenes. The IR's `demo` key exists
+only with the clause; each promotion then carries `reviewVideo` (`advisory` or `required`) and gets the
+step `review-video` after `checks`. Scenes are not declared: `al demo` (`tools/al_demo.py`) groups the
+commits of the range into runs and pull requests, picks a kind per unit by the rules, and asks the
+**demo-author** for a scene script per unit, from the run's spec, document (its `## Demo hint`), tests,
+screenshots and diff. The demo-author is the layer's own agent, called through `agents.run_prompt` with a
+command the tool holds itself and the prompt `meta/commands/demo-author.md` (the pattern of the stand-in's
+decider: model tiers, budget, transcript and the mock agent come with it). A script is validated against
+the recipe, asked for once more when it is not valid, and recorded by `tools/showcase/review.py` with the
+showcase's machinery (real Playwright video, the privacy check before and after every step, the abort on a
+page error); a scene that cannot be recorded is a note in the video with the reason, never a failed video.
+`adw_modules/reviewvideo.py` reads the promotion's folder `artefacts/<id>/review-video/` (`status`), and
+answers the gate of a required video: the video exists and a person recorded `reviewed` for exactly that
+file (the decision carries its sha256). The runtime never records itself: the step calls the layer's
+`bin/al demo`, and a sandboxed promotion says which command a person runs.
 
 **Decisions are files of the layer**: `promotions/<id>/acceptance.jsonl`, one JSON object per decision
 (`at`, `by`, `kind` human|agent|forge, `scope`, `decision`, `then`, `comment`, `source`), append-only and
@@ -1253,6 +1271,7 @@ to its check, a re-check and the reviewers to the review step).
 | `promotion.decision` | `by`, `kind` (human / agent / forge), `scope`, `decision`, `then`, `comment`, `source`; also appended by `al decide` while the run waits |
 | `promotion.excluded` | `change`, `by`, `comment`, `then`, `revert` (the revert commit), `patch_run` |
 | `promotion.waiting` / `promotion.approved` | `why`, `needed`, `have`, `undecided` / `approved_by`, `refused` |
+| `promotion.review-video` | `status` (passed / empty / missing / unavailable), `required`, `scenes` (recorded; a scene that could not be recorded is a note in the video), `seconds` |
 | `promotion.merged` | `method`, `result`, `to_branch`, `staged` |
 | `promotion.forge-ci` | `commit`, `branch`, `outcome` (passed / failed / cancelled / timeout / missing), `runs` (name, state, url) |
 | `promotion.tagged` / `promotion.deployed` | `tag`, `commit` / `environment`, `exit` |
@@ -1272,7 +1291,8 @@ to its check, a re-check and the reviewers to the review step).
 | `assign.attempt` | on the run that was given to an agent: `n`, `by` (cli / dashboard / decider), `kind`, `run` (the run it started or resumed), `reason` (the stop key), `note`, `override` |
 | `assign.outcome` | `n`, `kind`, `run`, `outcome` (landed / passed / stopped), `after` (the stop key afterwards), `why`; once per attempt |
 | `assign.approval` | `item`, `kind`, `text`, `by`, `via`: a person approved exactly this "needs a person" item |
-| `step.discipline` | after a `run` step that may not commit: `step`, `ok`, `head_before`, `head_after`, `branch_before`, `branch_after`, `refs` (`created`, `moved`, `deleted`), `main_checkout` (new status lines), `layer_entries` (new top-level names), `violations` (kinds: `committed`, `head-moved`, `ref-created`, `ref-moved`, `ref-deleted`, `main-checkout-changed`, `layer-entry`), `texts`, `restored`, `not_restored`; after a step that may commit (the `commit` template or `#:may-commit #t`): `step`, `ok`, `left_out_restored` (the uncommitted paths under the layer directory or a protected path it restored). The same facts are in the step's record in `state.json` (`discipline`, or `left_out` on a commit step) |
+| `ship.approved` | `way` (`merge`, `pr`, `forge` or `branch`), `result` (`merged`, `staged`, `shipped` or `failed`), `target`, `commit`, `pr_url`, `who`, `via`, `why`: a person approved a gate stop that only needed a yes (Approve & ship, `al approve LAYER RUN ship`) and what the runtime then did; the `approval.granted` before it (`what`: the `ship:<reason>` tokens, `who`, `via`, `ship: true`, `note`) records the approval itself |
+| `step.discipline` | after a `run` step that may not commit: `step`, `ok`, `head_before`, `head_after`, `branch_before`, `branch_after`, `refs` (`created`, `moved`, `deleted`), `main_checkout` (new status lines), `layer_entries` (new top-level names), `violations` (kinds: `committed`, `head-moved`, `ref-created`, `ref-moved`, `ref-deleted`, `main-checkout-changed`, `layer-entry`), `texts`, `restored`, `not_restored`, `not_judged` (ref changes during the step that were not the run's doing, as text); after a step that may commit (the `commit` template or `#:may-commit #t`): `step`, `ok`, `left_out_restored` (the uncommitted paths under the layer directory or a protected path it restored). The same facts are in the step's record in `state.json` (`discipline`, or `left_out` on a commit step) |
 | `standin.decision` | a decision of the stand-in that did not act, or a person's answer: `entry` (its id in `decisions.jsonl`), `who` (stand-in / person), `via` (run / loop / asked / cli / mail / webhook / dashboard), `kind`, `action`, `answer`, `status` (suggested / refused / escalated / failed / skipped), `reason`, `summary` |
 | `standin.action` | an action that was taken: the same fields with `status` acted, `auto` (true when the stand-in acted alone) and `outcome` (what happened next) |
 | `decision.skipped` | a party left the run's current stop alone: `who` (`run`: its own decide step lost the stop to the stand-in's loop / `stand-in`: the loop found the run's process alive or the stop claimed), `reason`, `stop_seq` (the `seq` of the stop's `handoff` event); once per stop and party |
