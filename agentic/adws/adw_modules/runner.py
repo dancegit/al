@@ -378,6 +378,7 @@ def summary_lines(layer: Any, state: state_module.ADWState) -> list[str]:
         f"cost:      {budget.summary(state)}",
         *([f"models:    {_models_line(state)}"] if state.agent_calls else []),
         f"ship:      {ship}",
+        *([state.privacy["summary"]] if state.privacy else []),
         *([f"request:   {delivery_request.summary_line(state)}"] if state.delivery_request else []),
         *([f"kept:      {_kept_line(state)}"] if state.kept.get("changed") or state.kept.get("error") else []),
         *([f"delivery:  {_delivery_line(state)}"] if state.delivery or state.kept else []),
@@ -641,11 +642,14 @@ def _hand_off(layer: Any, state: state_module.ADWState, adw: dict[str, Any], sta
               failure: BaseException) -> None:
     """A stopped run hands its work to a human (see ship.handoff) while its worktree and
     container still exist, i.e. before teardown. The run stays failed whatever happens here."""
-    from . import ship  # imported only when a run fails
+    from . import privacy, ship  # imported only when a run fails
 
     try:
-        ship.handoff(delivery.ship_layer(layer), state, adw, stack, failure)
-        affected.publish(layer, state)  # what each check proved, next to the handoff's text
+        if privacy.before_handoff(layer, state, adw, stack, failure):  # privacy-scan: what the handoff would push
+            ship.handoff(delivery.ship_layer(layer), state, adw, stack, failure)
+            affected.publish(layer, state)  # what each check proved, next to the handoff's text
+        else:  # refused: no branch is pushed and no pull request is opened
+            print(f"[adw {state.adw_id}] handoff: none: {state.ship.get('handoff_skipped', '')}")
     except Exception as exc:  # ship.handoff never raises by contract; this keeps the failure intact if it does
         state.ship["handoff_error"] = f"{type(exc).__name__}: {exc}"[:2000]
         print(f"[adw {state.adw_id}] warning: handoff failed: {type(exc).__name__}: {exc}")

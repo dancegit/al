@@ -111,21 +111,24 @@
   "The code forge used for issues, PRs and CI integration.")
 (define-kind forge none
   "No forge: branches stay local, review results are written to the layer."
-  [remote string "" "Optional git remote to push to."])
+  [remote string "" "Optional git remote to push to."]
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
 (define-kind forge github
   "GitHub via the `gh` CLI."
   [repo string #:required "owner/name."]
   [host string "github.com" "GitHub host (Enterprise supported)."]
   [token-env string "GITHUB_TOKEN" "Environment variable holding the token (falls back to gh auth)."]
   [bot-marker string "[ADW-BOT]" "Prefix on every comment the layer posts, so triggers ignore their own comments."]
-  [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."])
+  [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."]
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
 (define-kind forge forgejo
   "Forgejo / Gitea via the REST API (v1)."
   [host string #:required "Base URL, e.g. https://forgejo.example.org."]
   [repo string #:required "owner/name."]
   [token-env string "FORGEJO_TOKEN" "Environment variable holding the API token."]
   [bot-marker string "[ADW-BOT]" "Prefix on every comment the layer posts."]
-  [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."])
+  [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."]
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
 (define-kind forge gitlab #:status planned
   "GitLab via `glab`."
   [repo string #:required "group/name."]

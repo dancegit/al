@@ -53,6 +53,7 @@ TYPES = (
     "approval.granted", "ship.approved", "proof.checked", "evidence.pack", "review.progress", "freshen.result",
     "placement.decision", "remote.start", "remote.sync", "remote.push", "remote.lost", "remote.takeover",
     "assign.attempt", "assign.outcome", "assign.approval",
+    "privacy.scan",
 )
 
 

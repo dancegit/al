@@ -136,6 +136,11 @@ def host_home(tmp_path: Path, host_id: str, layer: Path, login: bool = True, env
         if real:
             (hostbin / tool).symlink_to(real)
     _shim(hostbin / "python3", f'exec {sys.executable} "$@"\n')
+    # the privacy gate of a host that pushes a run's branch: its own gitleaks (a stand-in that finds
+    # nothing) and its own denylist (one pattern that matches nothing), as on a real host
+    _shim(hostbin / "gitleaks", "exit 0\n")
+    (root / ".config" / "al").mkdir(parents=True, exist_ok=True)
+    (root / ".config" / "al" / "private-denylist.txt").write_text("zzqx-never-matches-zzqx\n")
     _shim(root / "bin" / "uv", '[ "$1" = run ] || { echo "uv shim: only uv run" >&2; exit 2; }\nshift\n'
                                '[ "$1" = --quiet ] && shift\n' f'exec {sys.executable} "$@"\n')
     name = json.loads((layer / "agentic-layer.json").read_text())["name"]
@@ -144,7 +149,7 @@ def host_home(tmp_path: Path, host_id: str, layer: Path, login: bool = True, env
     values = {"AL_GIT_SOURCE": str(tmp_path / "sources" / "app.git"),
               "AL_LAYER_SOURCE": str(tmp_path / "sources" / "layer.git"), **(env or {})}
     config = root / ".config" / "al" / f"{name}.env"
-    config.parent.mkdir(parents=True)
+    config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("".join(f"{key}={value}\n" for key, value in values.items()))
     config.chmod(0o600)
     if login:

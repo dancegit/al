@@ -823,8 +823,7 @@
   const standinNotes = new Map();    // layer key -> {text, error}: the last answer, kept when the block is rebuilt
   const standinAsked = new Map();    // layer key -> Set of run ids "Handle the items already waiting" asked about
   const standinDrafts = new Map();   // layer key -> {per_run, per_hour}: a limit being typed, kept when the block is rebuilt
-  // true while the panel's blocks are replaced: Chrome fires change and blur on a removed field while it still counts as connected
-  let standinReplacing = false;
+  let standinRebuilding = false;     // true while the blocks are replaced: Chrome can fire change and blur on a focused field as it is removed
   const BEYOND_NOTE = "beyond the layer's declaration (local setting)";
   const LIMIT_BOUNDS = { per_run: [1, 20], per_hour: [1, 1000] };   // of a layer's own declaration; a view may carry its own
 
@@ -945,7 +944,7 @@
       input.value = drafts[key] !== undefined ? drafts[key] : String(v[key]);
       input.addEventListener("input", () => { drafts[key] = input.value; });
       const commit = () => {
-        if (drafts[key] === undefined || !input.isConnected || standinReplacing) return;   // nothing typed, or the block is being rebuilt
+        if (drafts[key] === undefined || !input.isConnected || standinRebuilding) return;   // nothing typed, or the block is being rebuilt
         delete drafts[key];
         const text = input.value.trim(), n = Number(text);
         if (!/^\d+$/.test(text) || n < low || n > high) {
@@ -2238,8 +2237,8 @@
         // a limit field a person types in is built again: its text is in standinDrafts, the focus is put back here
         const typing = document.activeElement && standinBox.contains(document.activeElement) && document.activeElement.dataset.limit
           ? [document.activeElement.closest(".standin-panel").dataset.layer, document.activeElement.dataset.limit] : null;
-        standinReplacing = true;
-        try { replace(standinBox, blocks); } finally { standinReplacing = false; }
+        standinRebuilding = true;
+        try { replace(standinBox, blocks); } finally { standinRebuilding = false; }
         if (typing) {
           const field = [...standinBox.querySelectorAll(".standin-panel")].filter((n) => n.dataset.layer === typing[0])
             .map((n) => n.querySelector(`input[data-limit="${typing[1]}"]`))[0];

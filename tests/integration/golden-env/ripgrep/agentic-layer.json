@@ -839,7 +839,8 @@
     "pullRequests": true,
     "repo": "<REPO>",
     "status": "stable",
-    "tokenEnv": "FORGEJO_TOKEN"
+    "tokenEnv": "FORGEJO_TOKEN",
+    "visibility": "public"
   },
   "hops": [
     {
