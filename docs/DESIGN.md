@@ -144,6 +144,23 @@ API; with a bare remote it is a push from the worktree; purely locally the resul
 `#:pull-requests #f` is not used for pull requests: ship sees no forge (`delivery.ship_layer`), so it
 merges locally, and `delivery.after_ship` then pushes the stage branch to the forge, whose CI runs on it.
 
+**The privacy gate.** Nothing leaves the machine before `privacy-scan` (`adw_modules/privacy.py`) looked at
+it: gitleaks and the owner's denylist (a file outside every repository) over the commits a push adds and
+the texts that go with it. `ship.py` is a protected path, so the gate sits around it, not in it:
+`steps.py` calls `privacy.before_ship` right before `ship.ship`, and `runner.py` calls
+`privacy.before_handoff` right before `ship.handoff`; both commit what is pending with the message ship
+would use and scan what ship is about to push and post. What ship then writes to the forge is scanned
+again where every module gets its client: `forge.get_client` returns a client whose text-writing methods
+(`create_pr`, `update_pr`, `create_issue`, `comment`, `edit_comment`) scan first. Every other `git push`
+to a remote (delivery, promotion, approved ship, a host's push, `al cycle --push`) calls
+`privacy.before_push` on the line before it, and a structural test (`test_privacy_sites.py`) fails when a
+push without the gate appears. It fails closed (a finding, a missing scanner or any error is
+`StepFailed(<step>, "privacy-scan: refused: …")`) and is off only for `(forge … #:visibility private)`.
+The redaction rule holds by construction: the module never returns, prints, logs or stores matched text,
+a pattern, gitleaks' output or the denylist's path; a finding is a rule (`denylist line N`, or gitleaks'
+rule id) and a location, a file path that itself matches is replaced by fixed words, and branch and tag
+names are never printed.
+
 **Where a check runs.** `(check NAME #:cmd C #:in ENV)` runs C in the run's worktree inside
 environment option ENV instead of the workflow's own stack (the default): a podman option gets a
 container of its own (`adw_modules/checkenv.py`: named `al-<layer>-<run>-<ENV>`, labelled
@@ -1291,6 +1308,7 @@ to its check, a re-check and the reviewers to the review step).
 | `assign.attempt` | on the run that was given to an agent: `n`, `by` (cli / dashboard / decider), `kind`, `run` (the run it started or resumed), `reason` (the stop key), `note`, `override` |
 | `assign.outcome` | `n`, `kind`, `run`, `outcome` (landed / passed / stopped), `after` (the stop key afterwards), `why`; once per attempt |
 | `assign.approval` | `item`, `kind`, `text`, `by`, `via`: a person approved exactly this "needs a person" item |
+| `privacy.scan` | `step` (the step that pushes, or `forge` for a forge write), `what` (`ship`, `handoff`, `push of branch name`, `push of tag name`, or the client method), `status` (passed / refused / error / skipped), `commits`, `patterns`, `findings` (`detector`, `rule`, `where`; never matched text): the privacy gate before a push or a forge write |
 | `ship.approved` | `way` (`merge`, `pr`, `forge` or `branch`), `result` (`merged`, `staged`, `shipped` or `failed`), `target`, `commit`, `pr_url`, `who`, `via`, `why`: a person approved a gate stop that only needed a yes (Approve & ship, `al approve LAYER RUN ship`) and what the runtime then did; the `approval.granted` before it (`what`: the `ship:<reason>` tokens, `who`, `via`, `ship: true`, `note`) records the approval itself |
 | `step.discipline` | after a `run` step that may not commit: `step`, `ok`, `head_before`, `head_after`, `branch_before`, `branch_after`, `refs` (`created`, `moved`, `deleted`), `main_checkout` (new status lines), `layer_entries` (new top-level names), `violations` (kinds: `committed`, `head-moved`, `ref-created`, `ref-moved`, `ref-deleted`, `main-checkout-changed`, `layer-entry`), `texts`, `restored`, `not_restored`, `not_judged` (ref changes during the step that were not the run's doing, as text); after a step that may commit (the `commit` template or `#:may-commit #t`): `step`, `ok`, `left_out_restored` (the uncommitted paths under the layer directory or a protected path it restored). The same facts are in the step's record in `state.json` (`discipline`, or `left_out` on a commit step) |
 | `standin.decision` | a decision of the stand-in that did not act, or a person's answer: `entry` (its id in `decisions.jsonl`), `who` (stand-in / person), `via` (run / loop / asked / cli / mail / webhook / dashboard), `kind`, `action`, `answer`, `status` (suggested / refused / escalated / failed / skipped), `reason`, `summary` |

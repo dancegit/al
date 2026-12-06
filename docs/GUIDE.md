@@ -19,6 +19,7 @@ You need:
 | [`uv`](https://docs.astral.sh/uv/) | runs every script; no virtualenv to manage | `uv --version` |
 | a coding agent CLI: Claude Code (`claude`) or Codex (`codex`) | the agent that does the work | `claude --version` |
 | `podman` (optional, recommended) | containers for agents and checks | `podman --version` |
+| [`gitleaks`](https://github.com/gitleaks/gitleaks) 8.19 or newer (when the layer pushes to a forge or a remote) | the privacy gate before every push; see [The privacy gate before a push](#the-privacy-gate-before-a-push) | `gitleaks version` |
 | `ffmpeg` (optional) | only if you want video as proof | `ffmpeg -version` |
 | `nix` (optional) | only if you want a Nix toolchain shell | `nix --version` |
 
@@ -2698,6 +2699,77 @@ With `(forge github …)` or `(forge forgejo …)` the request is a pull request
 next one, whose body is the pack's summary; with Forgejo the pack's pictures and the page itself are
 attached. Approvals and `/accept` / `/refuse` / `/approve` comments are read each time the promotion
 continues, and the pull request is merged through the forge (`merge` or `squash`).
+
+#### The privacy gate before a push
+
+A run pushes branches and tags and writes pull requests, issues and comments by itself. Before each of
+those, one gate, `privacy-scan`, looks at exactly what is about to leave the machine:
+
+- **before a push** (ship, the handoff of a stopped run, the stage branch of a delivery, a promotion's
+  branches and its tag, an approved ship, a run's branch pushed from another host, `al cycle … --push`): the
+  commits the push adds (their messages, every line they add, the names of the files they touch), the
+  branch or tag name, and for ship also the title, the commit subject and the pull request body;
+- **before a forge write**: the title and the body of every pull request and issue, and every comment.
+
+Two detectors run each time:
+
+- **gitleaks** finds secrets. Its allow-list is `.gitleaks.toml` of the application's main checkout, never
+  the copy in a run's worktree, so a run cannot allow its own findings. The program is `gitleaks` on `PATH`,
+  or the one `AL_GITLEAKS` names.
+- **your denylist** finds what is private to you: names, places, anything that must not become public. It
+  is a file of your own, `~/.config/al/private-denylist.txt` (or the file `AL_PRIVATE_DENYLIST` names): one
+  regular expression per line (Python's, matched without regard to case), blank lines and lines starting
+  with `#` skipped. It lives outside every repository; al reads it and never copies it, prints it or stores
+  any part of it. A file with no pattern is valid.
+
+```text
+# ~/.config/al/private-denylist.txt
+frobnitz-project
+quillmoor (street|lane)
+```
+
+A finding names where it is and which rule found it, never what was found:
+
+```text
+[adw 1a2b3c4d] privacy-scan: refused: denylist line 3 at src/app.py:12 (commit 0f1e2d3c4b5a); generic-api-key at PR body
+```
+
+`denylist line 3` is line 3 of your denylist file; a gitleaks finding shows gitleaks' rule id. A file whose
+own name matches is shown as `a file name`, and branch and tag names are never printed. Open your denylist
+at that line, look at the place the finding names, and take the text out of the commit, the request title or
+the description.
+
+The gate **fails closed**. A finding, a missing gitleaks, a denylist file that is missing or cannot be read,
+a denylist line that is not a valid expression (`denylist line 4 is not a valid pattern`) or a scanner that
+fails refuses the push or the write: nothing is pushed, nothing is posted, and the run ends `failed` at the
+step that would have pushed, which is how it reaches you. When the scan refuses the handoff of a stopped
+run, no branch is pushed and no pull request is opened; the work stays in the run's worktree. So once a
+layer pushes anywhere, the machine that ships, and every host that pushes a run's branch, needs gitleaks
+and the denylist file, or its runs stop at ship; the refusal says which of the two is missing.
+
+A run that passed says so in its summary and in `state.json` (`privacy`), and each scan is one `privacy.scan`
+event:
+
+```text
+ship:      merge -> origin/main (shipped=True)
+privacy-scan: passed (gitleaks 3 commits, denylist 12 patterns)
+```
+
+Where no base commit is known, a push is scanned as "what the remote's tracking refs do not hold yet", so a
+stale clone scans more, never less; `git fetch` makes the scan small again. Titles al derives itself (the
+title of an issue it opens for a request, a promotion's title) drop parenthesised attributions, chat
+references, addresses and long numbers first; a request title that still holds a private word is refused
+by the gate.
+
+The gate is off only when the layer says its forge and remote are private:
+
+```racket
+(forge forgejo #:host "https://forge.example.org" #:repo "acme/webshop" #:visibility private)
+```
+
+The run then records `privacy-scan: skipped (the forge is declared private (#:visibility private))`. The
+default is `public`. A layer that pushes nowhere (`(forge none)` without `#:remote`) is not scanned: nothing
+leaves the machine.
 
 ### Hotfixes
 

@@ -785,6 +785,10 @@ def push(layer: Any, state: Any, sha: str, step: str, kind: str) -> None:
         if known.returncode != 0:
             raise different
     if there != sha:
+        from . import privacy
+
+        privacy.before_push(layer, state, step, repo=repo, remote="", commit=sha, name=branch,
+                            base=str(state.remote.get("base") or ""))
         done = _git(repo, ["push", "--quiet", url, f"{sha}:refs/heads/{branch}"], step, check=False, secrets=(url,))
         if done.returncode != 0:
             detail = (done.stderr or done.stdout).strip()

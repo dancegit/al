@@ -1338,7 +1338,8 @@
     "pullRequests": true,
     "repo": "acme/webshop",
     "status": "stable",
-    "tokenEnv": "FORGEJO_TOKEN"
+    "tokenEnv": "FORGEJO_TOKEN",
+    "visibility": "public"
   },
   "hops": [
     {
