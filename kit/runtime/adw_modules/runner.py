@@ -326,6 +326,7 @@ def fanout_parent() -> dict[str, Any]:
 def _resumed_state(layer: Any, adw_name: str, args: argparse.Namespace) -> state_module.ADWState:
     if not args.adw_id:
         raise UsageError("--resume needs --adw-id")
+    state_module.mark_vanished(layer.layer_dir, args.adw_id)   # a vanished run resumes from the step it died in
     state = state_module.load(layer.layer_dir, args.adw_id)
     if state.adw != adw_name:
         raise LayerError(f"run {args.adw_id} belongs to ADW {state.adw!r}, not {adw_name!r}")

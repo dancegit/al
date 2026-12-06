@@ -389,6 +389,117 @@ def run_holder(layer_path: Path, run_id: str) -> dict[str, Any] | None:
         os.close(fd)
 
 
+# equal to kit/runtime/adw_modules/state.py's VANISHED_GRACE and VANISHED: keep the two copies (and
+# the order of mark_vanished's checks) the same
+VANISHED_GRACE = 600.0
+VANISHED = "process vanished (no run.lock holder)"
+
+
+def _vanish_running(path: Path) -> dict[str, Any] | None:
+    """state.json as a dict when it says running and passes the quiet and host checks, else None."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("status") != "running":
+        return None
+    latest = max(path.stat().st_mtime, parse_time(data.get("heartbeat")) or 0.0)
+    if time.time() - latest < VANISHED_GRACE:
+        return None
+    remote = data.get("remote")
+    if isinstance(remote, dict) and remote.get("phase") == "remote":
+        return None   # it executes on another host
+    if not data.get("host") or data.get("host") != socket.gethostname():
+        return None   # another host's run, or one whose owner cannot be told
+    return data
+
+
+def _vanish_event(path: Path, fields: dict[str, Any]) -> None:
+    """Append one event as the runtime's events.Recorder.emit does (O_APPEND, flock, next seq)."""
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            seq = 0
+            with path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - 65536))
+                for line in reversed(handle.read().splitlines()):
+                    try:
+                        value = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(value, dict) and isinstance(value.get("seq"), int):
+                        seq = value["seq"]
+                        break
+            event = {"ts": datetime.now(timezone.utc).isoformat(timespec="milliseconds"), "seq": seq + 1,
+                     "type": "run.end"}
+            event.update({key: value for key, value in fields.items() if key not in event})
+            os.write(fd, (json.dumps(event, ensure_ascii=False, default=str, separators=(",", ":")) + "\n")
+                     .encode("utf-8"))
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def mark_vanished(layer_path: Path, run_id: str) -> dict[str, Any] | None:
+    """The runtime's state.mark_vanished, standard library only (the dashboard never imports a
+    layer's runtime): a run whose state says running, quiet for VANISHED_GRACE, of this host and not
+    executing remotely, whose recorded pids are gone and whose run.lock can be taken here is marked
+    failed at its running step, with the reason and a run.end event. → the state written, else None
+    (nothing written)."""
+    if not RUN_ID.match(str(run_id or "")):
+        return None
+    directory = Path(layer_path) / "agents" / str(run_id)
+    path = directory / "state.json"
+    try:
+        data = _vanish_running(path)
+        if data is None:
+            return None
+        pids = [data.get("pid")]
+        table = Path(layer_path) / "agents" / ".ports.json"
+        if table.exists():
+            leases = json.loads(table.read_text(encoding="utf-8"))
+            if not isinstance(leases, dict):
+                return None
+            lease = leases.get(str(run_id))
+            if isinstance(lease, dict):   # a list is the older format, without a pid
+                pids.append(lease.get("pid"))
+        for pid in pids:
+            if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and pid_alive(pid) is not False:
+                return None   # alive, or unknown
+        fd = os.open(directory / "run.lock", os.O_RDWR | os.O_CREAT, 0o644)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return None   # a process holds it, another reader is marking it, or flock cannot be used
+            data = _vanish_running(path)
+            if data is None:
+                return None
+            at = datetime.now(timezone.utc).isoformat()
+            running = [r for r in data.get("steps") or [] if isinstance(r, dict) and r.get("status") == "running"]
+            name = ""
+            if running:
+                name = str(running[-1].get("name") or "")
+                running[-1].update(status="failed", ended=at, detail=f"{name}: {VANISHED}")
+            data["status"], data["ended"] = "failed", at
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=directory, delete=False) as handle:
+                json.dump(data, handle, indent=2, sort_keys=True)
+                handle.write("\n")
+                temporary = handle.name
+            os.replace(temporary, path)
+            _vanish_event(directory / EVENTS_FILE,
+                          {"status": "failed", "exit": None, "step": name, "reason": VANISHED, "at": at})
+            return data
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+    except (OSError, ValueError, TypeError):
+        return None
+
+
 def clip(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -5241,6 +5352,8 @@ class RunModel:
 
     def collect(self) -> dict[str, Any]:
         state, problem = load_state(self.files)
+        if self.can_see_pids and isinstance(state, dict) and state.get("status") == "running":
+            state = mark_vanished(self.layer.path, self.id) or state   # a vanished run is written failed
         facts = runlog_facts(self.files.dir / "run.log")
         events = load_events(self.files.dir / EVENTS_FILE)
         spans = event_spans(events) if any(e["type"] == "run.start" for e in events) else None
