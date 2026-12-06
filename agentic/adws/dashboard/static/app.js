@@ -823,7 +823,7 @@
   const standinNotes = new Map();    // layer key -> {text, error}: the last answer, kept when the block is rebuilt
   const standinAsked = new Map();    // layer key -> Set of run ids "Handle the items already waiting" asked about
   const standinDrafts = new Map();   // layer key -> {per_run, per_hour}: a limit being typed, kept when the block is rebuilt
-  let standinRebuilding = false;     // true while the blocks are replaced: Chrome can fire change and blur on a focused field as it is removed
+  let standinRebuilding = false;     // true while the blocks are replaced: Chrome can fire change and blur on a focused field as it is removed, before it is detached
   const BEYOND_NOTE = "beyond the layer's declaration (local setting)";
   const LIMIT_BOUNDS = { per_run: [1, 20], per_hour: [1, 1000] };   // of a layer's own declaration; a view may carry its own
 
@@ -2662,6 +2662,32 @@
         h("span", { class: "approve-items", title: (approval.items || []).map((item) => item.text).join("\n"), text: itemsLine(approval) }), result);
     }
 
+    /** "duplicate of NEW": an older run of a request whose newer run is under Running or Needs you too. */
+    function duplicateBadge(run) {
+      return run.duplicate_of ? h("span", { class: "badge duplicate-of", text: `duplicate of ${run.duplicate_of}`,
+        title: "the same request has a newer run: settle this one, or look at the newer one" }) : null;
+    }
+
+    /** Each row that duplicates another right after the row it names; the order is kept otherwise. */
+    function duplicatesTogether(runs) {
+      const ids = new Set(runs.map((r) => `${r.layer}/${r.id}`));
+      const after = new Map();
+      for (const run of runs) {
+        const target = run.duplicate_of ? `${run.layer}/${run.duplicate_of}` : "";
+        if (target && target !== `${run.layer}/${run.id}` && ids.has(target)) {
+          if (!after.has(target)) after.set(target, []);
+          after.get(target).push(run);
+        }
+      }
+      const placed = new Set([...after.values()].flat());
+      const out = [];
+      for (const run of runs) {
+        if (placed.has(run)) continue;
+        out.push(run, ...(after.get(`${run.layer}/${run.id}`) || []));
+      }
+      return out;
+    }
+
     function runRow(run, needs, hosted) {
       const open = () => go(`#/run/${enc(run.layer)}/${enc(run.id)}`);
       const base = [h("td", {}, pill(run.status)), h("td", { class: "num", text: fmt.time(run.started) }), h("td", { text: run.layer }), h("td", { text: run.adw }),
@@ -2670,7 +2696,7 @@
       if (needs) {
         return h("tr", { "data-key": run.key, class: `${run.key === selectedKey ? "selected" : ""}${run.group ? " group-member" : ""}`, onclick: open },
           ...base, h("td", { class: "title-cell", title: run.prompt, text: run.title || run.problem || "" }),
-          h("td", { class: "reason" }, limitBadge(run) || budgetBadge(run), run.reserved ? "" : run.reason || "",
+          h("td", { class: "reason" }, limitBadge(run) || budgetBadge(run), duplicateBadge(run), run.duplicate_of ? " " : null, run.reserved ? "" : run.reason || "",
             run.suggestion ? h("div", { class: "proposal", text: proposalText(run) }) : null, standinNote(run)),
           h("td", { class: "next mono" }, run.next || "", approveCell(run), run.assign && run.assign.script
             ? h("button", { type: "button", class: "btn integrate assign-open", text: "Give to an agent",
@@ -2685,13 +2711,15 @@
         h("td", { class: "title-cell", title: run.prompt, text: run.title || run.problem || "" }), h("td", {}, progress(run.steps)),
         h("td", { class: "right num", ...(run.status === "running" ? { "data-since": run.started } : {}), text: run.status === "running" ? fmt.dur(now() - (run.started || now())) : fmt.dur(run.duration) }),
         h("td", { class: "right num", text: fmt.cost(run.cost) }), h("td", { class: "right num dim", text: fmt.tokens((run.tokens || {}).out) }),
-        h("td", {}, why || outcomeBadge(run), why ? null : promotionBadge(run), brokeBatchBadge(run), run.dry_run ? h("span", { class: "badge", text: "dry" }) : null));
+        h("td", {}, why || outcomeBadge(run), why ? null : promotionBadge(run), brokeBatchBadge(run), run.dry_run ? h("span", { class: "badge", text: "dry" }) : null,
+          duplicateBadge(run)));
     }
 
     function render() {
       renderChips();
       renderStandinBar();
-      const runs = filtered();
+      const listed = filtered();
+      const runs = params.view === "needs-you" || params.view === "running" ? duplicatesTogether(listed) : listed;
       const finished = runs.filter((r) => r.status === "passed" || r.status === "failed" || r.status === "handed-over" || r.status === "lost");
       const passed = finished.filter((r) => r.status === "passed").length;
       const handedOver = finished.filter((r) => r.status === "handed-over").length;
@@ -3533,8 +3561,9 @@
       } catch (err) {
         const data = err.data || {};
         if (err.status === 409 && data.confirm) {
-          const yes = await confirmDialog(data.confirm === "ships" ? "This workflow ships without a person" : "Start the same request again?",
-            data.message || err.message, data.confirm === "ships" ? "Start anyway" : "Start again");
+          const yes = await confirmDialog(data.confirm === "ships" ? "This workflow ships without a person"
+            : data.confirm === "again" ? "This request was started before" : "Start the same request again?",
+            data.message || err.message, data.confirm === "ships" || data.confirm === "again" ? "Start anyway" : "Start again");
           if (yes) return send({ ...extra, [`confirm_${data.confirm}`]: true });
         } else {
           button.title = String(err.message || err);
@@ -4034,6 +4063,7 @@
           ["ports", (detail.state.ports || []).join(", ")],
           ["models", runModelsText(detail.state.models)],
           ["stand-in", detail.standin ? `${detail.standin.mode} (${detail.standin.from === "--decider" ? "--decider" : "layer default"})` : ""],
+          ["started by", detail.start ? `${detail.start.by}${detail.start.who ? ` (${detail.start.who})` : ""}${detail.start.via ? ` via ${detail.start.via}` : ""}${detail.start.again ? ", started anyway" : ""}` : ""],
           ["replaces", sm.replaces ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(sm.replaces)}`, text: sm.replaces }) : ""],
           ["replaced by", sm.replaced_by ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(sm.replaced_by)}`, text: sm.replaced_by }) : ""],
           ["superseded by", sm.superseded_by ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(sm.superseded_by)}`, text: sm.superseded_by }) : ""],
@@ -4913,8 +4943,10 @@
         } catch (err) {
           const data = err.data || {};
           if (err.status === 409 && data.confirm) {
-            const title = data.confirm === "ships" ? "This workflow ships without a person" : "Start the same request again?";
-            const yes = await confirmDialog(title, data.message || err.message, data.confirm === "ships" ? "Start anyway" : "Start again");
+            const title = data.confirm === "ships" ? "This workflow ships without a person"
+              : data.confirm === "again" ? "This request was started before" : "Start the same request again?";
+            const yes = await confirmDialog(title, data.message || err.message,
+              data.confirm === "ships" || data.confirm === "again" ? "Start anyway" : "Start again");
             if (yes) return submit({ ...extra, [`confirm_${data.confirm}`]: true });
             note.textContent = "not started";
           } else {

@@ -409,6 +409,34 @@ def _review_option(layer: Any, state: Any) -> dict[str, Any]:
         return {}
 
 
+def _shows_tests(text: str, selection: list[str]) -> bool:
+    """Whether a log is a runner's output that names every test path of a narrowed command's selection
+    (not the stub a decision writes, which shows no test)."""
+    from . import proofplan
+    first = next((line for line in text.splitlines() if line.strip()), "")
+    if (first.startswith("al: check ") and " not run:" in first) or skips.from_log(text) is None:
+        return False
+    names = lambda path: [path] + ([path.rsplit("::", 1)[-1]] if "::" in path else [])
+    return all(any(name in text for name in names(path)) for path in proofplan._paths(selection))
+
+
+def _evidence_body(layer: Any, decision: Any, log_path: Path, selection: list[str]) -> str | None:
+    """The output a narrowed evidence reuse may cite: the destination log's, else the reused pass's
+    own log's, when it shows the command's tests; None when neither does (the command must run)."""
+    if log_path.is_file():
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+        if _shows_tests(text, selection):
+            return text
+    source = Path(layer.layer_dir) / str((decision.source or {}).get("log") or "")
+    if not (decision.source or {}).get("log") or source.resolve() == log_path.resolve():
+        return None
+    try:
+        text = source.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    return text if _shows_tests(text, selection) else None
+
+
 def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], log_path: Path,
                step: str, phase: str) -> int:
     """A codebase command outside a check step (the gate's re-runs, the deploy command), with its
@@ -431,8 +459,13 @@ def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], 
             plan = plan_for(layer, state, env_stack, {**(check or {}), "name": step, "cmd": str(command["name"])}, "gate")
         decision = affected.decide_gate(layer, state, env_stack, command, check, option,
                                         command=plan.command if plan is not None else None)
-        if decision.action != affected.RUN:
+        kept = (_evidence_body(layer, decision, Path(log_path), list(command["selection"]))
+                if phase == "evidence" and decision.action == affected.REUSE and command.get("selection") else "")
+        if decision.action != affected.RUN and kept is not None:
             entry = _decided(layer, state, {"name": step, "cmd": str(command["name"])}, decision, phase, log_path)
+            # _decided wrote the stub there: the pack must cite the reused run's real output
+            if kept and Path(log_path).read_text(encoding="utf-8", errors="replace") != kept:
+                Path(log_path).write_text(kept, encoding="utf-8")
             print(f"[adw {state.adw_id}] {phase}: {command['name']} not run: {affected.summary_text(entry)}")
             return 0
         if plan is not None:
