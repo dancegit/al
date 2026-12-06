@@ -344,6 +344,11 @@ def _open_pr(layer: Any, state: Any, target: str) -> dict[str, Any]:
     if client is None:
         raise LayerError("the layer has no forge that takes pull requests")
     branch = str(state.branch)
+    from . import privacy
+
+    privacy.before_push(layer, state, "ship", repo=Path(layer.app_root), remote="origin",
+                        commit=f"refs/heads/{branch}", name=branch,
+                        texts={"PR title": ship_module._title(state, layer), "PR body": ship_module.pr_body(layer, state, "")})
     ship_module._git(Path(layer.app_root), ["push", "origin", f"refs/heads/{branch}:refs/heads/{branch}"])
     found = next((item for item in client.find_prs(branch, target)
                   if isinstance(item, dict) and item.get("state") == "open"), None)

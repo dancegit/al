@@ -2402,13 +2402,22 @@
             },
             "status": {
               "const": "stable"
+            },
+            "visibility": {
+              "description": "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped.",
+              "enum": [
+                "public",
+                "private"
+              ],
+              "type": "string"
             }
           },
           "required": [
             "id",
             "kind",
             "remote",
-            "status"
+            "status",
+            "visibility"
           ],
           "type": "object"
         },
@@ -2444,6 +2453,14 @@
             "tokenEnv": {
               "description": "Environment variable holding the token (falls back to gh auth).",
               "type": "string"
+            },
+            "visibility": {
+              "description": "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped.",
+              "enum": [
+                "public",
+                "private"
+              ],
+              "type": "string"
             }
           },
           "required": [
@@ -2454,7 +2471,8 @@
             "pullRequests",
             "repo",
             "status",
-            "tokenEnv"
+            "tokenEnv",
+            "visibility"
           ],
           "type": "object"
         },
@@ -2490,6 +2508,14 @@
             "tokenEnv": {
               "description": "Environment variable holding the API token.",
               "type": "string"
+            },
+            "visibility": {
+              "description": "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped.",
+              "enum": [
+                "public",
+                "private"
+              ],
+              "type": "string"
             }
           },
           "required": [
@@ -2500,7 +2526,8 @@
             "pullRequests",
             "repo",
             "status",
-            "tokenEnv"
+            "tokenEnv",
+            "visibility"
           ],
           "type": "object"
         },

@@ -217,8 +217,10 @@ def _spawn(argv: list[str], **popen: Any) -> subprocess.Popen:
 
 
 def issue_title(prompt: str) -> str:
+    from . import privacy  # the title is public: attributions, chat references and addresses are dropped
+
     line = next((x.strip() for x in prompt.splitlines() if x.strip()), "work request")
-    return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
+    return privacy.sanitise_title(line, TITLE_CHARS) or "work request"
 
 
 def _result(status: str, **fields: Any) -> dict[str, Any]:
@@ -494,6 +496,7 @@ def resume(layer: Any, run_id: str, answer: str | None = None, spawn: Callable[.
     is written to agents/<id>/answer.md first. → {"status": resumed | invalid | refused | error, …}."""
     base = {"layer": layer.name, "run_id": run_id}
     with _ledger_lock(layer):   # two resumes of one run (a double click) launch it once
+        state_module.mark_vanished(layer.layer_dir, run_id)   # a run whose process vanished resumes as failed
         state, why = _load_run(layer, run_id)
         if state is None:
             return _result("invalid", error=why, **base)

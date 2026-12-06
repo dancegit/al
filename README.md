@@ -230,7 +230,7 @@ More clips, with captions: [docs/EXAMPLES.md#more-clips](docs/EXAMPLES.md#more-c
 ## Try it on your own repository
 
 **The full walkthrough, with what you should see at each step and what to do when it goes wrong, is the [step-by-step
-guide](docs/GUIDE.md).** The short version (you need `racket`, `uv`, `git`, and `podman` for containers):
+guide](docs/GUIDE.md).** The short version (you need `racket`, `uv`, `git`, and `podman` for containers; a layer that pushes to a forge or a remote also needs `gitleaks` on the machine that ships, for the privacy gate, unless its forge is declared `#:visibility private`):
 
 ```bash
 tools/al init ~/code/myapp            # creates ~/code/myapp.al with a draft LLM.txt and the language reference

@@ -76,6 +76,18 @@ def forge_ci_offline(monkeypatch):
     monkeypatch.setattr(forge.GitHubForge, "workflow_runs", offline)
 
 
+@pytest.fixture(autouse=True)
+def privacy_gate_passes(monkeypatch, tmp_path_factory):
+    """The privacy gate (adw_modules/privacy.py) runs in every test that pushes, with a gitleaks stand-in
+    that finds nothing and a temporary denylist whose one pattern matches nothing. The privacy tests set
+    their own values over these; no test reads a person's own denylist."""
+    import privacy_fixtures
+
+    directory = tmp_path_factory.mktemp("privacy")
+    monkeypatch.setenv("AL_GITLEAKS", str(privacy_fixtures.fake_gitleaks(directory)))
+    monkeypatch.setenv("AL_PRIVATE_DENYLIST", str(privacy_fixtures.denylist(directory, privacy_fixtures.NEVER_MATCHES)))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _al_labelled_podman():
     """Every image and container this session's tests make is labelled al.test (a podman shim first on
