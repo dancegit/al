@@ -8,7 +8,7 @@ the entries at the top of the layer directory, and compares them after the step.
 fails the step as a step-discipline violation (not a test failure); what can be undone safely is
 undone (HEAD reset with the changes kept, stray layer entries moved into the run's scratch
 directory) and the rest is left for a person. A ref another session moves in its own worktree, or
-creates at a commit another checkout made, is recorded under `not_judged`, never as a violation.
+creates at a commit another checkout made or that existed before the step, is recorded under `not_judged`, never as a violation.
 Around a step that may commit (the `commit` template, or a command with #:may-commit #t),
 `clean_after_commit` restores what the commit left uncommitted under the layer directory and
 protected paths, so the worktree equals the commit.
@@ -174,6 +174,7 @@ class Snapshot:
     layer_entries: set[str] = field(default_factory=set)
     elsewhere: set[str] = field(default_factory=set)   # branches checked out in worktrees of the repository
     head_log: set[str] = field(default_factory=set)    # the commits in the run worktree's HEAD reflog
+    known: set[str] = field(default_factory=set)       # what every ref pointed at, remote-tracking refs included
 
 
 def _under(path: str, prefix: str) -> bool:
@@ -194,12 +195,14 @@ def snapshot(layer: Any, state: Any, env_stack: Any, step: str = "") -> Snapshot
     snap.head = head.stdout.strip() if head.returncode == 0 else ""
     ref = _git_work(layer, state, env_stack, ["symbolic-ref", "-q", "HEAD"], step)
     snap.head_ref = ref.stdout.strip() if ref.returncode == 0 else ""
-    refs = _git_app(layer, env_stack, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags"],
-                    step)
+    refs = _git_app(layer, env_stack, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", "refs/tags",
+                                        "refs/remotes"], step)
     for line in refs.stdout.splitlines() if refs.returncode == 0 else []:
         name, _, sha = line.partition(" ")
         if name:
-            snap.refs[name] = sha.strip()
+            snap.known.add(sha.strip())
+            if not name.startswith("refs/remotes/"):   # remote-tracking refs are never compared, only known
+                snap.refs[name] = sha.strip()
     trees = _git_app(layer, env_stack, ["worktree", "list", "--porcelain"], step)
     if trees.returncode == 0:
         snap.elsewhere = {line[len("branch "):].strip() for line in trees.stdout.splitlines()
@@ -250,22 +253,42 @@ def _is_ancestor(layer: Any, state: Any, env_stack: Any, older: str, newer: str,
 _CHECKOUT_OPS = ("commit", "merge", "pull", "rebase", "cherry-pick", "revert", "am")
 
 
-def _made_in_a_checkout(layer: Any, env_stack: Any, step: str) -> set[str]:
-    """The commits some checkout of the repository produced, read from the repository's reflogs:
-    those whose reflog message starts with one of _CHECKOUT_OPS. `branch: Created from …`,
-    `reset: …`, `checkout: …` and the empty message of `update-ref` are deliberately not counted,
-    because a step can write those for any commit without owning a checkout. Empty when the
+_CREATED_FROM = "branch: Created from "
+_OBJECT_ID = re.compile(r"[0-9a-fA-F]{4,64}")
+
+
+def _made_in_a_checkout(layer: Any, env_stack: Any, step: str) -> tuple[set[str], set[tuple[str, str]]]:
+    """Read from the repository's reflogs, in one git call: the commits some checkout of the
+    repository produced (those whose reflog message starts with one of _CHECKOUT_OPS), and the
+    (ref, commit) pairs of branches created from a named start point (`branch: Created from
+    origin/main`, from the ref's own reflog). `reset: …`, `checkout: …`, the empty message of
+    `update-ref` and a branch created from a bare object id are deliberately not counted, because a
+    step can write those for a commit it made without owning a checkout. Both empty when the
     reflogs cannot be read (the ref is then judged)."""
-    log = _git_app(layer, env_stack, ["log", "-g", "--all", "--format=%H %gs"], step)
-    if log.returncode != 0:
-        return set()
+    log = _git_app(layer, env_stack, ["log", "-g", "--all", "--format=%H %gD %gs"], step)
     made: set[str] = set()
+    branched: set[tuple[str, str]] = set()
+    if log.returncode != 0:
+        return made, branched
     for line in log.stdout.splitlines():
-        sha, _, message = line.partition(" ")
+        sha, _, rest = line.partition(" ")
+        selector, _, message = rest.partition(" ")
         words = message.split()
         if sha and words and words[0].rstrip(":") in _CHECKOUT_OPS:
             made.add(sha)
-    return made
+        elif sha and message.startswith(_CREATED_FROM) and not _OBJECT_ID.fullmatch(message[len(_CREATED_FROM):].strip()):
+            branched.add((selector.partition("@{")[0], sha))
+    return made, branched
+
+
+def _not_known_before(layer: Any, env_stack: Any, before: Snapshot, commits: set[str], step: str) -> set[str]:
+    """Those of `commits` that no ref reached before the step (one git call). All of them when git
+    cannot tell (the ref is then judged)."""
+    tips = sorted(before.known | ({before.head} if before.head else set()))
+    result = _git_app(layer, env_stack, ["rev-list", *sorted(commits), "--not", *tips], step)
+    if result.returncode != 0:
+        return set(commits)
+    return commits & set(result.stdout.split())
 
 
 def compare(layer: Any, state: Any, step_name: str, before: Snapshot, after: Snapshot,
@@ -287,6 +310,9 @@ def compare(layer: Any, state: Any, step_name: str, before: Snapshot, after: Sna
     made = after.head_log - before.head_log - {before.head}   # commits this worktree's HEAD visited in the step
     elsewhere = before.elsewhere | after.elsewhere
     in_a_checkout: set[str] | None = None   # read from the reflogs on first use, at most once
+    branched: set[tuple[str, str]] = set()  # (ref, commit) of branches created from a named start point
+    unknown: set[str] | None = None         # the new commits no ref reached before the step; one git call, on first use
+    changed = {after.refs[r] for r in after.refs if before.refs.get(r) != after.refs[r]}
     for ref in sorted(set(before.refs) | set(after.refs)):
         old, new = before.refs.get(ref), after.refs.get(ref)
         if old == new:
@@ -302,15 +328,24 @@ def compare(layer: Any, state: Any, step_name: str, before: Snapshot, after: Sna
         # on top of the run's HEAD. A branch that existed before the step, or that is checked out in
         # another worktree, is another session's and is only noted. A new ref whose commit a reflog
         # says was made by a commit, merge, pull, rebase, cherry-pick, revert or am, and which the
-        # run's HEAD reflog does not contain, was made in another checkout and is only noted.
+        # run's HEAD reflog does not contain, was made in another checkout and is only noted. So is a
+        # new ref at a commit that existed before the step (a ref pointed at it or reached it,
+        # remote-tracking refs included: a fetched commit), and a branch whose own reflog says it was
+        # created from a named start point: the run's worktree never visited that commit (`mine`).
         if ref != own and not mine:
             grew = bool(new and new != before.head
                         and _is_ancestor(layer, state, env_stack, before.head, new, step_name))
             outside = ref in elsewhere or (old is not None and ref.startswith("refs/heads/"))
             if grew and not outside:
+                outside = new in before.known
+            if grew and not outside:
                 if in_a_checkout is None:
-                    in_a_checkout = _made_in_a_checkout(layer, env_stack, step_name)
-                outside = new in in_a_checkout
+                    in_a_checkout, branched = _made_in_a_checkout(layer, env_stack, step_name)
+                outside = new in in_a_checkout or (ref, new) in branched
+            if grew and not outside:
+                if unknown is None:
+                    unknown = _not_known_before(layer, env_stack, before, changed - before.known, step_name)
+                outside = new not in unknown
             if not grew or outside:
                 if notes is not None:
                     if old is None:
