@@ -102,7 +102,7 @@
                         "HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude")
                #:memory "8g" #:cpus "4" #:caches ("uv") #:agent-inside #t #:credentials (claude))
   ;; This machine, for the podman suites only (cmd test-podman). Not #:pure: the host's rootless
-  ;; podman stays on PATH. Approved by Per for zero-touch runs (2026-11-21, run 35ac29a6).
+  ;; podman stays on PATH. Approved by the owner for zero-touch runs (2026-11-21, run 35ac29a6).
   (environment nix-devshell #:id host-engine #:packages ("uv" "git"))
 
   (artefact log)
