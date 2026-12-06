@@ -4,6 +4,9 @@ other run of the request is open or landed; every start record says who started 
 from __future__ import annotations
 
 import json
+import socket
+import subprocess
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -30,12 +33,20 @@ def _layer(make_layer) -> Path:
 
 
 def _run(layer_dir: Path, run_id: str, status: str, started: str, *, replaces: str = "", settled: str = "",
-         by: str = "", text: str = TEXT, adw: str = "demo") -> None:
-    """A fixture run: state.json, request.md and, when `settled`, settlement.json."""
+         by: str = "", text: str = TEXT, adw: str = "demo", died: bool = False) -> None:
+    """A fixture run: state.json, request.md and, when `settled`, settlement.json. A live running run
+    was launched a moment ago; a `died` one says running, but its process is gone."""
     run = layer_dir / "agents" / run_id
     run.mkdir(parents=True, exist_ok=True)
     state = {"adw_id": run_id, "adw": adw, "status": status, "source": "cli", "prompt": text,
              "started": started, "ended": "" if status in launch.OPEN else started}
+    if status == "running" and not died:
+        state.update(heartbeat=datetime.now(timezone.utc).isoformat(), pid=0)
+    if died:
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        state.update(status="running", ended="", host=socket.gethostname(),
+                     heartbeat="2026-01-01T00:00:00+00:00", pid=gone.pid)
     if replaces:
         state["replaces"] = replaces
     (run / "state.json").write_text(json.dumps(state), encoding="utf-8")
@@ -122,6 +133,27 @@ def test_start_again_is_refused_while_another_attempt_is_open(make_layer):
     refused = _start(layer_dir, f"assign-{A}-1", spawn, replaces=A, confirm_duplicate=True)
     assert refused["status"] == "duplicate" and B in refused["message"] and "running" in refused["message"]
     assert spawn.calls == []
+
+
+def test_a_died_newest_attempt_is_started_again(make_layer):
+    layer_dir = _layer(make_layer)
+    _run(layer_dir, A, "running", "2026-11-01T10:00:00+00:00", died=True)
+    spawn = Spawn()
+    result = _start(layer_dir, "key-died-0001", spawn, replaces=A, confirm_duplicate=True)
+    assert result["status"] == "started", result
+    assert len(spawn.calls) == 1
+    entry = _ledger(layer_dir)["key-died-0001"]
+    assert entry["run_id"] == result["run_id"] and "again" not in entry
+
+
+def test_a_died_other_attempt_points_at_starting_it_again(make_layer):
+    layer_dir = _layer(make_layer)
+    _run(layer_dir, A, "running", "2026-11-01T10:00:00+00:00", died=True)
+    spawn = Spawn()
+    result = _start(layer_dir, "key-died-0002", spawn)
+    assert result["status"] == "duplicate" and result["newest"] == A, result
+    assert "died" in result["message"] and "again" in result["message"]
+    assert "open" not in result["message"] and spawn.calls == []
 
 
 def test_another_target_or_prompt_is_not_a_duplicate(make_layer):

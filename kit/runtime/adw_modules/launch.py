@@ -52,9 +52,10 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable, Iterable
 
-from . import budget, inputs, ir, models, registry, slots, state as state_module
+from . import budget, inputs, integrate, ir, models, registry, slots, state as state_module
 from . import testing as testing_module
 from .agents import CLASSES
 from .errors import LayerError
@@ -250,7 +251,8 @@ def request_runs(layer: Any, adw: str, digest: str) -> list[dict[str, Any]]:
     """Every run of the layer with this ADW (Target.adw) and request (prompt_sha of request_text), as
     {run_id, status, started, replaces, settled_as, settled_by}, sorted by started, then run id. A
     scan of agents/*/state.json, not the ledger: the ledger forgets after LEDGER_DAYS and never sees
-    a trigger-started run. Runs whose state cannot be read are skipped."""
+    a trigger-started run. Runs whose state cannot be read are skipped. A run whose state says
+    running but whose process is gone reads as `died`."""
     layer_dir = Path(layer.layer_dir)
     found: list[dict[str, Any]] = []
     for path in sorted((layer_dir / "agents").glob("*/state.json")):
@@ -267,7 +269,10 @@ def request_runs(layer: Any, adw: str, digest: str) -> list[dict[str, Any]]:
 def _run_item(layer_dir: Path, run_id: str, state: dict[str, Any]) -> dict[str, Any]:
     settlement = _read_json(state_module.run_dir(layer_dir, run_id) / "settlement.json")
     settlement = settlement if isinstance(settlement, dict) else {}
-    return {"run_id": run_id, "status": str(state.get("status") or ""), "started": str(state.get("started") or ""),
+    status = str(state.get("status") or "")
+    if status == "running" and not integrate.is_running(SimpleNamespace(layer_dir=layer_dir), run_id):
+        status = "died"
+    return {"run_id": run_id, "status": status, "started": str(state.get("started") or ""),
             "replaces": str(state.get("replaces") or ""), "settled_as": str(settlement.get("as") or ""),
             "settled_by": str(settlement.get("by") or "")}
 
