@@ -97,7 +97,7 @@ def scout_prompt(app: Path, layer: Path, root: Path = ROOT) -> str:
 def scout_isolation(app: Path, layer: Path, root: Path = ROOT) -> al_tools.Isolation:
     """Scout may read al's meta/ and the application and run the read-only commands; it writes in the layer only."""
     return al_tools.agent_isolation(layer, layer, [*SCOUT_TOOLS, *al_tools.read_rules(app)],
-                                    read_dirs=[root / "meta", app])
+                                    read_dirs=[root / "meta", app], denied=al_tools.read_denials())
 
 
 def complete(al: Any, app: Path, layer: Path, agent: str = "claude-code", mock: Path | None = None,
