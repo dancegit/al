@@ -6,6 +6,7 @@ import os
 import re
 import secrets
 import socket
+import sys
 import tempfile
 import threading
 import time
@@ -342,3 +343,146 @@ def run_holder(layer_dir: Path, adw_id: str) -> dict | None:
         return None
     finally:
         os.close(fd)
+
+
+# seconds without a state.json update before a run with no live process is called vanished; well
+# above HEARTBEAT_SECONDS and a launch's start-up
+VANISHED_GRACE = 600.0
+VANISHED = "process vanished (no run.lock holder)"
+
+
+def _quiet_for(path: Path, data: dict) -> float:
+    """Seconds since the later of state.json's mtime and its heartbeat (when parseable)."""
+    latest = path.stat().st_mtime
+    try:
+        beat = datetime.fromisoformat(str(data.get("heartbeat") or ""))
+        if beat.tzinfo is None:
+            beat = beat.replace(tzinfo=timezone.utc)
+        latest = max(latest, beat.timestamp())
+    except ValueError:
+        pass
+    return time.time() - latest
+
+
+def _pid_gone(pid: int) -> bool | None:
+    """True when no process has the pid (or it is a zombie), False when one does, None when unknown."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except PermissionError:
+        return False
+    except OSError:
+        return None
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text()
+        return stat.rsplit(")", 1)[1].split()[0] == "Z"
+    except (OSError, IndexError):
+        return False
+
+
+def _read_running(path: Path) -> dict | None:
+    """state.json as a dict when it says running, else None."""
+    if not path.exists():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("status") != "running":
+        return None
+    return data
+
+
+def _vanish_check(path: Path, data: dict, grace: float) -> str:
+    """Checks 2 and 3 of mark_vanished: "" when they pass, else "unknown"."""
+    if _quiet_for(path, data) < grace:
+        return "unknown"
+    remote = data.get("remote")
+    if isinstance(remote, dict) and remote.get("phase") == "remote":
+        return "unknown"  # the run executes on another host
+    if not data.get("host") or data.get("host") != socket.gethostname():
+        return "unknown"  # another host's run, or one whose owner cannot be told
+    return ""
+
+
+def _recorded_pids(layer_dir: Path, adw_id: str, data: dict) -> list[int] | None:
+    """The run's pid and its lease pid in agents/.ports.json; None when the lease table is unreadable."""
+    pids = [data.get("pid")]
+    table = Path(layer_dir) / "agents" / ".ports.json"
+    if table.exists():
+        try:
+            leases = json.loads(table.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(leases, dict):
+            return None
+        lease = leases.get(adw_id)
+        if isinstance(lease, dict):  # a list is the older format, without a pid
+            pids.append(lease.get("pid"))
+    return [int(pid) for pid in pids if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0]
+
+
+def mark_vanished(layer_dir: Path, adw_id: str, grace: float = VANISHED_GRACE) -> str:
+    """End the record of a run whose process has vanished: "dead" (marked failed just now), "alive",
+    "unknown", or "" (no state, or not running). Only "dead" writes anything: the run is dead only
+    when its state says running, has not been updated for `grace` seconds, is this host's and not
+    executing remotely, no recorded pid is alive, and run.lock can be taken here; under that lock
+    the state is read and checked again before the failed step, `ended`, and a run.end event with
+    the reason are written. Never raises."""
+    try:
+        if not re.fullmatch(r"[0-9a-fA-F]{8}", str(adw_id or "")):
+            return ""
+        directory = run_dir(layer_dir, adw_id)
+        path = directory / "state.json"
+        data = _read_running(path)
+        if data is None:
+            return ""
+        verdict = _vanish_check(path, data, grace)
+        if verdict:
+            return verdict
+        pids = _recorded_pids(layer_dir, adw_id, data)
+        if pids is None:
+            return "unknown"
+        gone = [_pid_gone(pid) for pid in pids]
+        if False in gone:
+            return "alive"
+        if None in gone:
+            return "unknown"
+        try:
+            fd = os.open(directory / RUN_LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+        except OSError:
+            return "unknown"
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return "alive"  # a process holds it, or another reader is marking it right now
+            except OSError:
+                return "unknown"
+            data = _read_running(path)
+            if data is None:
+                return ""
+            verdict = _vanish_check(path, data, grace)
+            if verdict:
+                return verdict
+            state = ADWState(**data)
+            at = now()
+            running = [record for record in state.steps if record.get("status") == "running"]
+            name = ""
+            if running:
+                record = running[-1]
+                name = str(record.get("name") or "")
+                record.update(status="failed", ended=at, detail=f"{name}: {VANISHED}")
+            state.status, state.ended = "failed", at
+            state.save(layer_dir)
+            from . import events
+            events.Recorder(events.path_for(layer_dir, adw_id)).emit(
+                "run.end", {"status": "failed", "exit": None, "step": name, "reason": VANISHED, "at": at})
+            print(f"[adw {adw_id}] marked failed: {VANISHED} (step {name})", file=sys.stderr, flush=True)
+            return "dead"
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+            os.close(fd)
+    except (OSError, ValueError, TypeError, LayerError):
+        return "unknown"

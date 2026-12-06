@@ -125,7 +125,9 @@
   function panel(container, opts) {
     const { h, api } = window.alUi;
     const layer = opts.layer;
-    const repo = opts.repo || "";
+    // the page's repository, read when each request is made: a selection made while the panel is open reaches the next turn
+    const repoNow = () => (typeof opts.repo === "function" ? opts.repo() : opts.repo) || "";
+    const repo = repoNow();
     const enc = encodeURIComponent;
     const query = `layer=${enc(layer)}${repo ? `&repo=${enc(repo)}` : ""}`;
     const uid = randomId().slice(0, 6);
@@ -810,6 +812,8 @@
     function turn(said, via) {
       const body = { layer, text: said, via };
       if (typeof opts.sure === "function") body.sure = !!opts.sure();   // did the person choose this layer?
+      const repo = repoNow();
+      if (repo) body.repo = repo;
       return exchange(body);
     }
 
@@ -1142,7 +1146,7 @@
         setNote(status.helper.why || "the helper cannot answer on this layer", "warn");
       }
       try {
-        const session = await api.post("/api/voice/session", { layer });
+        const session = await api.post("/api/voice/session", { layer, ...(repoNow() ? { repo: repoNow() } : {}) });
         keep.checked = !!session.keep_recordings;
       } catch (error) {
         setNote(`No voice session: ${error.message}`, "error");
