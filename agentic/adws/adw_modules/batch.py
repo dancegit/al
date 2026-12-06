@@ -839,7 +839,8 @@ def _fix(run: _Run) -> None:
         else:
             result = launch.start(layer, launch.Target("workflow", name), _fix_prompt(run, revert),
                                   request_key=f"batch-fix-{run.id}", klass="bug", confirm_ships=True,
-                                  detach=True, spawn=lambda *a, **k: _spawn(*a, **k))
+                                  detach=True, spawn=lambda *a, **k: _spawn(*a, **k), by="batch",
+                                  via="al batch fix run")
             if result.get("status") == "started":
                 b["fix_run"] = str(result.get("run_id"))
                 run.say(f"fix run {b['fix_run']} started ({name})")

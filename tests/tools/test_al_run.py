@@ -82,8 +82,15 @@ def test_al_run_same_request_key_twice_one_run(sibling):
     assert run_ids(sibling) == [run_id]
     asked = al("run", sibling, "/tidy", "once", "--dry-run", ok=False)   # a new key, the same request
     assert asked.returncode == 4 and "pass --yes" in asked.stderr and run_ids(sibling) == [run_id]
-    assert al("run", sibling, "/tidy", "once", "--dry-run", "--yes").returncode == 0
+    refused = al("run", sibling, "/tidy", "once", "--dry-run", "--yes", ok=False)   # the request has a run
+    assert refused.returncode == 3 and "refused:" in refused.stderr and run_id in refused.stderr
+    assert run_ids(sibling) == [run_id]
+    assert al("run", sibling, "/tidy", "once", "--dry-run", "--again").returncode == 0
     assert len(run_ids(sibling)) == 2
+    second, = [r for r in run_ids(sibling) if r != run_id]
+    starts = json.loads((sibling / "agents" / "starts.json").read_text())["starts"]
+    entry, = [e for e in starts.values() if e["run_id"] == second]
+    assert entry["again"] is True and entry["by"] == "cli" and entry["via"] == "al run"
 
 
 def test_adopted_workflows_and_commands_are_startable(tmp_path):

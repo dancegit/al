@@ -57,8 +57,8 @@ def decider(layer_dir: Path, name: str) -> None:
     (layer_dir / "mock" / "decide.json").write_text((DATA / f"{name}.json").read_text(), encoding="utf-8")
 
 
-def run(layer_dir: Path, *flags: str, adw_id: str = ADW_ID, adw: str = "demo") -> int:
-    return main(adw, layer_dir, [PROMPT, "--adw-id", adw_id, *flags])
+def run(layer_dir: Path, *flags: str, adw_id: str = ADW_ID, adw: str = "demo", prompt: str = PROMPT) -> int:
+    return main(adw, layer_dir, [prompt, "--adw-id", adw_id, *flags])
 
 
 def stopped_run(make_layer, tmp_path, stand_in=None, adw_id: str = ADW_ID, **layer_kw) -> Path:
@@ -745,8 +745,8 @@ def test_go_applies_a_non_resume_suggestion_through_decide_answer(make_layer, tm
         for index, via in enumerate(("cli", "dashboard", "mail")):
             run_id = f"dec1de1{index}"
             os.environ["AL_DECIDER"] = "off"
-            try:
-                assert run(layer_dir, adw_id=run_id) == 1
+            try:   # a request of its own each time: the restart of the one before is still open (launch.request_guard)
+                assert run(layer_dir, adw_id=run_id, prompt=f"{PROMPT} ({via})") == 1
             finally:
                 del os.environ["AL_DECIDER"]
             decider(layer_dir, "restart")

@@ -147,7 +147,7 @@ ASSIGN_AUTO_TIMEOUT = 300.0                # seconds the layer's assign.py may t
 ASSIGN_NOTE_CHARS = 500                    # NOTE_MAX of adw_modules/assign.py
 ASSIGN_CLICKS = 2                          # MAX_CLICKS of adw_modules/assign.py
 ASSIGN_REASONS = ("unknown-run", "not-stopped", "settled", "running", "needs-a-person", "limit", "no-script",
-                  "bad-item", "bad-note")
+                  "bad-item", "bad-note", "duplicate")
 ASSIGN_ITEM = re.compile(r"^[0-9a-f]{6,64}$")   # a decision's id (the first hex characters of a sha256)
 ASSIGN_BULK_TIMEOUT = 300.0                # seconds the layer's assign.py may take for all of a layer's stopped runs
 ASSIGN_BULK_RUNS = 200                     # at most this many run ids in a bulk preview's runs (the rows shown)
@@ -3078,7 +3078,8 @@ def start_request(layer: Layer, data: dict[str, Any]) -> tuple[dict[str, Any] | 
             "testing": testing,
             "approvals": given,
             "confirm_duplicate": data.get("confirm_duplicate") is True,
-            "confirm_ships": data.get("confirm_ships") is True}, ""
+            "confirm_ships": data.get("confirm_ships") is True,
+            "confirm_again": data.get("confirm_again") is True}, ""
 
 
 def start_status(layer: Layer, model: "Model") -> dict[str, Any]:
@@ -3685,6 +3686,13 @@ def start_via_layer(layer: Layer, request: dict[str, Any], timeout: float = STAR
     session, so the run outlives this dashboard. → (exit code, its JSON result, stderr tail)."""
     target = request["target"]
     try:
+        guarded = "--via" in (layer.path / LAUNCHER).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        guarded = False
+    if request.get("confirm_again") and not guarded:
+        return -1, {"status": "invalid",
+                    "error": f"generated before the duplicate-start guard: run `al gen {layer.name}`"}, ""
+    try:
         python = layer_python()
     except OSError as exc:
         return -1, {}, f"cannot run the layer's launcher: {exc}"
@@ -3703,6 +3711,9 @@ def start_via_layer(layer: Layer, request: dict[str, Any], timeout: float = STAR
     for what in request.get("approvals") or []:
         argv += ["--approve", what]
     argv += ["--who", "dashboard"] if request.get("approvals") else []
+    if guarded:   # the start record: who started it and how (launch.start's by / via / again)
+        argv += ["--by", "dashboard", "--via", "start-again" if request.get("replaces") else "start"]
+        argv += ["--again"] if request.get("confirm_again") else []
     env = {k: v for k, v in os.environ.items() if k != "AL_DASHBOARD_TOKEN"}
     try:
         done = subprocess.run(argv, input=request["prompt"].encode("utf-8"), capture_output=True, cwd=str(layer.path),
@@ -3946,6 +3957,30 @@ def prompt_mentions(prompt: str, cap: int = 100) -> list[str]:
     which runs it integrates, without sending whole prompts to the page."""
     found = re.findall(r"(?<![\w/.-])(?:[0-9a-f]{8}|[\w.-]+/[\w./-]*[\w-])(?![\w/-])", prompt or "")
     return list(dict.fromkeys(found))[:cap]
+
+
+def request_sha(run_dir: Path, state: dict[str, Any]) -> str:
+    """sha256 hex of the request a run was started with, the rule of launch.request_text: agents/<id>/request.md
+    stripped, else the state's prompt stripped; "" when both are empty."""
+    try:
+        text = (Path(run_dir) / "request.md").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        text = ""
+    text = text or str(state.get("prompt") or "").strip()
+    return hashlib.sha256(text.encode("utf-8")).hexdigest() if text else ""
+
+
+def start_record(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
+    """The entry of agents/starts.json (launch.start's ledger) that started this run, as {by, who, via, again,
+    at}; None when the ledger names no such run (a trigger start, or older than the ledger keeps)."""
+    ledger = read_json(Path(layer_dir) / "agents" / "starts.json")
+    starts = ledger.get("starts") if isinstance(ledger, dict) and isinstance(ledger.get("starts"), dict) else {}
+    for entry in starts.values():
+        if isinstance(entry, dict) and entry.get("run_id") == run_id:
+            return {"by": clip(str(entry.get("by") or ""), 40), "who": clip(str(entry.get("who") or ""), 80),
+                    "via": clip(str(entry.get("via") or ""), 80), "again": entry.get("again") is True,
+                    "at": entry.get("at") if isinstance(entry.get("at"), (int, float)) else None}
+    return None
 
 
 def read_settlement(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
@@ -4379,8 +4414,10 @@ def batch_command(target: dict[str, Any], layer: str = "LAYER") -> str:
 def attention(summaries: list[dict[str, Any]], landings: dict[str, dict[str, Any]], layer_ir: dict[str, Any],
               contains: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None) -> dict[str, dict[str, Any]]:
     """For each run of one layer: {bucket, reason, next, landing, settled, replaced_by, superseded_by,
-    group}. `landings` are Landing results by run key (handed-over runs); `contains(older, newer)` says
-    whether the newer run's tip holds the older one's (optional). See the module's runs list."""
+    group, duplicate_of}. `landings` are Landing results by run key (handed-over runs); `contains(older,
+    newer)` says whether the newer run's tip holds the older one's (optional). See the module's runs list.
+    `duplicate_of` names, for a Running or Needs you row, the newest Running or Needs you run of the same
+    request (the same adw and prompt_sha, launch.request_guard's rule) when that is another run; else ""."""
     ordered = sorted(summaries, key=lambda r: (r.get("started") or 0, r["id"]))
     by_id = {r["id"]: r for r in ordered}
     replaced_by: dict[str, str] = {}
@@ -4421,7 +4458,7 @@ def attention(summaries: list[dict[str, Any]], landings: dict[str, dict[str, Any
         integ = row.get("integration") if isinstance(row.get("integration"), dict) else None
         item: dict[str, Any] = {"bucket": "done", "reason": "", "next": "", "landing": landing, "settled": record,
                                 "replaced_by": replaced_by.get(row["id"], ""), "superseded_by": "", "group": None,
-                                "landed_by": "", "integration": integ}
+                                "landed_by": "", "integration": integ, "duplicate_of": ""}
         # the run this one integrates (an integration run), when a person or another run settled it since
         original = by_id.get(str(row.get("integrates") or "")) if row.get("integrates") else None
         settled_original = (original or {}).get("settlement") if original else None
@@ -4515,6 +4552,15 @@ def attention(summaries: list[dict[str, Any]], landings: dict[str, dict[str, Any
             if given.get("same_reason"):
                 item["reason"] = f"given to an agent twice, stopped for the same reason: {item['reason']}"
         out[row["key"]] = item
+    requests: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in ordered:   # older runs of one request under Running and Needs you name its newest one
+        if out[row["key"]]["bucket"] in ("running", "needs-you") and row.get("prompt_sha"):
+            requests.setdefault((str(row.get("adw") or ""), str(row["prompt_sha"])), []).append(row)
+    for rows in requests.values():
+        if len(rows) > 1:
+            newest = rows[-1]   # `ordered` is by started, then id
+            for row in rows[:-1]:
+                out[row["key"]]["duplicate_of"] = newest["id"]
     # a batch run is not started again, so no failure group offers "Start all again" for it
     failures = [r for r in ordered if out[r["key"]]["bucket"] == "needs-you" and r.get("status") in ("failed", "died")
                 and (r.get("acts_on") or {}).get("kind") != "batch"]
@@ -5764,6 +5810,8 @@ class RunModel:
             "settlement": read_settlement(self.layer.path, self.id),
             "ended_at": str(state.get("ended") or ""),
             "mentions": prompt_mentions(prompt),
+            # the request it was started with (launch.request_text): older runs of one request are marked
+            "prompt_sha": request_sha(self.files.dir, state),
             # the kit workflow `integrate`: the integration run of this (handed-over) run, and the run an
             # integration run brings onto its target
             "integration": read_integration(self.layer.path, self.id),
@@ -6120,6 +6168,7 @@ class RunModel:
         runlog_tail =read_text(self.files.dir / "run.log", cap=2_000_000).splitlines()[-400:]
         return {
             "summary": summary, "graph": graph, "timeline": timeline,
+            "start": start_record(self.layer.path, self.id),
             "agents": [{**a, "label": a["dir"]} for a in agents],
             "checks": {name: items for name, items in data["attempts"].items()},
             "check_cmds": {**self._declared_check_cmds(data["adw"]),
@@ -12028,11 +12077,16 @@ def execute_proposal(handler: "Handler", p: Proposal) -> tuple[int, dict[str, An
         return 404, {"error": "unknown layer"}
     kind = action["kind"]
     if kind == "start":
+        ships = (bool(ships_unattended(layer.ir, layer.adw(action["target"]["name"]) or {}))
+                 if action["target"]["kind"] == "workflow" else False)
+        if action.get("retry_of"):   # a retry is a start-again of that run, under the request guard's rules
+            return handler.start_checked({"layer": layer.key, "again": action["retry_of"],
+                                          "request_key": action["request_key"], "confirm_duplicate": True,
+                                          "confirm_ships": ships})
         data = {"layer": layer.key, "target": action["target"], "prompt": action["prompt"], "class": action.get("class"),
                 "model_set": action.get("model_set"), "request_key": action["request_key"],
                 "confirm_duplicate": bool(action.get("confirm_duplicate")),
-                "confirm_ships": bool(ships_unattended(layer.ir, layer.adw(action["target"]["name"]) or {}))
-                if action["target"]["kind"] == "workflow" else False}
+                "confirm_ships": ships}
         return handler.start_checked(data)
     if kind == "job":
         entry = model.workspace.entry(action["repo"]) if model.workspace else None
@@ -12655,6 +12709,10 @@ class Handler(BaseHTTPRequestHandler):
         if outcome in ("confirm-duplicate", "confirm-ships"):
             return 409, {"error": result.get("message") or outcome, "confirm": outcome.split("-", 1)[1],
                          "message": result.get("message") or "", "previous": result.get("previous") or ""}
+        if outcome == "duplicate":   # launch.request_guard: the request has a run already; "Start anyway" overrides
+            message = str(result.get("message") or "the same request has a run already")
+            return 409, {"error": message, "confirm": "again", "message": message,
+                         "previous": result.get("previous") or "", "newest": result.get("newest") or ""}
         if outcome == "refused":
             return 429, {"error": result.get("message") or "refused", "refused": True}
         if outcome == "invalid":
@@ -13260,10 +13318,11 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(answer, code)
 
     def _again_request(self, layer: Layer, data: dict[str, Any]) -> tuple[dict[str, Any] | None, str, int]:
-        """The body {layer, again: RUN, request_key, confirm_duplicate, confirm_ships} (no target, no prompt)
-        → (the request rebuilt from RUN's records, "", 0) or (None, why, HTTP status)."""
-        if not set(data) <= {"layer", "again", "request_key", "confirm_duplicate", "confirm_ships"}:
-            return None, "start again takes layer, again, request_key, confirm_duplicate and confirm_ships only", 400
+        """The body {layer, again: RUN, request_key, confirm_duplicate, confirm_ships, confirm_again} (no target,
+        no prompt) → (the request rebuilt from RUN's records, "", 0) or (None, why, HTTP status)."""
+        if not set(data) <= {"layer", "again", "request_key", "confirm_duplicate", "confirm_ships", "confirm_again"}:
+            return None, ("start again takes layer, again, request_key, confirm_duplicate, confirm_ships and "
+                          "confirm_again only"), 400
         key = data.get("request_key")
         if not isinstance(key, str) or not START_KEY.fullmatch(key):
             return None, "request_key: 8 to 64 letters, digits, - or _", 400
@@ -13271,7 +13330,8 @@ class Handler(BaseHTTPRequestHandler):
         if request is None:
             return None, why, code
         return {**request, "request_key": key, "confirm_duplicate": data.get("confirm_duplicate") is True,
-                "confirm_ships": data.get("confirm_ships") is True}, "", 0
+                "confirm_ships": data.get("confirm_ships") is True,
+                "confirm_again": data.get("confirm_again") is True}, "", 0
 
     # ---------------------------------------------------------------- voice helper
     def _voice_session(self) -> str:
@@ -14478,9 +14538,14 @@ def main(argv: list[str] | None = None) -> int:
         return run_job(Path(raw[1]))
     args = parse_args(argv)
     if args.stand_in_only:   # the stand-in's loop without the page: no HTTP server, until SIGTERM
+        early = threading.Event()   # a SIGTERM while the model is built (its first tick may settle) still stops cleanly
+        signal.signal(signal.SIGTERM, lambda *_args: early.set())
+        signal.signal(signal.SIGINT, lambda *_args: early.set())
         model = make_model(args)
         signal.signal(signal.SIGTERM, lambda *_args: model.stop.set())
         signal.signal(signal.SIGINT, lambda *_args: model.stop.set())
+        if early.is_set():
+            model.stop.set()
         print(f"stand-in loop for {len(model.layers)} layer(s)", flush=True)
         model.run_forever()
         return 0

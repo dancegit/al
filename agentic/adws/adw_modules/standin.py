@@ -1207,7 +1207,8 @@ def _launch(layer: Any, state: Any, prompt: str, key: str, replaces: str) -> str
     result = launch.start(layer, _target(state), prompt, request_key=key,
                           klass=state.klass if state.class_fixed else None, model_set=state.model_set or None,
                           confirm_duplicate=True, confirm_ships=True, dry_run=state.dry_run, replaces=replaces,
-                          decider=state.decider, spawn=lambda argv, **kw: launch._spawn(argv, **kw))
+                          decider=state.decider, spawn=lambda argv, **kw: launch._spawn(argv, **kw),
+                          by="decider", via="stand-in restart")
     if result.get("status") != "started" or not result.get("run_id"):
         raise ApplyError(str(result.get("message") or result.get("error") or result.get("status")))
     return str(result["run_id"])
@@ -1399,7 +1400,7 @@ def _start_bugfix(layer: Any, state: Any, decision: dict[str, Any], count: int) 
     result = launch.start(layer, _target(state), prompt, request_key=f"standin-bug-{state.adw_id}-{count}", klass=None,
                           model_set=state.model_set or None, confirm_duplicate=True, confirm_ships=True,
                           dry_run=state.dry_run, replaces="", decider=state.decider,
-                          spawn=lambda argv, **kw: launch._spawn(argv, **kw))
+                          spawn=lambda argv, **kw: launch._spawn(argv, **kw), by="decider", via="stand-in bugfix")
     if result.get("status") != "started" or not result.get("run_id"):
         raise ApplyError(str(result.get("message") or result.get("error") or result.get("status")))
     return str(result["run_id"])
