@@ -921,6 +921,8 @@ def _main(adw: str, layer_dir: Path, argv: list[str] | None, definition: dict[st
             state = _resumed_state(layer, adw, args) if args.resume else _new_state(adw, definition, args, request)
             if not args.resume and not state.replaces:   # a reopened task or issue started again after a failure
                 state.replaces = previous_attempt(layer, state.source, state.adw_id)
+            if not args.resume and not state.start_base:   # the commit the worktree starts from
+                state.start_base = _base_commit(layer)
         if synthetic is not None:
             state.definition = dict(synthetic)
         if recompute and not contained:
@@ -1020,6 +1022,7 @@ def _contained_start(layer: Any, adw: str, definition: dict[str, Any],
         state.delivery = dict(seed["delivery"])
     state.remote.setdefault("host", str(seed.get("host") or ""))
     state.remote["base"] = _base_commit(layer)
+    state.start_base = state.start_base or state.remote["base"]
     return request, state
 
 
