@@ -708,7 +708,8 @@
     "id": "none",
     "kind": "none",
     "remote": "",
-    "status": "stable"
+    "status": "stable",
+    "visibility": "public"
   },
   "hops": [
     {

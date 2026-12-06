@@ -728,7 +728,8 @@
     "pullRequests": true,
     "repo": "<REPO>",
     "status": "stable",
-    "tokenEnv": "GITHUB_TOKEN"
+    "tokenEnv": "GITHUB_TOKEN",
+    "visibility": "public"
   },
   "hops": [
     {

@@ -217,8 +217,10 @@ def _spawn(argv: list[str], **popen: Any) -> subprocess.Popen:
 
 
 def issue_title(prompt: str) -> str:
+    from . import privacy  # the title is public: attributions, chat references and addresses are dropped
+
     line = next((x.strip() for x in prompt.splitlines() if x.strip()), "work request")
-    return line if len(line) <= TITLE_CHARS else line[:TITLE_CHARS - 1].rstrip() + "…"
+    return privacy.sanitise_title(line, TITLE_CHARS) or "work request"
 
 
 def _result(status: str, **fields: Any) -> dict[str, Any]:

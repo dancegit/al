@@ -446,6 +446,22 @@ VARIANTS = re.compile(r"\b(PETER|PTER|PITR|PITRE|PTRE|PITTER|P\.I\.T\.E\.R\.?|P-
 CASE_VARIANTS = re.compile(r"\b(Piter|PiTER)\b")
 
 
+def test_gitleaks_allowlist_names_test_paths_only() -> None:
+    """`.gitleaks.toml` is the allow-list of the privacy gate (kit/runtime/adw_modules/privacy.py) as
+    well as of the pre-publish scan: every entry says why, and a path it allows is a test path, so
+    no finding in shipped code can be allowed away."""
+    data = tomllib.loads((ROOT / ".gitleaks.toml").read_text(encoding="utf-8"))
+    entries = data.get("allowlists") or []
+    assert entries, "the allow-list has no entry"
+    test_directories = ("^tests/", "^kit/runtime/tests/", "^kit/dashboard/tests/", "^racket/al/tests/")
+    for entry in entries:
+        assert str(entry.get("description") or "").strip(), f"an allow-list entry without a description: {entry}"
+        assert entry.get("paths") or entry.get("regexes"), f"an allow-list entry that allows nothing: {entry}"
+        for expression in entry.get("paths") or []:
+            assert expression.startswith(test_directories), f"{expression!r} is not under a test directory"
+    assert "allowlist" not in data, "one form only: [[allowlists]] entries, each with a description"
+
+
 def test_the_workflow_letters_are_written_piter() -> None:
     wrong = []
     for path in _tracked():

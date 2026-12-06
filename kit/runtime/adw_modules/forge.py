@@ -848,4 +848,6 @@ def get_client(layer: Any, env: Mapping[str, str] | None = None) -> ForgeClient:
     entry = (getattr(lay, "delivery", None) or {}).get("entry")
     if entry in ("merge", "squash", "rebase"):
         client.merge_method = entry  # the run delivers into a stage that takes changes this way
-    return client
+    from . import privacy  # privacy-scan: every pull request, issue and comment is scanned before it is posted
+
+    return privacy.guard(client, lay, ForgeError)

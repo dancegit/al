@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from conftest import ROOT, SANDBOX_GIT, al
 
@@ -43,6 +44,25 @@ def test_committed_own_layer_equals_its_definition() -> None:
     # run's own store (SANDBOX_GIT); outside a run SANDBOX_GIT is empty.
     cp = al("check", LAYER, ok=False, env=SANDBOX_GIT)
     assert cp.returncode == 0 and cp.stdout.strip().endswith("check: ok"), cp.stdout
+
+
+def test_own_sandbox_image_carries_gitleaks() -> None:
+    """The runs the suites start inside al's sandbox push through the privacy gate, which needs
+    gitleaks: the image installs a pinned release (8.19 or newer: the first with `gitleaks git` and
+    `gitleaks stdin`) and verifies its sha256 before it is unpacked."""
+    ir = json.loads(al("compile", LAYER).stdout)
+    [sandbox] = [env for env in ir["environments"] if env["id"] == "sandbox"]
+    lines = [line for line in sandbox["setup"] if "gitleaks" in line]
+    assert len(lines) == 1, sandbox["setup"]
+    [line] = lines
+    version = re.search(r"releases/download/v(\d+)\.(\d+)\.(\d+)/gitleaks_\1\.\2\.\3_linux_x64\.tar\.gz", line)
+    assert version, line
+    assert (int(version.group(1)), int(version.group(2))) >= (8, 19), "gitleaks git / gitleaks stdin need 8.19"
+    archive = f"gitleaks_{version.group(1)}.{version.group(2)}.{version.group(3)}_linux_x64.tar.gz"
+    assert re.search(rf"echo '[0-9a-f]{{64}}  {re.escape(archive)}' \| sha256sum -c -", line), "the archive is verified"
+    assert line.index("sha256sum -c") < line.index("tar -x"), "verified before it is unpacked"
+    assert "-C /usr/local/bin gitleaks" in line
+    assert line in (LAYER / "env" / "Containerfile").read_text(), "the generated image recipe carries the line"
 
 
 def test_own_layer_requires_the_podman_suites_on_the_host() -> None:

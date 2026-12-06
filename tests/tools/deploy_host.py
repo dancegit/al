@@ -124,6 +124,11 @@ class Host:
             if real and not (self.bin / tool).exists():
                 (self.bin / tool).symlink_to(real)
         self.stub("python3", f'exec {sys.executable} "$@"\n', log=False)
+        # the privacy gate of a host that pushes a run's branch: its own gitleaks (a stand-in that finds
+        # nothing) and its own denylist (one pattern that matches nothing), as on a real host
+        self.stub("gitleaks", "exit 0\n", log=False)
+        (self.root / ".config" / "al").mkdir(parents=True, exist_ok=True)
+        (self.root / ".config" / "al" / "private-denylist.txt").write_text("zzqx-never-matches-zzqx\n")
         self.stub("uv", 'if [ "$1" = run ]; then shift; [ "$1" = --quiet ] && shift; '
                         f'exec {sys.executable} "$@"; fi\necho "uv 0.0.0-stub"\n')
         return self
