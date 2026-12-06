@@ -315,6 +315,8 @@ GIT_READ = ("status", "ls-files", "log", "diff", "rev-parse", "show")
 GIT_READ_EXACT = ("remote", "remote -v", "symbolic-ref HEAD", "symbolic-ref --short HEAD")
 GIT_READ_PREFIX = ("remote get-url",)
 READ_COMMANDS = ("cat", "ls", "head", "tail", "wc", "rg", "echo")
+# The options of the read-only commands that write a file or start a program.
+READ_DENIED = ("Bash(git *--ou*)", "Bash(rg *--pre*)", "Bash(rg *--hostname-bin*)")
 
 
 def read_rules(codebase: Path | None) -> list[str]:
@@ -333,23 +335,35 @@ def read_rules(codebase: Path | None) -> list[str]:
     return rules + [f"Bash({command}:*)" for command in READ_COMMANDS]
 
 
-def agent_isolation(layer: Path, writable: Path, allowed: list[str], read_dirs: Iterable[Path] = ()) -> Isolation:
+def read_denials() -> list[str]:
+    """Deny rules that go with `read_rules()`: `--output` of git's log, diff and show writes a file (`--ou`
+    is the shortest unambiguous start; `--oneline` stays allowed), `--pre` and `--hostname-bin` of rg start
+    a program (`--pre-glob` is refused with it; the Grep tool is there). A deny rule matches the command
+    as written, so it stops the ordinary form and is not a sandbox."""
+    return list(READ_DENIED)
+
+
+def agent_isolation(layer: Path, writable: Path, allowed: list[str], read_dirs: Iterable[Path] = (),
+                    denied: Iterable[str] = ()) -> Isolation:
     """The isolation of an agent al starts (scout, author): a clean CLAUDE_CONFIG_DIR that holds only a
     link to the account's credentials file, `--setting-sources project` (no user settings, hooks or
     plugins), `--strict-mcp-config` (no MCP servers), and tool rules that allow `allowed` plus Edit and
     Write below `writable` only. `read_dirs` are opened for reading with `--add-dir` (each once, resolved),
     put first so that another option always follows the variadic flag; writing stays below `writable`.
+    `denied` are deny rules (`--disallowedTools`); they win over `allowed` and stay with AL_AGENT_PERSONAL=1.
     AL_AGENT_PERSONAL=1 keeps the personal setup; the directories and the write rules stay."""
     dirs = list(dict.fromkeys(str(Path(d).resolve()) for d in read_dirs))
     opened = ["--add-dir", *dirs] if dirs else []
+    denied = list(denied)
+    refused = ["--disallowedTools", ",".join(denied)] if denied else []
     rules = ["--allowedTools", ",".join([*allowed, *write_rules(writable)])]
     if personal_agent(layer):
-        return Isolation([*opened, *rules], {})
+        return Isolation([*opened, *refused, *rules], {})
     folder = Path(tempfile.mkdtemp(prefix="al-agent-"))
     credentials = Path.home() / ".claude" / CREDENTIALS
     if credentials.is_file():
         (folder / CREDENTIALS).symlink_to(credentials)
-    return Isolation([*opened, "--setting-sources", "project", "--strict-mcp-config", *rules],
+    return Isolation([*opened, "--setting-sources", "project", "--strict-mcp-config", *refused, *rules],
                      {"CLAUDE_CONFIG_DIR": str(folder)}, folder)
 
 
