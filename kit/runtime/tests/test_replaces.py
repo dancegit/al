@@ -130,6 +130,8 @@ def test_launch_start_passes_replaces_and_skips_duplicate_confirmation(make_laye
     first = launch.start(layer, target, "tidy the readme", request_key="key-0001-abcdef", spawn=spawn)
     assert first["status"] == "started"
     old = first["run_id"]
+    state = _state(layer_dir, old)   # starting a running run again is refused (launch.request_guard)
+    (layer_dir / "agents" / old / "state.json").write_text(json.dumps({**state, "status": "failed"}), encoding="utf-8")
     again = launch.start(layer, target, "tidy the readme", request_key="again-" + old, spawn=spawn, replaces=old)
     assert again["status"] == "started", again
     argv = spawn.calls[-1]

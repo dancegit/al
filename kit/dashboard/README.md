@@ -150,7 +150,11 @@ Failures of one layer that stopped at the same step with the same reason (the fi
 with ids, numbers, paths and times dropped), each ending within 30 minutes of the one before, show in
 Needs you as **one group row**: "5 runs: preflight, same reason", with **show runs** and **Start all
 again**, which asks once and then starts each run again in turn (`POST /api/start {again}`), listing
-each new run above the table. A run page shows "replaces OLD", "replaced by NEW", "superseded by B" and
+each new run above the table. In Running and Needs you an older run of a request that has a newer run
+there too (the same workflow and `request.md` text, `prompt_sha` of the run summary) carries the badge
+**duplicate of NEW** (`duplicate_of` of `attention()`) and sits right after NEW. A run page shows
+**started by** (who, by which action, "started anyway" when the guard was overridden; from
+`agents/starts.json` while it keeps the entry), "replaces OLD", "replaced by NEW", "superseded by B" and
 the landing result in its Status block, a **Start again** button on a failed or died run nothing
 replaces, and, on a finished run nobody settled, a **Settle this run** card: landed, superseded or
 abandoned, an optional run or commit (`by`), a note, and your name (kept in the browser like the
@@ -229,7 +233,9 @@ nothing, the page says `it does nothing in this dashboard (off: the stand-in's m
 auto)`, and the runtime refuses `assign.py give --by decider` with `needs-a-person`. It covers the runs that wait already (switching it on asks first and names how many) and every
 run that stops later; one run per look of the loop (5 s), oldest stop first, and each run once: the
 runtime counts the stand-in's one attempt over a run and every run it replaces, so a request that was
-started again and failed again is not started a third time. It never takes a run a person gave to an
+started again and failed again is not started a third time. A run whose request has a newer attempt,
+or another run that is open or landed, is skipped with the reason `duplicate` (the launcher's request
+guard). It never takes a run a person gave to an
 agent or one started with `decider: off` or `--decider suggest`. What only a person may decide (a `REQUIRES HUMAN` blocker,
 a protected path, a spending limit, a pull request that waits, a branch a person changed) stays under
 Needs you, and a line under the switch says why: `f0000012: stays with you: needs-a-person: …`; a run
@@ -387,7 +393,7 @@ actions run `al`, which writes what that command writes. Summaries are written b
 | `adws/dispatch.py`, `adws/adw_modules/launch.py` | starting work: their presence enables the Start work panel; `dispatch.py --start --json` is run (see Safety) |
 | `adws/adw_modules/registry.py` | what the layer can run (its workflows, the kit's, its commands): loaded by path into the dashboard's process (standard library only, no side effects), the layer's own copy first, else the copy beside the dashboard (`../runtime/adw_modules/` in the kit checkout, `../adw_modules/` in a generated layer). The module is cached by path and mtime, the built registry by the signature of `agentic-layer.json`, `templates/integrate.json`, `agents/settings/decider.json` and `adws/`. A copy that does not load falls back to the next; with none (the dashboard's container and a layer generated before the registry) the declared workflows and commands are listed with the line "generated before the registry: run al gen NAME" |
 | `templates/integrate.json`, `agents/settings/decider.json` | whether `integrate` and the stand-in decider are on (read by the registry, with the runtime's rules: a missing file is the default, a broken one is a problem line, never an error page) |
-| `agents/starts.json` | written by the layer's launcher, not read by the page: the request keys of the last two days (`{key: {run_id, target, prompt_sha, at, issue}}`) behind the double-start guard; `agents/.starts.lock` serialises starts |
+| `agents/starts.json` | written by the layer's launcher: the request keys of the last two days (`{key: {run_id, target, prompt_sha, at, issue, by, who, via, again}}`) behind the double-start guard, with who started each run (`by`: `cli`, `dashboard`, `assign`, `decider` or `batch`; `who`; `via`, the action; `again: true` when a person started it anyway); the run page reads the entry of its run for **started by** (`start_record`); `agents/.starts.lock` serialises starts |
 | `agents/<id>/request.md`, `agents/<id>/launch.log` | a started run's prompt (mode 0600) and the output of its detached process until the run's own `run.log` takes over; both are documents of the run. "Start again" rebuilds its request from `request.md` (else `state.prompt`), the run's workflow or command, its fixed class and its tier |
 | `agents/<id>/settlement.json` | a person's settlement of a finished run (`{"as": landed\|superseded\|abandoned, "by", "note", "who", "at", "via": cli\|dashboard}`, the record before it under `"previous"`, one level; `"pruned"` after `al runs … prune`); written by `al settle` and `POST /api/settle`, atomically, mode 0600; also part of a run's signature, so a new one moves the run at once |
 | `agents/<id>/integration.json` | the integration run of a handed-over run (`{run, status: queued\|running\|waiting\|landed\|failed, why, commit, target, by, at, previous}`), written by the layer's runtime (`adw_modules/integrate.py`), never by the dashboard; part of a run's signature. A landed integration also writes the run's `settlement.json` with `"as": "landed"`, `"by": <integration run>`, `"via": "integrate"` |
@@ -749,7 +755,12 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   `launch.start`, the same code as `al run`) checks it all again against the compiled layer, returns
   the run of a request key it has seen (a double click or a retry starts one run), asks for a
   confirmation (409) for a workflow that merges or deploys without a person and for the same request
-  within five minutes, refuses at the layer's day limit or usage threshold (429), writes the prompt to
+  within five minutes, refuses a request that has a run already (the same workflow or command and the
+  same `request.md` text, any age: an open or landed run, or for a fresh start any run; a start again
+  only of the newest attempt) with 409 `{"confirm": "again", "message", "previous", "newest"}`, which
+  the page asks about as "This request was started before" with **Start anyway** (the body key
+  `confirm_again: true`, recorded as `again` in `agents/starts.json`; the launcher gets `--by dashboard
+  --via start|start-again [--again]`), refuses at the layer's day limit or usage threshold (429), writes the prompt to
   `agents/<id>/request.md` (it never reaches a command line), and starts the run detached in its own
   session, so stopping or restarting the dashboard does not stop the run. A single-command run has no
   review and no ship step: it cannot ship. "Log as an issue, start now" opens the issue with a
@@ -759,7 +770,7 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   and `adopt` `"placement": "beside" | "inside"` and `"choices": {KEY: VALUE}`) runs `al` on a scanned
   repository, from this fixed allow-list only (AL = the found tool, APP = the repository's real path,
   LAYER = its layer, else `<folder>/<name>.al` or, for the inside placement, `<repository>/agentic`):
-  `{layer, again: RUN, request_key, confirm_duplicate, confirm_ships}` (no target, no prompt) starts
+  `{layer, again: RUN, request_key, confirm_duplicate, confirm_ships, confirm_again}` (no target, no prompt) starts
   the failed or died run RUN again: the server rebuilds the request from RUN's own records (its
   workflow, or its command for a single-command run; the full prompt from `request.md`; its class when
   it was fixed; the tier it was started with) and the launcher gets `--replaces RUN`, so the new run
@@ -1147,7 +1158,7 @@ shortened. It starts nothing and changes nothing in the application; the one thi
 write is the outcome of an earlier attempt that has ended, into `assign.json`. A `nonce`, valid for 10
 minutes for this layer and run, is added when this dashboard may start runs and there is something to
 confirm: a plan that can start, one only the limit blocks, or a decision a person can approve. A plan
-that cannot start (`blocked`: `needs-a-person`, `limit`, `settled`, `not-stopped`, `running`) is still
+that cannot start (`blocked`: `needs-a-person`, `limit`, `settled`, `not-stopped`, `running`, `duplicate`) is still
 200; a layer without the script answers 409 "generated before `al assign`: run `al gen NAME`", an
 unknown layer or run 404.
 
