@@ -334,7 +334,7 @@ def author_isolation(layer: Path, root: Path = ROOT, app: Path | None = None) ->
     read-only commands; it writes in the layer only."""
     return al_tools.agent_isolation(
         layer, layer, [*AUTHOR_TOOLS, f"Bash({root}/tools/al compile:*)", *al_tools.read_rules(app)],
-        read_dirs=[root / "meta", *([app] if app is not None else [])])
+        read_dirs=[root / "meta", *([app] if app is not None else [])], denied=al_tools.read_denials())
 
 
 def run_agent_cli(layer: Path, argv_of, isolation: al_tools.Isolation, prompt: str, say,

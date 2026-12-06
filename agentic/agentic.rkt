@@ -78,6 +78,7 @@
   ;; three at a time: they run this repository's test suites, which are the CPU-heavy part.
   (concurrency slots #:max-runs 10 #:max-agents 10 #:max-checks 3)
   (agent claude-code #:model-base "claude-opus-5-5" #:model-heavy "claude-opus-5-5")
+  (voice kokoro)
   ;; What the stand-in may do alone in this repository. land and promote stay out on purpose: it proposes
   ;; them and a person decides (a promotion is what moves main). The dashboard may narrow this per machine.
   ;; Fable economy (owner request): the stand-in, plan-chore/bug/patch, resolve-test and the implement hop run on
@@ -105,7 +106,7 @@
                         "cd /tmp && curl -fsSL -O https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz && echo '5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba  gitleaks_8.21.2_linux_x64.tar.gz' | sha256sum -c - && tar -xzf gitleaks_8.21.2_linux_x64.tar.gz -C /usr/local/bin gitleaks && rm gitleaks_8.21.2_linux_x64.tar.gz")
                #:memory "8g" #:cpus "4" #:caches ("uv") #:agent-inside #t #:credentials (claude))
   ;; This machine, for the podman suites only (cmd test-podman). Not #:pure: the host's rootless
-  ;; podman stays on PATH. Approved by Per for zero-touch runs (2026-11-21, run 35ac29a6).
+  ;; podman stays on PATH. Approved by the owner for zero-touch runs (2026-11-21, run 35ac29a6).
   (environment nix-devshell #:id host-engine #:packages ("uv" "git"))
 
   (artefact log)

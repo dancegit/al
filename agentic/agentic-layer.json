@@ -1862,5 +1862,22 @@
       "systemd": false
     }
   ],
-  "voice": null
+  "voice": {
+    "dashboardHelper": true,
+    "helperAgent": "",
+    "helperModelSet": "base",
+    "id": "kokoro",
+    "interrupt": true,
+    "kind": "kokoro",
+    "listenMode": "hold",
+    "maxUtteranceSeconds": 30,
+    "recordSeconds": 8,
+    "speakSummaries": true,
+    "status": "stable",
+    "sttDevice": "auto",
+    "sttModel": "base.en",
+    "ttsLang": "en-us",
+    "ttsSpeed": 100,
+    "ttsVoice": "af_heart"
+  }
 }

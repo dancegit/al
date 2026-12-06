@@ -1249,7 +1249,7 @@ to its check, a re-check and the reviewers to the review step).
 | `type` | Fields |
 |---|---|
 | `run.start` | `adw`, `adw_id`, `klass`, `dry_run`, `resumed`, `pid`, `host`, `fanout_parent` (`{run, step, index}` or null), `overrides` (`{tier, models, max_cost, from}` or null), `limits` (`{run, step, day, run_from, limit_percent, on_limit, wait_minutes}` or null) |
-| `run.end` | `status` (passed / handed-over / failed / waiting; `delivered` for the remote part of a run on another host), `exit` (0 for passed, handed-over and delivered, 75 for waiting) |
+| `run.end` | `status` (passed / handed-over / failed / waiting; `delivered` for the remote part of a run on another host), `exit` (0 for passed, handed-over and delivered, 75 for waiting; `null` when another process found the run's process vanished, `state.mark_vanished`, and then also `step` and `reason`: the run is marked `failed` at that step) |
 | `slot.wait` | `pool` (runs / agents / checks), `limit`, `who` |
 | `slot.acquire` | `pool`, `slot`, `waited` (seconds), `who` |
 | `slot.release` | `pool`, `slot`, `held` (seconds), `who` |

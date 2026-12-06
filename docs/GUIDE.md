@@ -276,7 +276,8 @@ clean `CLAUDE_CONFIG_DIR` that holds only a link to your credentials file, `--se
 `--strict-mcp-config`), and the scout and author agents may edit and write only inside the layer folder.
 They may read al's `meta/` folder and the application (`--add-dir`) and run these read-only commands
 without being asked: `git -C APP status|ls-files|remote|log|symbolic-ref|diff|rev-parse|show` (`remote`
-and `symbolic-ref` in their reading forms only), `cat`, `ls`, `head`, `tail`, `wc`, `rg` and `echo`; the
+and `symbolic-ref` in their reading forms only), `cat`, `ls`, `head`, `tail`, `wc`, `rg` and `echo`
+(not `--output` of git, nor `--pre` or `--hostname-bin` of `rg`: they write a file or start a program); the
 author also `al compile`. Anything else is refused. When the API connection is lost mid-response
 (`connection_failed`), the step is retried twice: by resuming the session, else by running it again;
 each retry is one `retry N of 2: …` line in its output.
