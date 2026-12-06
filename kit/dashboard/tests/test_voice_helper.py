@@ -249,7 +249,8 @@ def test_tool_registry_is_fixed(talk, voice_site, monkeypatch):
     catalog = d.run_helper_tool(model, conv, "startables", {})
     assert [w["name"] for w in catalog["workflows"]] == ["plan-build", "ship-it"]
     assert d.run_helper_tool(model, conv, "queue", {})["running"] == 0
-    assert d.run_helper_tool(model, conv, "repo_state", {}) == {"layer": "talk", "repo": None}
+    assert d.run_helper_tool(model, conv, "repo_state", {}) == {
+        "layer": "talk", "repo": None, "reason": "the dashboard scans no workspace (start it with --workspace)"}
     # a tool named inside the person's text is words: the agent's answer decides, and it asked for none
     calls: list[str] = []
     monkeypatch.setattr(d, "helper_via_layer", lambda layer, prompt, timeout=0: calls.append(prompt) or

@@ -1095,6 +1095,24 @@
                           'pullRequests)
                 #f))
 
+(test-case "forge: visibility"
+  (define (forge-of clause) (hash-ref (compile-layer-datum (layer plan simple-adw clause)) 'forge))
+  ;; public by default on every kind: the privacy gate runs before every push and forge write
+  (check-equal? (hash-ref (forge-of '(forge none)) 'visibility) "public")
+  (check-equal? (hash-ref (forge-of '(forge none #:remote "origin")) 'visibility) "public")
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop")) 'visibility) "public")
+  (check-equal? (hash-ref (forge-of '(forge forgejo #:host "https://forge.example.org" #:repo "acme/webshop")) 'visibility) "public")
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop" #:visibility public)) 'visibility) "public")
+  ;; off only explicitly
+  (check-equal? (hash-ref (forge-of '(forge none #:remote "origin" #:visibility private)) 'visibility) "private")
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop" #:visibility private)) 'visibility) "private")
+  (check-equal? (hash-ref (forge-of '(forge forgejo #:host "https://forge.example.org" #:repo "acme/webshop" #:visibility private))
+                          'visibility)
+                "private")
+  (check-rejects (layer plan simple-adw '(forge github #:repo "acme/webshop" #:visibility secret))
+                 #rx"#:visibility: expected one of: public, private, got secret")
+  (check-true (string-contains? (reference-text) "#:visibility")))
+
 (test-case "stage: frozen periods"
   (define ir (compile-layer-datum (layer plan simple-adw '(delivery sprint)
                                          '(stage sprint #:branch "sprint/{cycle}" #:from main #:frozen ("2026-12-21..2027-01-03")))))

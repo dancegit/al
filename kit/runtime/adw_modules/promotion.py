@@ -1110,6 +1110,15 @@ def _push(run: _Run, remote: str, refspec: str, step: str) -> subprocess.Complet
     return run.app_git(["push", remote, refspec], step)
 
 
+def _gate_push(run: _Run, remote: str, commit: str, name: str, step: str, label: str = "branch name") -> None:
+    """privacy-scan before a push to `remote`: a refusal raises StepFailed(step, …) at every site, also
+    where a refused push is otherwise only a note."""
+    from . import privacy
+
+    privacy.before_push(run.layer, run.state, step, repo=Path(run.layer.app_root), remote=remote, commit=commit,
+                        name=name, label=label)
+
+
 def _publish(run: _Run, branch: str, commit: str, old: str, step: str) -> tuple[str, bool]:
     """Put `commit` on `branch` of the application: pushed to the remote (forge or #:remote), else a
     compare-and-swap update-ref; a branch checked out in a working tree of the application gets
@@ -1121,6 +1130,7 @@ def _publish(run: _Run, branch: str, commit: str, old: str, step: str) -> tuple[
     if remote and not run.dry:
         if run.sandbox is not None:
             commit = gitsafe.import_objects(run.sandbox, commit, step)
+        _gate_push(run, remote, commit, branch, step)
         pushed = _push(run, remote, f"{commit}:refs/heads/{branch}", step)
         error = "" if pushed.returncode == 0 else (pushed.stderr or pushed.stdout).strip()[:300]
         run.p.setdefault("pushes", {})[branch] = {"commit": commit, "ok": pushed.returncode == 0, "error": error}
@@ -1144,8 +1154,10 @@ def _publish_ref(run: _Run, branch: str, commit: str, old: str, step: str) -> tu
     remote = delivery._remote(run.layer)
     if remote:
         if sandbox is not None:
+            _gate_push(run, remote, commit, branch, step)
             pushed = gitsafe.run_app(sandbox, ["push", remote, f"{commit}:refs/heads/{branch}"], step, check=False)
         else:
+            _gate_push(run, remote, commit, branch, step)
             pushed = run.git(["push", remote, f"{commit}:refs/heads/{branch}"], step)
         if pushed.returncode != 0:
             raise StepFailed(step, f"promotion:publish-failed: push to {remote}/{branch} refused: "
@@ -1185,6 +1197,7 @@ def _await_forge_ci(run: _Run, commit: str, branch: str, step: str, force: bool 
     listed = run.git(["ls-remote", remote, f"refs/heads/{branch}"], step).stdout.split()
     if not listed or listed[0] != commit:
         pushed_commit = gitsafe.import_objects(run.sandbox, commit, step) if run.sandbox is not None else commit
+        _gate_push(run, remote, pushed_commit, branch, step)
         pushed = _push(run, remote, f"{'+' if force else ''}{pushed_commit}:refs/heads/{branch}", step)
         if pushed.returncode != 0:
             error = (pushed.stderr or pushed.stdout).strip()[:300]
@@ -1731,6 +1744,9 @@ def _areas(app: Path, base_ref: str, head_ref: str) -> list[str]:
 
 
 def _title(text: str, limit: int = 72) -> str:
+    from . import privacy
+
+    text = privacy.sanitise_title(text, len(text) + 1) or text  # nothing to drop: the text as it was
     if len(text) <= limit:
         return text
     cut = text[:limit - 1].rsplit(" ", 1)[0].rstrip(" :,")
@@ -2188,6 +2204,7 @@ def _request(run: _Run) -> None:
         remote = delivery._remote(layer)
         listed = run.git(["ls-remote", remote, f"refs/heads/{p['from_branch']}"], "request").stdout.split()
         if not listed or listed[0] != p["promoted"]:
+            _gate_push(run, remote, str(p["promoted"]), str(p["from_branch"]), "request")
             pushed = run.git(["push", remote, f"{p['promoted']}:refs/heads/{p['from_branch']}"], "request")
             if pushed.returncode != 0:
                 raise StepFailed("request", f"promotion:publish-failed: push of {p['from_branch']} refused: "
@@ -2566,6 +2583,7 @@ def _tag(run: _Run) -> None:
                 check=True)
     remote = delivery._remote(run.layer)
     if remote:
+        _gate_push(run, remote, str(p["result"]), tag, "tag", label="tag name")
         pushed = run.app_git(["push", remote, f"refs/tags/{tag}"], "tag")
         if pushed.returncode != 0:
             print(f"[adw {run.pid}] warning: tag {tag} was not pushed: {(pushed.stderr or '').strip()[:200]}")

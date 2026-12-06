@@ -632,7 +632,9 @@
       host,
       show(voice, layerKey, repoKey, sure) {
         last = [voice, layerKey, repoKey, sure];
-        const wanted = (!docked && voiceDock.isOpen()) ? "" : voiceShown(voice) ? `${layerKey}|${repoKey || ""}` : "";
+        // a function repository (the dock's) is read on every turn: it does not remount the panel
+        const keyed = typeof repoKey === "function" ? "" : repoKey;
+        const wanted = (!docked && voiceDock.isOpen()) ? "" : voiceShown(voice) ? `${layerKey}|${keyed || ""}` : "";
         if (wanted === mountedKey) return;
         if (mounted) mounted.destroy();
         mounted = null;
@@ -648,8 +650,9 @@
   }
 
   /** The voice helper in a dock, reachable from the top bar's microphone button on every page (key `v`).
-   * The dock is not part of a view, so it survives navigation; it opens the layer's conversation with no
-   * repository (the one the layer page uses), and tells the panel whether the person chose that layer. While it is open the page slots stand back: one live panel. */
+   * The dock is not part of a view, so it survives navigation; it opens the layer's conversation (the one the
+   * layer page uses) with the page's repository, read on every turn, else the server uses the layer's own
+   * repository; and it tells the panel whether the person chose that layer. While it is open the page slots stand back: one live panel. */
   const voiceDock = (() => {
     const LAYER_KEY = "al.voice.layer";
     const button = document.getElementById("voice-button");
@@ -673,6 +676,9 @@
       const first = list.find((l) => voiceShown(l.voice)) || list[0];
       return first ? first.key : "";
     }
+
+    /** The repository of the current page (#/repo/KEY), read when the panel makes a request. */
+    function pageRepo() { const r = parseRoute(); return r.view === "repo" ? r.parts[1] || "" : ""; }
 
     function render() {
       const list = layers();
@@ -700,7 +706,7 @@
       shown = voiceShown(layer.voice);
       let body;
       if (shown) {
-        slot.show(layer.voice, chosen, "", () => sure);   // the helper asks "which layer" when the dock picked it
+        slot.show(layer.voice, chosen, pageRepo, () => sure);   // the helper asks "which layer" when the dock picked it
         body = slot.host;                // re-attached, not rebuilt: the mounted panel keeps its conversation
       } else {
         slot.show(null);
@@ -817,7 +823,7 @@
   const standinNotes = new Map();    // layer key -> {text, error}: the last answer, kept when the block is rebuilt
   const standinAsked = new Map();    // layer key -> Set of run ids "Handle the items already waiting" asked about
   const standinDrafts = new Map();   // layer key -> {per_run, per_hour}: a limit being typed, kept when the block is rebuilt
-  let standinRebuilding = false;     // true while the blocks are swapped: Chrome fires change on a removed field before it is detached
+  let standinRebuilding = false;     // true while the blocks are replaced: Chrome can fire change and blur on a focused field as it is removed, before it is detached
   const BEYOND_NOTE = "beyond the layer's declaration (local setting)";
   const LIMIT_BOUNDS = { per_run: [1, 20], per_hour: [1, 1000] };   // of a layer's own declaration; a view may carry its own
 

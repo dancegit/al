@@ -242,6 +242,22 @@ def pytest_configure(config: pytest.Config) -> None:
         config.option.reportchars = (config.option.reportchars or "") + "s"
 
 
+@pytest.fixture(autouse=True)
+def privacy_gate_passes(monkeypatch, tmp_path_factory):
+    """The privacy gate (kit/runtime/adw_modules/privacy.py) runs in every test that pushes, with a
+    gitleaks stand-in that finds nothing and a temporary denylist whose one pattern matches nothing.
+    Both go through the environment, so child processes inherit them; no test reads a person's own
+    denylist."""
+    directory = tmp_path_factory.mktemp("privacy")
+    gitleaks = directory / "gitleaks"
+    gitleaks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    gitleaks.chmod(0o755)
+    denylist = directory / "private-denylist.txt"
+    denylist.write_text("zzqx-never-matches-zzqx\n", encoding="utf-8")
+    monkeypatch.setenv("AL_GITLEAKS", str(gitleaks))
+    monkeypatch.setenv("AL_PRIVATE_DENYLIST", str(denylist))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _al_labelled_podman():
     """Every image and container this session's tests make is labelled al.test (a podman shim first on
