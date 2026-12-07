@@ -94,6 +94,9 @@ class ADWState:
     # the run this one starts again (`--replaces OLD`, "Start again", or a same-source retry after a
     # failure); the old run then reads as "replaced by" this one. "", and then left out of state.json
     replaces: str = ""
+    # the default-branch commit the run's worktree started from (recorded when a run starts, never on
+    # --resume); the dashboard counts the run's own commits past it. "", and then left out of state.json
+    start_base: str = ""
     # the stand-in decider's last decision (decide.py): {mode, action, from_step, summary, explanation,
     # instructions, code, status, rounds, answers: [{kind, text, via, at}]}; empty, and then left out of
     # state.json, for a run the decider never looked at
@@ -178,6 +181,8 @@ class ADWState:
                 data.pop("class_from", None)  # only a run whose class came from a request label has one
             if not data.get("replaces"):
                 data.pop("replaces", None)  # only a run that starts another again has one
+            if not data.get("start_base"):
+                data.pop("start_base", None)  # a run started before the start base was recorded
             if not data.get("decision"):
                 data.pop("decision", None)  # so does a run the decider never looked at
             if not data.get("check_results"):

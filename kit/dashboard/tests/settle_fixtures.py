@@ -13,7 +13,10 @@ start_layer.build_layer, so its own adws/dispatch.py can start runs again), whos
   a0000001           waiting at its approval step                              → needs you
   a0000002           an older failure at build that nothing replaces           → needs you
 
-So: needs you 6, running 5, landed 8, settled 7, done 1, all 27. build_group_scenario() is the same
+So: needs you 6, running 5, landed 8, settled 7, done 1, all 27. add_no_commit_runs() adds, on top of
+that scenario, three failed runs that stopped at proof-plan before making a commit of their own
+(NO_COMMITS: a branch at main~2 made by update-ref with the base recorded, one made by `git branch`
+with only its reflog to tell, and one whose only commit merges main into it). build_group_scenario() is the same
 five failures without their replacements (one failure group). build_two_groups_scenario() has two
 failure groups of two runs each and nothing else: f0000001-f0000002 failed at preflight, f0000003-f0000004
 at build, the second of each the newer. Git runs with a fixed author,
@@ -41,6 +44,10 @@ GROUP_B = ["f0000003", "f0000004"]
 WAITING = "a0000001"
 OLD_FAILURE = "a0000002"
 PR_RUN = "b000000e"
+NO_COMMITS_RECORDED = "9e000001"    # branch by update-ref (no "Created from"), state.start_base recorded
+NO_COMMITS_REFLOG = "9e000002"      # branch by `git branch`, no start_base: the reflog's creation point
+NO_COMMITS_BASE_MERGE = "9e000003"  # start_base recorded, then only a merge of main into the branch
+NO_COMMITS = [NO_COMMITS_RECORDED, NO_COMMITS_REFLOG, NO_COMMITS_BASE_MERGE]
 ADW = "plan-build"
 GIT_START = datetime(2026, 11, 2, 9, 0, tzinfo=timezone.utc)
 
@@ -252,3 +259,36 @@ def build_two_groups_scenario(root: Path) -> dict:
                          _step("build", "failed", start + timedelta(seconds=20), end,
                                "build: the map renderer needs a page size")])
     return {"root": root, "repo": repo, "layer": layer, "tips": tips, "base": base}
+
+
+def add_no_commit_runs(s: dict) -> dict:
+    """On top of build_scenario's repository and layer: the three runs of NO_COMMITS, failed at
+    proof-plan, whose branches hold no commit of their own past main~2 → the same dict, with
+    s["no_commit_base"] the full sha of that base."""
+    repo, layer = Path(s["repo"]), Path(s["layer"])
+    git = Git(repo)
+    base_sha = git("rev-parse", "main~2")
+    git("update-ref", f"refs/heads/al/{NO_COMMITS_RECORDED}", base_sha)
+    git("branch", f"al/{NO_COMMITS_REFLOG}", base_sha)
+    git("branch", f"al/{NO_COMMITS_BASE_MERGE}", base_sha)
+    git("checkout", "-q", f"al/{NO_COMMITS_BASE_MERGE}")
+    git.clock += timedelta(minutes=1)
+    git("merge", "-q", "--no-ff", "-m", "Merge main into the run's branch", "main")
+    git("checkout", "-q", "main")
+    prompts = {NO_COMMITS_RECORDED: "Label the walnut rows by planting year",
+               NO_COMMITS_REFLOG: "Add a frost warning to the hazel beds",
+               NO_COMMITS_BASE_MERGE: "List the chestnut trees that need a stake"}
+    start = s["base"] + timedelta(hours=5)
+    for index, run_id in enumerate(NO_COMMITS):
+        begin = start + timedelta(minutes=5 * index)
+        end = begin + timedelta(minutes=2)
+        state = {"prompt": prompts[run_id], "status": "failed", "started": _iso(begin), "ended": _iso(end),
+                 "branch": f"al/{run_id}",
+                 "steps": [_step("plan", "passed", begin, begin + timedelta(minutes=1)),
+                           _step("proof-plan", "failed", begin + timedelta(minutes=1), end,
+                                 "proof-plan: the plan names no command that proves it")]}
+        if run_id != NO_COMMITS_REFLOG:
+            state["start_base"] = base_sha
+        write_run(layer, run_id, **state)
+    s["no_commit_base"] = base_sha
+    return s

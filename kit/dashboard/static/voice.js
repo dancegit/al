@@ -121,12 +121,17 @@
 
   // =========================================================================== panel
   /** Mounts the voice helper panel for a layer (and, on a repository's panel, that repository) into
-   * container. Returns {el, destroy}. */
+   * container; layer "*" is General, every layer. `opts.page` (a function) describes the page the person is
+   * on: it goes with every turn, and the server builds what the helper sees from it; with `opts.opening`
+   * (the dock) the helper also says an opening line about each new page. Returns {el, destroy, pageChanged}. */
   function panel(container, opts) {
     const { h, api } = window.alUi;
     const layer = opts.layer;
+    const general = layer === "*";
     // the page's repository, read when each request is made: a selection made while the panel is open reaches the next turn
     const repoNow = () => (typeof opts.repo === "function" ? opts.repo() : opts.repo) || "";
+    // the page the person is on, read when each request is made (null: the panel was given none)
+    const pageNow = () => (typeof opts.page === "function" ? opts.page() : null);
     const repo = repoNow();
     const enc = encodeURIComponent;
     const query = `layer=${enc(layer)}${repo ? `&repo=${enc(repo)}` : ""}`;
@@ -150,6 +155,10 @@
       h("label", {}, radios[0], " Hold to talk"), h("label", {}, radios[1], " Always listen"));
     const keep = h("input", { type: "checkbox", class: "voice-keep" });
     const keepLabel = h("label", { class: "voice-keep-label" }, keep, " Keep recordings for this conversation");
+    // what the helper sees of the page ("Sees: run … of layer …"), and whether it may use it
+    const pageChip = h("span", { class: "voice-page", "aria-live": "polite" });
+    const pageUse = h("input", { type: "checkbox", class: "voice-page-use", checked: true });
+    const pageUseLabel = h("label", { class: "voice-page-use-label" }, pageUse, " Use this page");
     const motion = reducedMotion();
     const canvas = motion ? null : h("canvas", { class: "voice-synth", role: "img", "aria-label": "voice helper: idle", width: 320, height: 140 });
     const bar = h("span", { class: "voice-level-bar" });
@@ -187,8 +196,10 @@
       h("div", { class: "voice-talk-side" }, captions, cardsEl, ask, transcript, form));
     const root = h("section", { class: "card voice-panel", "aria-label": "Voice helper", dataset: { state: "idle", layer, mic: "closed", dialogue: "idle" } },
       h("div", { class: "card-head voice-head" }, h("h3", { text: "Voice helper" }),
-        h("span", { class: "dim", text: "talk about the runs; nothing changes until you say or click yes" }), h("span", { class: "spacer" }),
+        general ? h("span", { class: "badge voice-general", text: "General: every layer" }) : null,
+        h("span", { class: "dim", text: "talk about this page and the runs; nothing changes until you say or click yes" }), h("span", { class: "spacer" }),
         modeGroup, keepLabel),
+      opts.page ? h("div", { class: "voice-page-line" }, pageChip, pageUseLabel) : null,
       note, body);
     container.appendChild(root);
 
@@ -791,6 +802,7 @@
       try {
         const answer = await api.post("/api/voice/turn", body);
         const reply = answer.reply || null;
+        if (answer.page) showPage(answer.page);
         if (answer.card) renderCard(answer.card);
         applyDialogue(answer.dialogue || { state: "idle" });
         if (reply) showHelper(reply.text);
@@ -814,7 +826,41 @@
       if (typeof opts.sure === "function") body.sure = !!opts.sure();   // did the person choose this layer?
       const repo = repoNow();
       if (repo) body.repo = repo;
+      const page = pageNow();
+      if (page) body.page = page;
       return exchange(body);
+    }
+
+    // ---- the page the helper sees
+    function showPage(page) {
+      if (!page) return;
+      const on = page.on !== false;
+      const line = !on ? "Page ignored" : page.title ? `Sees: ${page.title}` : "";
+      if (pageChip.textContent !== line) pageChip.textContent = line;
+      pageChip.title = line;
+      pageUse.checked = on;
+      root.dataset.page = on ? "on" : "off";
+    }
+
+    /** Tells the server the page the person is on (`open`: say the opening line about a page not opened on
+     * before; `use`: the "Use this page" toggle). The opening is shown and, when speech works, spoken. */
+    async function postPage(extra) {
+      if (!opts.page || st.destroyed) return null;
+      const page = pageNow();
+      try {
+        const answer = await api.post("/api/voice/page", { layer, ...(page ? { page } : {}), ...(extra || {}) });
+        if (st.destroyed) return answer;
+        showPage(answer.page);
+        const reply = answer.reply;
+        if (reply) {
+          showHelper(reply.text);
+          await loadTranscript();
+          if (reply.speak && st.status && st.status.available && st.dialogue.state === "idle") speak(reply);
+        }
+        return answer;
+      } catch (_error) {
+        return null;                       // the page context is a help: the conversation goes on without it
+      }
     }
 
     /** What a person says, typed or clicked: the same turn as the spoken words. */
@@ -965,7 +1011,7 @@
       if (card.state === "approved") {
         const run = card.run_id || (card.result && card.result.run_id);
         action = h("div", { class: "voice-started" }, h("b", { text: "Done" }),
-          run ? [" ", h("a", { href: card.url || (card.result && card.result.url) || `#/run/${encodeURIComponent(layer)}/${encodeURIComponent(run)}`, class: "voice-run-link", text: `run ${shortRun(run)}` })] : null);
+          run ? [" ", h("a", { href: card.url || (card.result && card.result.url) || `#/run/${encodeURIComponent(card.layer || layer)}/${encodeURIComponent(run)}`, class: "voice-run-link", text: `run ${shortRun(run)}` })] : null);
       } else if (card.state === "proposed" || card.state === "confirmed") {
         if (!card.approvable) {
           action = h("div", { class: "voice-why-not why", text: card.why_not || "this dashboard cannot do it" });
@@ -1053,6 +1099,7 @@
       send.disabled = true;
       try { await say(said, "text"); } finally { send.disabled = false; }
     });
+    pageUse.addEventListener("change", () => postPage({ use: pageUse.checked }));
     yesButton.addEventListener("click", () => say("yes", "click"));
     noButton.addEventListener("click", () => say("no", "click"));
     cancelButton.addEventListener("click", () => say("cancel", "click"));
@@ -1153,6 +1200,7 @@
         return;
       }
       await loadTranscript();
+      await postPage({ open: !!opts.opening });   // what the person is looking at, and (the dock) the helper's opening about it
       root.dataset.session = "ready";     // the conversation is open (tests wait for it)
       update();
     }
@@ -1177,7 +1225,7 @@
       if (root.parentNode) root.parentNode.removeChild(root);
     }
 
-    return { el: root, destroy, interrupt, closeMic };
+    return { el: root, destroy, interrupt, closeMic, pageChanged: () => (root.dataset.session === "ready" ? postPage({ open: !!opts.opening }) : null) };
   }
 
   window.alVoice = { panel, parseFrames, wavFromInt16, trace: [] };
