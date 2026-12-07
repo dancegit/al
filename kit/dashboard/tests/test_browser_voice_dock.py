@@ -1,6 +1,7 @@
 """The voice helper's dock in a real Chromium: the microphone button in the top bar (every page, key `v`)
-opens the voice panel in a dock that stays open across pages, with one live panel at a time, a layer
-picker when several layers declare voice, and the reason when voice is off. Same harness as
+opens the voice panel in a dock that stays open across pages, with one live panel at a time, in General
+mode by default (the fake engines make `talk` its host) and a picker for General and each layer that
+declares voice, and the reason when voice is off. Same harness as
 test_browser_voice.py (fake microphone, fake engines, the mock helper); skipped without Playwright or
 Chrome.
 
@@ -42,6 +43,13 @@ def page_shot(page, name: str) -> None:
         page.screenshot(path=str(directory / name))
 
 
+def pick_layer(page, key: str) -> None:
+    """Choose a layer in the dock's picker (General is the default): its own conversation opens."""
+    page.select_option("select.voice-dock-layer", key)
+    page.wait_for_selector(f"#voice-dock[data-layer='{key}'] .voice-panel[data-layer='{key}'][data-session='ready']",
+                           timeout=15000)
+
+
 def dock_hidden(page) -> bool:
     return page.evaluate("document.getElementById('voice-dock').hidden")
 
@@ -61,13 +69,14 @@ def test_header_button_opens_the_dock_from_any_page(voice):
     open_dock(page)
     page.wait_for_selector(DOCK_PANEL, timeout=15000)
     assert button.get_attribute("aria-expanded") == "true"
-    assert page.get_attribute("#voice-dock", "data-layer") == "talk"
+    assert page.get_attribute("#voice-dock", "data-layer") == "*"            # General, the default mode
+    assert page.input_value("select.voice-dock-layer") == "*"
     assert page.evaluate("document.activeElement === document.querySelector('#voice-dock .voice-talk')")
-    for control in (".voice-talk", ".voice-modes", ".voice-keep", ".voice-text", ".voice-send"):
+    for control in (".voice-talk", ".voice-modes", ".voice-keep", ".voice-text", ".voice-send", ".voice-page-use"):
         assert page.locator(f"#voice-dock {control}").count() == 1, control
     voice.type_("what can you do")
     page.wait_for_selector(".voice-entry.voice-helper", timeout=30000)
-    assert "about the runs" in page.locator(".voice-caption-helper").inner_text()
+    until(page, "document.querySelector('.voice-caption-helper').textContent.includes('about the runs')", timeout=30000)
     page_shot(page, "voice-dock-1280.png")
 
 
@@ -95,8 +104,10 @@ def test_dock_stays_open_across_pages_and_shares_the_conversation(voice):
     page.locator("#voice-button").wait_for(state="visible", timeout=10000)
     open_dock(page)
     page.wait_for_selector(DOCK_PANEL, timeout=15000)
+    pick_layer(page, "talk")                       # the layer's own conversation, the one its page's panel uses
     voice.type_("what can you do")
-    page.wait_for_selector(".voice-entry.voice-helper", timeout=30000)
+    until(page, "[...document.querySelectorAll('.voice-entry.voice-helper')].some(e => e.textContent.includes('about the runs'))",
+          timeout=30000)
     page.evaluate("window.__dockPanel = document.querySelector('.voice-panel')")
     for route in ("/runs", "/layers"):
         goto(page, route)
@@ -124,6 +135,7 @@ def test_dock_follows_the_page_repository(voice, tmp_path):
     page.locator("#voice-button").wait_for(state="visible", timeout=10000)
     open_dock(page)
     page.wait_for_selector(DOCK_PANEL, timeout=15000)
+    pick_layer(page, "talk")
     page.evaluate("window.__dockPanel = document.querySelector('#voice-dock .voice-panel')")
     voice.type_("what is running")
     page.wait_for_selector(".voice-entry.voice-helper", timeout=30000)
@@ -178,7 +190,8 @@ def test_closing_the_dock_closes_the_microphone(voice):
 def test_dock_picks_the_layer_of_the_page(voice, voice_site):
     chat = start_layer.build_layer(voice_site["talk"].parent, "chat", voice_site["app"], None, port_base=28800, voice=True)
     voice_fixtures.helper_mock(chat, [], {"say": "chat here"})
-    page = voice.open(1280, layers=(chat,), route="/layer/chat", wait_panel=False)
+    # without General (--no-general) the dock opens on a layer: the page's, else the one remembered
+    page = voice.open(1280, layers=(chat,), args=("--no-general",), route="/layer/chat", wait_panel=False)
     page.wait_for_selector("#conn.conn-live", timeout=15000)
     page.locator("#voice-button").wait_for(state="visible", timeout=10000)
     open_dock(page)

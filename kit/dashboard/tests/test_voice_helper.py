@@ -229,14 +229,18 @@ def test_tool_registry_is_fixed(talk, voice_site, monkeypatch):
     model, conv = talk
     assert isinstance(d.HELPER_TOOLS, types.MappingProxyType)
     assert list(d.HELPER_TOOLS) == ["list_runs", "run_summary", "run_documents", "startables", "repo_state", "queue",
-                                    "needs_you", "propose"]
+                                    "layers", "needs_you", "propose"]
     with pytest.raises(TypeError):
         d.HELPER_TOOLS["shell"] = ("", {}, print)   # type: ignore[index]
-    for _name, (_description, hint, function) in d.HELPER_TOOLS.items():
+    for name, (_description, hint, function) in d.HELPER_TOOLS.items():
         assert isinstance(hint, types.MappingProxyType) and callable(function)
+        assert ("layer" in hint) == (name != "layers"), name     # every tool but `layers` takes an optional layer
+        if name != "layers":
+            assert hint["layer"] == "optional: the layer, when the person or the page names one"
     for name in ("read_file", "shell", "start", "run", "", None, 3):
         assert d.run_helper_tool(model, conv, name, {})["error"].startswith("no such tool; tools: list_runs")
-    assert "takes no arguments; not path" in d.run_helper_tool(model, conv, "startables", {"path": "/etc/passwd"})["error"]
+    assert "startables takes layer; not path" in d.run_helper_tool(model, conv, "startables", {"path": "/etc/passwd"})["error"]
+    assert "layers takes no arguments; not path" in d.run_helper_tool(model, conv, "layers", {"path": "/etc/passwd"})["error"]
     assert "not cmd" in d.run_helper_tool(model, conv, "list_runs", {"limit": 2, "cmd": "ls"})["error"]
     assert d.run_helper_tool(model, conv, "list_runs", "limit=2") == {"error": "args is an object"}
     vf.state_json(voice_site["notes"], "feed0001", adw="plan-build", prompt="Elsewhere", status="failed",

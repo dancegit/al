@@ -386,7 +386,8 @@ def test_read_only_questions_need_no_confirmation(talk, monkeypatch, voice_site)
     assert needs["total"] == 1 and [r["run"] for r in needs["runs"]] == ["c0ffee01"]
     assert set(needs["runs"][0]) == {"run", "status", "workflow", "request", "reason", "next"}
     assert needs["runs"][0]["status"] == "failed" and needs["runs"][0]["request"] == "Add a word count"
-    assert "takes no arguments" in d.run_helper_tool(model, conv, "needs_you", {"layer": "notes"})["error"]
+    assert d.run_helper_tool(model, conv, "needs_you", {"layer": "notes"})["error"] == (   # another layer: refused
+        "this conversation is with layer talk; the General mode sees every layer")
     for tool, args, question in [("list_runs", {"limit": 3}, "what is running"),
                                  ("run_summary", {"run": "c0ffee01"}, "what did run c0ff do"),
                                  ("needs_you", {}, "what needs me")]:
