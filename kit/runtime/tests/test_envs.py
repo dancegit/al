@@ -231,6 +231,28 @@ def test_merged_branch_is_deleted_and_unmerged_kept(make_layer: object) -> None:
     assert "chore/work" in branches and "chore/empty" not in branches
 
 
+def test_deleting_a_merged_branch_writes_no_packed_refs(make_layer: object, monkeypatch) -> None:
+    layer = load(make_layer())
+    app = str(layer.app_root)
+    def git(*args: str) -> None:
+        envs.subprocess.run(["git", "-C", app, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+    git("branch", "chore/empty")                                        # both point at the default branch: merged
+    git("branch", "chore/kept")
+    kept_tree = str(layer.layer_dir / "trees" / "k")
+    git("worktree", "add", "-q", kept_tree, "chore/kept")
+    real = envs.subprocess.run
+    calls: list[list[str]] = []
+    monkeypatch.setattr(envs.subprocess, "run", lambda argv, *a, **k: (calls.append(list(argv)), real(argv, *a, **k))[1])
+    assert envs.delete_branch_if_merged(layer, "chore/empty") is True
+    assert envs.delete_branch_if_merged(layer, "chore/kept") is False   # a branch checked out in a worktree is kept
+    monkeypatch.undo()
+    assert real(["git", "-C", app, "rev-parse", "--verify", "--quiet", "refs/heads/chore/empty"], capture_output=True).returncode != 0
+    assert real(["git", "-C", app, "rev-parse", "--verify", "--quiet", "refs/heads/chore/kept"], capture_output=True).returncode == 0
+    assert not (Path(app) / ".git" / "packed-refs").exists()            # git branch -D rewrites packed-refs on git <= 2.43
+    assert not any("branch" in c and "-D" in c for c in calls)
+    git("worktree", "remove", "--force", kept_tree)
+
+
 def test_port_block_skips_busy_slot(tmp_path: Path) -> None:
     import socket
 
