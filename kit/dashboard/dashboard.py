@@ -14537,9 +14537,11 @@ def main(argv: list[str] | None = None) -> int:
         return run_job(Path(raw[1]))
     args = parse_args(argv)
     if args.stand_in_only:   # the stand-in's loop without the page: no HTTP server, until SIGTERM
+        stopped = threading.Event()   # before the model: its first tick may already act, and a SIGTERM then must stop cleanly
+        signal.signal(signal.SIGTERM, lambda *_args: stopped.set())
+        signal.signal(signal.SIGINT, lambda *_args: stopped.set())
         model = make_model(args)
-        signal.signal(signal.SIGTERM, lambda *_args: model.stop.set())
-        signal.signal(signal.SIGINT, lambda *_args: model.stop.set())
+        model.stop = stopped
         print(f"stand-in loop for {len(model.layers)} layer(s)", flush=True)
         model.run_forever()
         return 0

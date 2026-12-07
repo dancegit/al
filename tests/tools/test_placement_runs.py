@@ -147,6 +147,7 @@ def test_on_a_host_without_login_is_refused_before_it_starts(placed):
     assert not (layer / "trees" / run).exists()
 
 
+# start_base: added by bug 3e85c6ed (a fresh run records the commit it started from; see that spec's "Pins changed")
 KEYS = ["adw", "adw_id", "agent_calls", "artefacts", "branch", "budget", "check_results", "checks", "class_fixed", "cost", "definition",
         "dry_run", "ended", "fanout", "fanout_parent", "heartbeat", "host", "image", "klass", "model_set", "models",
         "notified", "outputs", "overrides", "pid", "plan", "ports", "prompt", "proof_plan", "review", "scripts", "ship", "source",
