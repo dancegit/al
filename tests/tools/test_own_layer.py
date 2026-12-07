@@ -2,8 +2,11 @@
 `al explain` says about it, and that the committed generated layer equals its definition."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
+import sys
+from types import SimpleNamespace
 
 from conftest import ROOT, SANDBOX_GIT, al
 
@@ -114,3 +117,64 @@ def test_own_layer_declares_a_demo_recipe_and_no_scene() -> None:
     assert promotion["reviewVideo"] == "advisory"
     assert json.loads((LAYER / "agentic-layer.json").read_text())["demo"] == demo
     assert (ROOT / "tools" / "showcase" / "demo_site.py").is_file()       # what the recipe's #:start runs
+
+
+# ---------------------------------------------------------------- targeted testing of al's own layer
+
+def _runtime():
+    """The runtime's selection and depth planning, imported from kit/runtime in this process."""
+    if str(ROOT / "kit" / "runtime") not in sys.path:
+        sys.path.insert(0, str(ROOT / "kit" / "runtime"))
+    from adw_modules import affected, ir, selection, testing
+    return affected, ir, selection, testing
+
+
+def _own_layer(tmp_path):
+    """The committed IR, with its layer directory in tmp_path: no learned map, batch or local
+    setting of a real machine is read."""
+    _, ir, _, _ = _runtime()
+    return dataclasses.replace(ir.load(LAYER), layer_dir=tmp_path)
+
+
+def _plan(tmp_path, monkeypatch, name: str, changed: list[str]):
+    affected, _, _, testing = _runtime()
+    layer = _own_layer(tmp_path)
+    monkeypatch.setattr(affected, "changed", lambda *args, **kwargs: list(changed))
+    monkeypatch.setattr(testing, "_numstat", lambda *args, **kwargs: "")
+    state = SimpleNamespace(adw_id="0wn0001a", adw="zte", klass="bug", worktree=str(ROOT), testing={})
+    return testing.plan_check(layer, state, SimpleNamespace(sandbox=None),
+                              {"name": name, "cmd": name, "depth": "targeted"}, "check", "base", "tree")
+
+
+def _select(tmp_path, name: str, changed: list[str]):
+    _, _, selection, _ = _runtime()
+    layer = _own_layer(tmp_path)
+    return selection.select(layer, layer.cmd(name), changed, root=ROOT)
+
+
+def test_own_layer_selects_dashboard_tests_for_a_static_change(tmp_path, monkeypatch) -> None:
+    changed = ["kit/dashboard/static/app.js"]
+    proof = _plan(tmp_path, monkeypatch, "test-dashboard-proof", changed)
+    assert proof.depth == "targeted", proof.why
+    run = proof.command["run"]
+    assert "tests/test_server.py" in run and "tests/test_browser.py" in run
+    assert not run.endswith("pytest -q tests -n 6 --dist loadfile)")
+    tools = _plan(tmp_path, monkeypatch, "test-tools", changed)
+    assert tools.depth == "targeted", tools.why
+    assert sorted(tools.selection.tests) == ["tests/tools/test_dashboard_e2e.py", "tests/tools/test_dashboard_gen.py"]
+    assert " tests/tools " not in tools.command["run"] + " "
+
+
+def test_own_layer_selects_tools_tests_that_load_a_changed_tool(tmp_path, monkeypatch) -> None:
+    chosen = _select(tmp_path, "test-tools", ["tools/al_deploy.py"])
+    assert {"tests/tools/test_deploy.py", "tests/tools/test_provision.py", "tests/tools/test_hosts_cli.py",
+            "tests/tools/test_dashboard_remote.py"} <= set(chosen.tests), chosen.tests
+    assert chosen.unmapped == []
+    plan = _plan(tmp_path, monkeypatch, "test-tools", ["tools/al_deploy.py"])
+    assert plan.depth == "targeted", plan.why
+
+
+def test_own_layer_unmappable_change_runs_full_and_says_why(tmp_path, monkeypatch) -> None:
+    plan = _plan(tmp_path, monkeypatch, "test-tools", ["tools/al"])
+    assert plan.depth == "full"
+    assert plan.why == "escalated: unmapped path tools/al: no selection strategy maps it to a test"

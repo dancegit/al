@@ -28,12 +28,31 @@
     (cmd test-tools "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4"
          #:description "The al command itself works: eject, in-repo layers, al improve, dashboard generation"
          #:timeout 3600
-         #:covers ("tools" "tests/tools" "kit" "racket" "schemas" "meta") #:always #f)
+         #:covers ("tools" "tests/tools" "kit" "racket" "schemas" "meta") #:always #f
+         #:targeted "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest -q -n 4 {tests}"
+         #:smoke "env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest -q tests/tools/test_tools_found.py"
+         #:select (changed-tests path-map imports)
+         ;; A source pattern may be given once, so one test glob names several tests: tools/{name}.py
+         ;; reaches test_al_X*.py for tools/al_X.py, and test_dashboard_[eg]*.py is test_dashboard_e2e.py
+         ;; and test_dashboard_gen.py.
+         #:path-map (("tools/al_{name}.py" "tests/tools/test_{name}*.py")
+                     ("tools/{name}.py" "tests/tools/test_{name}*.py")
+                     ("kit/dashboard/static/{name}" "tests/tools/test_dashboard_[eg]*.py")
+                     ("kit/dashboard/static/voice{name}" "tests/tools/test_al_voice.py")))
     (cmd test-docs "if [ -f tests/tools/test_readme.py ]; then env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py tests/tools/test_generated_references.py -q; else echo 'this branch started before the README check existed: nothing to run'; fi"
          #:description "Links, images and commands shown in the README and the documents resolve, and the generated references are current"
          #:covers ("README.md" "docs" "kit/dashboard/README.md" "meta/README.md" "tests/README.md" "tests/tools/test_readme.py") #:always #f)
+    ;; No #:always #f: the sdlc and reviewed workflows still run it for every change.
     (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
-         #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser")
+         #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser"
+         #:covers ("kit/dashboard" "kit/runtime")
+         #:test-root "kit/dashboard"
+         ;; test_[bs][re][or][wv]*.py is test_browser*.py and test_server.py (a source pattern may be given once).
+         #:targeted "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})"
+         #:smoke "(cd kit/dashboard && uv run --with pytest pytest -q tests/test_server.py)"
+         #:select (changed-tests path-map imports)
+         #:path-map (("kit/dashboard/static/{name}" "kit/dashboard/tests/test_[bs][re][or][wv]*.py")
+                     ("kit/dashboard/static/voice{name}" "kit/dashboard/tests/test_voice_server.py")))
     ;; Declared because the repository documents it; not used as a workflow check: one browser test
     ;; is not deterministic (see LLM.txt, Unknowns).
     (cmd test-dashboard-browser "(cd kit/dashboard && uv run --with pytest --with playwright pytest -q tests)"
@@ -46,7 +65,13 @@
     (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:timeout 2400
          #:description "The dashboard's unit, HTTP and real-browser tests, with screenshots of the page written to kit/dashboard/shots"
-         #:covers ("kit/dashboard" "kit/runtime") #:always #f)
+         #:covers ("kit/dashboard" "kit/runtime") #:always #f
+         #:test-root "kit/dashboard"
+         #:targeted "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})"
+         #:smoke "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests/test_server.py)"
+         #:select (changed-tests path-map imports)
+         #:path-map (("kit/dashboard/static/{name}" "kit/dashboard/tests/test_[bs][re][or][wv]*.py")
+                     ("kit/dashboard/static/voice{name}" "kit/dashboard/tests/test_voice_server.py")))
     (cmd test-integration "env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q"
          #:timeout 3600
          #:description "The default tier of full runs on the five pinned example repositories passes with the mock agent, and generated prompts equal the golden snapshots"
@@ -139,8 +164,9 @@
          #:checks (test-docs test-compiler test-runtime test-tools test-dashboard test-integration))
   ;; Fast-forward: main becomes exactly the integration commit whose CI passed on GitHub. No version, no tag, no deploy.
   (promotion integration -> main #:approval human #:approvers 1 #:requires (checks acceptance forge-ci) #:method fast-forward)
-  ;; Per run: the checks a change affects, as before (no cmd has a #:targeted form). Per batch: the full
-  ;; suites on the integration head, after 5 landed changes or 24 hours.
+  ;; Per run: the checks a change affects; test-tools and the dashboard checks run the tests the change
+  ;; concerns (#:targeted, #:smoke when nothing they cover changed), the other cmds run in full.
+  ;; Per batch and per promotion: the full suites on the integration head, after 5 landed changes or 24 hours.
   (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)))
 
   ;; the demo video of a promotion: generated per run by `al demo` (the scenes are not written here)
