@@ -8,7 +8,8 @@
   dispatch.py [PROMPT] [--source KIND:REF] [--adw NAME] [--class C] [--dry-run]
   dispatch.py --start (--adw NAME | --command NAME) --request-key KEY [--class C] [--model-set T]
               [--testing LEVEL] [--model T=ID …] [--issue none|start|trigger] [--confirm-duplicate] [--confirm-ships]
-              [--dry-run] [--replaces OLD] [--decider off|suggest|auto] [--approve WHAT …] [--who WHO] [--json]   < prompt
+              [--dry-run] [--replaces OLD] [--decider off|suggest|auto] [--approve WHAT …] [--who WHO]
+              [--by cli|dashboard|assign|decider|batch] [--via TEXT] [--again] [--json]   < prompt
   dispatch.py --grant RUN --approve WHAT [--approve WHAT …] [--who WHO] [--json]
   dispatch.py --approvable RUN [RUN …] [--json]
   dispatch.py --approve-resume RUN [--item ID …] [--token T] --who NAME [--note TEXT] [--json]
@@ -24,7 +25,10 @@
 The first form is used by CI workflows and triggers that do not know which ADW applies. --start is
 the layer's one start path (adw_modules/launch.py): it reads the prompt from stdin, starts the run
 detached and prints the result (with --json: one JSON line); exit 0 started or issue created,
-2 invalid, 3 refused (day limit or usage threshold), 4 needs a confirmation, 1 failed.
+2 invalid, 3 refused (day limit or usage threshold) or duplicate (the request has a run already:
+launch.request_guard), 4 needs a confirmation, 1 failed. --by, --who and --via say who starts it and
+how (recorded in agents/starts.json); --again starts it although the request has a run already, and is
+recorded.
 --replaces OLD names the run the start begins again ("Start again"); --decider MODE is the stand-in's
 mode for that run (the run's own --decider; without it the layer's mode applies). --approve WHAT pre-approves a
 decision only a person may take for the run (approvals.py), given by --who. --grant RUN approves
@@ -108,7 +112,8 @@ def start(a: argparse.Namespace) -> int:
                              confirm_duplicate=a.confirm_duplicate, confirm_ships=a.confirm_ships,
                              dry_run=a.dry_run, replaces=a.replaces or "", decider=a.decider or "",
                              approvals=a.approve,
-                             approved_by=a.who or ""))
+                             approved_by=a.who or "", by=a.by, who=a.who or "", via=a.via or "",
+                             again=a.again))
 
 
 def grant(a: argparse.Namespace) -> int:
@@ -324,6 +329,7 @@ def main() -> int:
         from adw_modules import launch
 
         return launch.run_command(LAYER, known.command, rest)
+    from adw_modules import launch
 
     ap = argparse.ArgumentParser()
     ap.add_argument("prompt", nargs="?")
@@ -347,7 +353,12 @@ def main() -> int:
                     help="with --start: the stand-in's mode for this run")
     ap.add_argument("--approve", action="append", default=[], metavar="WHAT",
                     help="with --start or --grant: an approval for the run (repeatable)")
-    ap.add_argument("--who", metavar="WHO", help="with --approve, --approve-resume or --approve-ship: who approves")
+    ap.add_argument("--who", metavar="WHO", help="with --approve, --approve-resume or --approve-ship: who approves; "
+                    "with --start: who starts it")
+    ap.add_argument("--by", choices=launch.BYS, default="cli", help="with --start: who starts it (the start record)")
+    ap.add_argument("--via", metavar="TEXT", help="with --start: which action starts it (the start record)")
+    ap.add_argument("--again", action="store_true",
+                    help="with --start: start it although a run of the same request exists (recorded)")
     ap.add_argument("--grant", metavar="RUN", help="approve --approve WHAT for stopped run RUN and resume it")
     ap.add_argument("--approvable", nargs="+", metavar="RUN",
                     help="what each stopped run waits for a person's approval of (stored as approvable.json)")
