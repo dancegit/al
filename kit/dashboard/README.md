@@ -62,6 +62,7 @@ kit/dashboard/run-in-podman.sh ~/code/myapp.al                    # in its own c
 | `--al PATH` | the al tool the actions run (default: `tools/al` of the checkout this kit belongs to, else `al` on `PATH`) |
 | `--author-agent claude-code\|mock`, `--author-mock FILE` | the agent `al author` uses in the create and adopt actions (`--author-mock` for tests: `--agent mock --mock FILE`) |
 | `--no-voice` | no voice helper panel and no speech service (implied by `--in-container`) |
+| `--no-general` | no General mode in the voice dock (one conversation across every layer; see "General mode" under Voice helper) |
 | `--voice-dir DIR` | where voice conversations are kept (default `$XDG_STATE_HOME/al/dashboard-voice`, else `~/.local/state/al/dashboard-voice`) |
 | `--voice-fake FILE` | tests: run the speech service with its fake engines and the transcripts of FILE (`{"transcripts": [...]}`) |
 
@@ -560,9 +561,13 @@ A layer with stages (`(delivery …)` or `(stage …)`) has promotions (`al prom
 A layer that declares `(voice kokoro)` (with `#:dashboard-helper`, the default) gets a voice helper panel on
 its layer page and on the panel of a repository whose layer is watched. It is reached from every page
 through the microphone button in the top bar (key `v`), which opens it in a dock that stays open across
-pages. The dock talks to the layer's conversation, the same as the layer page; its repository is the page's (a
+pages. The dock opens in **General** mode, one conversation across every watched layer, whenever the
+dashboard offers it (see "General mode" below); its picker lists General first, then each layer with a voice.
+A layer chosen in the picker talks to the layer's conversation, the same as the layer page; its repository is the page's (a
 repository's page or the Repos view's selection, read on every turn), else the layer's own repository (its
-codebase root in the workspace). With several voice layers it has a layer picker (the page's layer first, then the last one chosen). While the dock is
+codebase root in the workspace). Without General (`--no-general`, or no layer's voice is set up) the dock opens
+on a layer: the page's layer first, then the last one chosen. The helper sees the page the person is on (see
+"Page context" below). While the dock is
 open the in-page panels stand back, so one panel holds the microphone; Escape with the focus in the dock
 closes it, and closing it closes the microphone; when voice is off for the layer the dock says why. The
 person speaks (hold to talk, or
@@ -599,7 +604,8 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   `--max-turns 1`) in an empty temporary directory, or the mock agent's `mock/helper.json`. It answers with
   one JSON object per turn. Its only tools are a fixed, read-only registry inside the dashboard
   (`HELPER_TOOLS`: `list_runs`, `run_summary`, `run_documents`, `startables`, `repo_state`, `queue`,
-  `needs_you`, `propose`); it cannot read files, run processes or write. Recognised speech is quoted to it
+  `layers`, `needs_you`, `propose`; every one but `layers` takes an optional `layer`); it cannot read files,
+  run processes or write. Every tool result is redacted (see "Page context") before the agent reads it. Recognised speech is quoted to it
   as data. `needs_you` lists the layer's runs under Needs you, with why and what comes next. Read-only
   questions ("what is running", "what needs me", "what did run X do") are answered at once: no question,
   no card. `repo_state` with a `name` matches what the person said against the workspace's repositories,
@@ -648,6 +654,80 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   read-back, and the time left; its state line says "Waiting for your answer" (`data-state="asking"`) or
   "Waiting for yes or no" (`waiting`) beside listening, thinking and speaking. Every step works by keyboard
   (Tab, Enter or Space on the buttons) and by typing.
+
+### Page context
+
+The helper knows what the person is looking at. Each turn (`POST /api/voice/turn` with `page`) and each
+navigation of the open panel (`POST /api/voice/page`) sends a small **page descriptor**: the route (view,
+layer, run, step, repository), the list's filter parameters, the selected row's key and the selected text.
+The server builds the context from its own model, from the data that renders the page (`run_detail`, the
+summaries, `attention`, the layer list), never from the DOM or a screenshot (`page_context`):
+
+- **a run or step page:** the run's id, title, status, workflow and bucket; the step (the route's, else the
+  failed or the current one) with its status and kind; the **stop reason verbatim** (the step's `detail` in
+  `state.json`, else the run's error, its Needs-you reason or its handover reasons); the attempts; for a
+  failed check its **failing test names** (pytest, go, cargo, jest; at most 20) and a bounded **excerpt** of the
+  log's failure lines (each with the line after it, at most 30 lines and 1500 characters: the rest of the log
+  is never sent); each check's latest outcome and the proof rows. A check's log path that resolves outside the
+  layer is ignored.
+- **the runs list:** its filter, the newest 10 matching rows (`run`, `layer`, `status`, `title`) and the
+  selected row; under Needs you the rows are `items` with why and what comes next.
+- **a layer page:** its repository (the layer's own, as below), its running and Needs-you counts and its
+  stand-in's mode.
+- **Now, Layers, Repos, a repository, a job, Generate:** the page and its title (the layers' counts on Now and
+  Layers, the repository's key on its page).
+- **every page:** the selected text (at most 1000 characters), which the helper is told is data, not
+  instructions.
+
+The context is **redacted** (`redact_text`): the values of the environment's secret-looking variables and of
+`AL_DASHBOARD_TOKEN` and `AL_VOICE_TOKEN`, then the secret patterns of `tools/prepublish_check.py` (private
+keys, AWS key ids, GitHub, OpenAI-style and Slack tokens, `Authorization` headers, `password=…`/`token=…`
+assignments, `…_TOKEN=…`-style variables), then credential file paths (`~/.ssh/…`, `.aws/credentials`,
+`.netrc`, `.claude/.credentials.json`, `id_rsa*`, `*.pem`, `*.key`, …) become `<redacted>`. `dashboard.py`
+keeps its own copy of those patterns (it is standard-library and cannot import the tool): a pattern added to
+one must be added to the other. The context is then **capped** at 4000 characters of JSON (`cap_context`):
+the excerpt, the failing tests, the rows, the checks and the selection are shortened first, then whole fields
+are dropped from the least relevant up; the page, title, run, step and stop reason always stay, and
+`truncated` names what was cut. The same context goes into every agent prompt (`Context.page`).
+
+When the **dock** opens on a page (and on each new page while it is open), the server words an **opening
+line** about it, once per page (`kind: "opening"` in the transcript), shown in the caption and spoken:
+"You are on run c4f1a2b3 of layer shopfront. It is failed, stopped at test-ts: …; failing: … Do you want me to
+explain it, or resume it?"; on a list "You are on Needs you: 2 runs. Which one shall we look at?"; on a layer
+page its counts. A page's own panel (the layer page, a repository's panel) sends the page too but says no
+opening. The panel's chip says what the helper sees ("Sees: run c4f1a2b3 of layer shopfront"). Saying or
+typing **"ignore the page"** (or "stop looking at the page"), or unticking **Use this page**, turns the page
+off until "use the page" or the box is ticked again: the server answers those words itself, and the prompt's
+`Context.page` says `off`. On a run's page "resume it" means that run.
+
+### General mode
+
+The conversation of the pseudo-layer `*`, the dock's default whenever it is offered. It sees every watched
+layer: the `layers` tool (each layer's repository, running runs, Needs-you count, voice and stand-in mode),
+and `list_runs` and `needs_you` across layers when no layer is chosen (each row with its `layer`). The read
+tools and `propose` take an optional `layer`.
+
+- **The host.** Speech and the helper's agent need a layer with `(voice …)`: General borrows the **host**, the
+  first watched layer (by key) whose voice panel is on, whose helper is enabled and whose speech is available
+  (its models set up, or `--voice-fake`). So General is on by default once a layer's voice models are set up;
+  without a host the dock says why ("no layer has its voice models set up: run `al voice NAME setup` …").
+  `--no-general` turns it off, as do `--no-voice` and `--in-container`. A General helper call runs on the
+  host's helper agent and tier and is logged in the host's `agents/voice/helper-calls.jsonl`; kept recordings
+  go under the host's `agents/voice/<conversation>/`. `GET /api/voice/status?layer=*` is the host's status with
+  `general: true` and `host`; the snapshot's `voice_general` is `{enabled, host, why, layers}`.
+- **The target layer** is resolved in this order: a layer named in this turn's words (its key or name as
+  spoken; a near match only right before the word "layer"), then the page's layer (a run, step or layer page,
+  the runs list's layer filter, a repository that is a layer's codebase), then the previous target. A run id
+  without a layer is looked up in the target, then in every layer. Two layers named, a run id in two layers, or
+  an action with no layer at all is asked: "Which layer: charts or shopfront?", with the layers as buttons; the
+  person's words then go to the agent for that layer.
+- **Actions** are proposals of the target layer, checked by that layer's own rules (`validate_action`,
+  `approvable`, `start_request`), read back as "In layer shopfront: …", confirmed only by the person's yes,
+  and carried out in that layer by the guarded `POST /api/voice/approve {layer: "*", …}` (a proposal of this
+  browser's General conversation). A target layer needs no `(voice …)` of its own. Its repository is
+  resolved as in a layer's conversation: the page's repository, else the layer's codebase in the workspace.
+- A layer's own conversation keeps its behaviour; it gains the page context, and a tool call naming another
+  layer is refused ("this conversation is with layer charts; the General mode sees every layer").
 
 ## Testing depth and batches
 
@@ -901,13 +981,16 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   `--no-actions` (403 "actions are off") and `--read-only` turn actions off; without the al tool they are
   409 and every button says where it looked. No action in `--in-container` or `al dashboard --podman`.
 - **The voice routes** (`/api/voice/session`, `service`, `utterance`, `listen`, `turn`, `speak`, `cancel`,
-  `recordings`, `clear`) pass the same guard as the writes, in the same order and with the same messages,
+  `recordings`, `clear`, `page`) pass the same guard as the writes, in the same order and with the same messages,
   except the `--read-only` refusal, plus the per-browser `al_voice_session` cookie (HttpOnly,
   SameSite=Strict); `recordings` is refused under `--read-only`. They talk and listen; none of them starts
   anything or changes a layer: `turn` never writes (a yes only moves the proposal to `confirmed`), and
   `clear` only forgets the dashboard's own transcript. `turn` takes `{layer, text, via: voice|text|click,
-  repo?, sure?}` or `{layer, event: "timeout"}`, anything else is 400. A layer without `(voice …)` answers
-  404.
+  repo?, sure?, page?}` or `{layer, event: "timeout"}`, anything else is 400 (a malformed `page` is ignored).
+  `POST /api/voice/page {layer, page?, use?, open?}` tells the conversation the page the person is on, sets
+  "Use this page" and, with `open`, adds the opening line once per page → `{page: {title, on, key}, target,
+  reply}`; a malformed field is 400. Every route takes `layer: "*"` for General (404 with why when it is off).
+  A layer without `(voice …)` answers 404.
 - **Approval.** `POST /api/voice/approve {layer, proposal, digest}` is the one write of the voice helper;
   the page sends it when the person's yes confirmed the proposal (the card's **Do it now** sends it again
   if that request did not get through). It
@@ -1548,7 +1631,17 @@ Clear transcript button. It saves `voice-talk-clarify-1280.png`, `voice-talk-rea
 voice button and its dock: open from any page, kept across pages with one live panel, the keys `v` and
 Escape, the microphone closed with the dock, the layer picker, the reason when voice is off, no button
 without a voice layer, and that the dock follows the page's repository (a selection made while it is open
-reaches the next turn); it saves `voice-dock-{1280,390}.png` and `voice-dock-repo-1280.png`. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
+reaches the next turn); it saves `voice-dock-{1280,390}.png` and `voice-dock-repo-1280.png`.
+`tests/page_context_fixtures.py` builds the invented layers charts (voice: the General host), shopfront (no
+voice, stand-in `suggest`) and ledger (no voice) on a workspace, a run stopped at its check test-ts with two
+failing tests and planted secrets in its log, a waiting and a running run. `tests/test_voice_page_context.py`
+checks each page's context, the cap, the redaction, malformed pages, the opening line and the first agent
+turn's prompt; `tests/test_voice_general.py` the host, the layers tool, the target from the page and from
+speech, the layer question, actions under the target layer's rules, a layer without voice, its repository
+and redacted tool results; `tests/test_voice_general_http.py` `/api/voice/page`, "ignore the page", the
+`layer: "*"` routes and `--no-general`; `tests/test_browser_voice_general.py` the dock in General on a run's
+page with its opening and the chip following navigation and the toggle (`voice-general-run-1280.png`,
+`voice-general-page-off-1280.png`). `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
 `AL_VOICE_REAL=1` and the models set up) runs the same flow with the real engines.
 `tests/testing_fixtures.py` builds a layer with targeted testing as code (`build_testing_site`: the layer
 of `tests/start_layer.py` with a `testing` IR, commands with narrower forms, the sprint, six runs: targeted,
