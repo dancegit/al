@@ -141,7 +141,8 @@
   (promotion integration -> main #:approval human #:approvers 1 #:requires (checks acceptance forge-ci) #:method fast-forward)
   ;; Per run: the checks a change affects, as before (no cmd has a #:targeted form). Per batch: the full
   ;; suites on the integration head, after 5 landed changes or 24 hours.
-  (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)))
+  ;; A red batch opens a fix run in zte (every workflow here takes any class).
+  (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)) #:fix-adw zte)
 
   ;; the demo video of a promotion: generated per run by `al demo` (the scenes are not written here)
   (demo #:require #f

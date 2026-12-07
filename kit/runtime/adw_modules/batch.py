@@ -707,6 +707,13 @@ def _bisect(run: _Run) -> None:
             else:
                 lo = mid + 1
         commit = commits[lo]
+        parent = run.git(["rev-parse", "--verify", "--quiet", f"{commit}^"], "bisect").stdout.strip()
+        if parent and _fails(run, cmd, command, parent):
+            culprits[cmd] = {"culprit": "", "commit": "", "why": f"environmental: fails at the parent too ({parent[:7]})",
+                             "tests": list(data.get("failing") or [])}
+            run.say(f"bisect {cmd}: the failing tests fail at {commit[:7]} and at its parent {parent[:7]} too: "
+                    "environmental, no culprit")
+            continue
         owner = str((b.get("owners") or {}).get(commit) or "")
         files = _changed_files(run, commit, "bisect")
         found = {"commit": commit, "culprit": owner or f"commit {commit[:12]} (no run)", "run": owner,
@@ -744,9 +751,14 @@ def _fix_adw(layer: Any) -> str:
     wanted = str(testing.policy(layer).get("fixAdw") or "")
     if wanted:
         return wanted
-    for adw in layer.ir.get("adws") or []:
-        if (isinstance(adw, dict) and not adw.get("promotion") and not adw.get("integration") and not adw.get("batch")
-                and "bug" in (adw.get("classes") or [])):
+    eligible = [adw for adw in layer.ir.get("adws") or []
+                if isinstance(adw, dict) and not adw.get("promotion") and not adw.get("integration")
+                and not adw.get("batch")]
+    for adw in eligible:
+        if "bug" in (adw.get("classes") or []):
+            return str(adw["name"])
+    for adw in eligible:                                      # empty classes = any class, as the language says
+        if not adw.get("classes"):
             return str(adw["name"])
     return ""
 
