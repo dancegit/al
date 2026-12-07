@@ -2973,8 +2973,16 @@
       replace(evidenceBox, h("div", { class: "evidence-head", text: found.kind === "landed" ? "Has it landed?" : "What replaced it?" }),
         h("ul", {}, (found.evidence || []).map((line) => h("li", { text: line }))),
         found.found ? h("div", { class: "evidence-proposal", text: `Proposed: settle as ${found.as} by ${found.by}. Nothing is written until you click the button below.` })
+          : found.no_commits ? h("div", { class: "evidence-no-commits", text: found.why })
           : h("div", { class: "evidence-none faint", text: `Nothing to propose${found.why ? `: ${found.why}` : ""}.` }));
-      if (found.found) {
+      // a run with no commits of its own past its start base cannot be landed: abandoned or superseded
+      // (the override is `al settle --allow-no-commits`, a person's, never the page's)
+      as.querySelector('option[value="landed"]').disabled = !!found.no_commits;
+      if (found.no_commits) {
+        form.as = "abandoned";
+        as.value = form.as;
+        button.textContent = "Settle";
+      } else if (found.found) {
         form.as = found.as; form.by = found.by; form.note = found.note || "";
         as.value = form.as; by.value = form.by; why.value = form.note;
         button.textContent = `Settle as ${found.as} by ${found.by}`;
