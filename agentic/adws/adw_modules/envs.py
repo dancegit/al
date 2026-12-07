@@ -851,8 +851,18 @@ def delete_branch_if_merged(layer: Any, branch: str) -> bool:
         merged = subprocess.run(["git", "-C", app, "merge-base", "--is-ancestor", f"refs/heads/{branch}",
                                  f"refs/heads/{target}"], capture_output=True, text=True, timeout=120, check=False)
         if merged.returncode == 0:
-            deleted = subprocess.run(["git", "-C", app, "branch", "-D", branch], capture_output=True, text=True,
-                                     timeout=120, check=False)
+            # `git branch -D` rewrites packed-refs on git <= 2.43 even for a loose ref (a header-only file
+            # breaks later sandboxed runs), so delete the ref itself. A branch checked out in a worktree is kept.
+            listing = subprocess.run(["git", "-C", app, "worktree", "list", "--porcelain"], capture_output=True,
+                                     text=True, timeout=120, check=False)
+            if listing.returncode != 0 or f"branch refs/heads/{branch}" in listing.stdout.splitlines():
+                return False
+            old = subprocess.run(["git", "-C", app, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"],
+                                 capture_output=True, text=True, timeout=120, check=False)
+            if old.returncode != 0:
+                return False
+            deleted = subprocess.run(["git", "-C", app, "update-ref", "-d", f"refs/heads/{branch}",
+                                      old.stdout.strip()], capture_output=True, text=True, timeout=120, check=False)
             return deleted.returncode == 0
     return False
 
