@@ -44,6 +44,10 @@ nothing unless its mode (decide.mode_for, read at the call) is `auto`.
 
 Refusals are classified (REASONS) and printed as `assign:<reason>: <words>`.
 
+    duplicate   the run has a newer attempt (a run that replaces it or started the same request
+                later), or another run of its request is open or landed (launch.request_guard, the
+                same rule every start obeys): nothing is given to an agent
+
 Standard library only.
 """
 from __future__ import annotations
@@ -84,7 +88,7 @@ PROOF_ONLY = re.compile(r"proof|screenshot|recording|video|artefact|evidence|not
 PROOF_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".webm", ".mp4", ".mov", ".wav", ".mp3", ".ogg", ".har",
                   ".trace.zip")
 REASONS = ("unknown-run", "not-stopped", "settled", "running", "needs-a-person", "limit", "no-script", "bad-item",
-           "bad-note")
+           "bad-note", "duplicate")
 BYS = ("cli", "dashboard", "decider")
 ASSUMED = {"by": "(assumed)", "at": ""}      # an approval a caller of plan(…, assume=…) only supposes
 _CHECK_EXIT = re.compile(r"exited \d+ after")
@@ -561,6 +565,13 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
     # 1. nothing to give
     if (state_module.run_dir(layer.layer_dir, run_id) / integrate.SETTLEMENT_FILE).is_file():
         return done("none", "settled already", blocked="settled", why=f"run {run_id} is settled already")
+    from . import launch   # lazily, as _start_again: the import graph stays as it was
+
+    refusal = launch.request_guard(layer, str(state.get("adw") or ""),
+                                   launch.prompt_sha(launch.request_text(layer.layer_dir, run_id, state)),
+                                   replaces=run_id)
+    if refusal:
+        return done("none", refusal["message"], blocked="duplicate", why=refusal["message"])
     if stopped["status"] == "passed":
         return done("none", "it passed", blocked="not-stopped", why=f"run {run_id} passed: nothing stopped it")
     under_way = next((item for item in found if item.get("outcome") == "started"), None)
@@ -909,7 +920,7 @@ def _resume(layer: Any, found: Mapping[str, Any], n: int, *, detach: bool, dry_r
 
 
 def _start_again(layer: Any, found: Mapping[str, Any], n: int, *, detach: bool, dry_run: bool, model_set: str,
-                 spawn: Any) -> dict[str, Any]:
+                 spawn: Any, by: str = "cli", who: str = "") -> dict[str, Any]:
     from . import launch
 
     run_id = found["run"]
@@ -926,7 +937,8 @@ def _start_again(layer: Any, found: Mapping[str, Any], n: int, *, detach: bool, 
                           confirm_duplicate=True, confirm_ships=True,
                           klass=str(state.get("klass")) if state.get("class_fixed") and state.get("klass") else None,
                           model_set=model_set or None, dry_run=dry_run or bool(state.get("dry_run")), detach=detach,
-                          spawn=spawn)
+                          spawn=spawn, by="assign", who=" ".join(filter(None, [by, who]))[:80],
+                          via=f"assign give --by {by}")
     if result.get("status") != "started":
         raise LayerError(f"the request was not started again ({result.get('status')}): "
                          f"{result.get('message') or result.get('error') or 'no reason given'}")
@@ -1045,7 +1057,8 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
             if code is not None:
                 result["exit"] = code
         else:
-            started = _start_again(layer, found, n, detach=detach, dry_run=dry_run, model_set=model_set, spawn=spawn)
+            started = _start_again(layer, found, n, detach=detach, dry_run=dry_run, model_set=model_set, spawn=spawn,
+                                   by=by, who=who)
             result["run_id"] = attempt["run"] = str(started.get("run_id") or "")
             if "exit" in started:
                 result["exit"] = started["exit"]

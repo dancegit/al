@@ -1110,7 +1110,11 @@ may fix the class (workflows only), put every step on one tier, and give a model
 A workflow that ships without a person (an `auto` review with `#:ship merge` or `deploy`) asks for a
 confirmation first. So does the same request (same workflow or command, same text) started again within
 five minutes. Each form carries a request key: a double click or a retried request starts one run, not
-two.
+two. A request that has a run already, at any age, is refused: while a run of it is open (running,
+waiting, handed over) or landed, and, for a fresh start, while it has any run, whose newest attempt you
+start again instead (Start again, or `al run … --replaces NEWEST`). A start again is refused for an
+older attempt too. `al run --again` (on the page, **Start anyway**) starts it all the same, and the start
+record (`agents/starts.json`) keeps that, with who started it and how.
 
 When the layer has a forge, the request can also be **logged as an issue**:
 
@@ -1153,6 +1157,9 @@ al run: integrate is a kit workflow that takes a handed-over run: al integrate L
 
 $ al run myapp.al /tidy remove the unused import --dry-run      # again, within five minutes
 al run: the same request to command tidy started run 93f3f743 6 s ago; pass --yes to start it anyway
+
+$ al run myapp.al /tidy remove the unused import --dry-run --yes
+al run: refused: the same request has run 93f3f743 (passed); pass --again to start it anyway
 ```
 
 A single command, like `plan-build` and any workflow without a ship step, never commits or ships. Its

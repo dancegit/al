@@ -65,10 +65,11 @@
                                    and run al on one from the page (scout, create, adopt, gen, check, verify, explain,
                                    snapshot, regen, reauthor, improve, restore)
   al run     LAYER /NAME [ARGS …] [--class C] [--model-set T] [--model T=ID …] [--detach] [--dry-run] [--yes]
-             [--replaces OLD] [--testing light|standard|heavy] [--approve WHAT … [--who NAME]] [--on HOST]
+             [--again] [--replaces OLD] [--testing light|standard|heavy] [--approve WHAT … [--who NAME]] [--on HOST]
                                    start one of the layer's workflows, or one command or hop as a recorded run
                                    that never ships, exactly as the dashboard does; ARGS (or stdin) are the prompt;
                                    --replaces OLD starts run OLD again (it then reads as replaced by the new run);
+                                   a request that has a run already is refused (exit 3) unless --again;
                                    --testing: how deep this run's checks go (also smoke|targeted|full);
                                    --approve WHAT pre-approves a decision only a person may take (vocabulary,
                                    edit:PATH, dependency:NAME), recorded with who and when;
@@ -4072,6 +4073,9 @@ def run_cli(a: argparse.Namespace) -> int:
         return 2
     if a.testing and "testing" not in inspect.signature(launch.start).parameters:
         raise AlError(f"{layer} was generated before targeted testing (--testing): run `al gen {layer}`")
+    guarded = "by" in inspect.signature(launch.start).parameters
+    if a.again and not guarded:
+        raise AlError(f"{layer} was generated before the duplicate-start guard (--again): run `al gen {layer}`")
     words = list(a.args or [])
     if target.prompt:   # `al run L "/plan-chore tidy the readme"` (one quoted argument)
         words.insert(0, target.prompt)
@@ -4093,7 +4097,9 @@ def run_cli(a: argparse.Namespace) -> int:
                               replaces=a.replaces or "", **({"testing": a.testing} if a.testing else {}),
                               **({"approvals": list(a.approve), "approved_by": a.who or _login_name()}
                                  if a.approve else {}),
-                              **({"on": a.on} if a.on else {}))
+                              **({"on": a.on} if a.on else {}),
+                              **({"by": "cli", "who": _login_name(), "via": "al run", "again": a.again}
+                                 if guarded else {}))
     except KeyboardInterrupt:
         return 130
     status = result["status"]
@@ -4109,6 +4115,9 @@ def run_cli(a: argparse.Namespace) -> int:
         return 4
     if status == "refused":
         print(f"al run: refused: {result['message']}", file=sys.stderr)
+        return 3
+    if status == "duplicate":
+        print(f"al run: refused: {result['message']}; pass --again to start it anyway", file=sys.stderr)
         return 3
     if status == "invalid":
         print(f"al run: {result['error']}", file=sys.stderr)
@@ -4567,6 +4576,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="confirm a workflow that ships without a person, or the same request again within 5 minutes")
     p.add_argument("--replaces", metavar="OLD", help="this run starts run OLD again (8 hex chars); OLD then reads "
                    "as replaced by it and leaves the runs that need you")
+    p.add_argument("--again", action="store_true",
+                   help="start it even though a run of the same request exists (recorded in the start record)")
     p.add_argument("--testing", choices=TESTING_CHOICES, metavar="LEVEL",
                    help="how deep this run's checks go: light (smoke), standard (targeted) or heavy (full); "
                    "the depth names smoke, targeted and full are accepted too")
