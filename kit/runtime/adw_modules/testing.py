@@ -50,9 +50,10 @@ import json
 import math
 import os
 import posixpath
+import shlex
 import statistics
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -610,6 +611,103 @@ def plan_check(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], pha
                      source)
 
 
+# ---------------------------------------------------------------- data a sparse worktree leaves out
+
+def _not_materialised(root: Path, path: str, git: Any = None) -> bool:
+    """True only when `path` is absent from the worktree and git marks (some of) it skip-worktree:
+    a sparse profile left it out. A path missing for any other reason is not deferred."""
+    if (Path(root) / path).exists():
+        return False
+    try:
+        result = git(["ls-files", "-t", "--", path]) if git is not None else delivery._git(
+            Path(root), ["ls-files", "-t", "--", path])
+    except Exception:  # noqa: BLE001 — not known to be sparse: the test runs (and fails visibly)
+        return False
+    if result.returncode != 0:
+        return False
+    return any(line.startswith("S ") for line in (result.stdout or "").splitlines())
+
+
+def _with_excluded(plan: CheckPlan, why: str = "") -> CheckPlan:
+    command = {**plan.command, "run": str(plan.command.get("run", "")).replace("{excluded}", "")}
+    return replace(plan, command=command, why="; ".join(part for part in (plan.why, why) if part))
+
+
+def defer_missing_data(layer: Any, state: Any, env_stack: Any, plan: CheckPlan) -> CheckPlan:
+    """The plan with the tests whose declared data (`dataPaths`) this sparse worktree did not
+    materialise deferred to forge CI, only while green forge CI is required before ship (ci_gate).
+    Without a CI gate, or without a way to exclude a test from the form that runs, the test runs
+    and fails visibly, and `why` names the missing path: never a silent skip."""
+    command = plan.command
+    entries = [entry for entry in command.get("dataPaths") or [] if isinstance(entry, dict)]
+    if not entries:
+        return plan
+    root = _root(layer, state, env_stack)
+    worktree = str(getattr(state, "worktree", "") or "")
+    if getattr(env_stack, "sandbox", None) is not None or (worktree and Path(worktree) == root):
+        def git(args: list[str]) -> Any:
+            return delivery.tree_git(state, env_stack, args, step="checks")
+    else:
+        def git(args: list[str]) -> Any:
+            return delivery._git(root, args)
+    test_root = posixpath.normpath(str(command.get("testRoot") or "")).strip("/")
+    test_root = "" if test_root == "." else test_root
+    deferred: dict[str, list[str]] = {}
+    missing_by_glob: list[tuple[str, str]] = []
+    for entry in entries:
+        pattern = str(entry.get("tests") or "")
+        missing = [str(path) for path in entry.get("needs") or [] if _not_materialised(root, str(path), git)]
+        if not pattern or not missing:
+            continue
+        missing_by_glob += [(path, pattern) for path in missing]
+        for found in sorted(root.glob(pattern)):
+            if not found.is_file():
+                continue
+            relative = selection._relative(found.relative_to(root).as_posix(), test_root)
+            if relative is None:
+                continue
+            seen = deferred.setdefault(relative, [])
+            seen += [path for path in missing if path not in seen]
+    if not missing_by_glob:
+        return _with_excluded(plan)
+    absent = "; ".join(f"data path {path} is not in this sparse worktree (needed by {pattern})"
+                       for path, pattern in missing_by_glob)
+    blocked = ci_gate(layer, state)
+    if blocked:
+        return _with_excluded(plan, f"{absent}; not deferred: {blocked}")
+    if not deferred:
+        return _with_excluded(plan, f"{absent}; no test file matches")
+    run = str(command.get("run", ""))
+    chosen, units = plan.selection, plan.units
+    if plan.selection is not None:
+        kept = [test for test in plan.selection.tests if test.split("::", 1)[0] not in deferred]
+        dropped = [test for test in plan.selection.tests if test.split("::", 1)[0] in deferred]
+        if not dropped:
+            return _with_excluded(plan)
+        deferred = {test: paths for test, paths in deferred.items()
+                    if any(item.split("::", 1)[0] == test for item in dropped)}
+        chosen = replace(plan.selection, tests=kept)
+        targeted_form, smoke_form = str(command.get("targeted") or ""), str(command.get("smoke") or "")
+        units, count = _units(targeted_form, chosen)
+        if count == 0:
+            run = smoke_form.replace("{excluded}", "") or (
+                "echo 'al: every selected test needs data this sparse worktree does not have; "
+                "deferred to forge CI'")
+        else:
+            run = selection.fill(targeted_form, chosen)
+    else:
+        form = str(command.get("exclude") or "")
+        if not form or "{test}" not in form or "{excluded}" not in run:
+            return _with_excluded(plan, f"{absent}; not deferred: cmd has no #:exclude form with {{excluded}}")
+        run = run.replace("{excluded}", " ".join(form.replace("{test}", shlex.quote(test)) for test in deferred))
+    items = [{"test": test, "missing": paths} for test, paths in deferred.items()]
+    shown = [f"{item['test']} needs {', '.join(item['missing'])}" for item in items[:5]]
+    more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+    why = f"{'; '.join(shown)}{more} (not materialised in this sparse worktree); deferred to forge CI"
+    return CheckPlan(DEFERRED, plan.asked, {**command, "run": run, "deferredData": items},
+                     "; ".join(part for part in (plan.why, why) if part), chosen, units, plan.source)
+
+
 # ---------------------------------------------------------------- accounting and suite timings
 
 def _suites_path(layer: Any) -> Path:
@@ -685,7 +783,8 @@ def accounting_text(acc: dict[str, Any] | None) -> str:
             body = f"ran {ran} tests"
             inner = "; ".join(item for item in ("full suite size not known yet", strategies) if item)
         else:
-            body = f"ran the {ran} selected {units}"
+            body = (f"ran the {ran} selected {units}" if ran is not None
+                    else "ran the form with the deferred tests excluded")
             inner = "; ".join(item for item in (strategies, f"the full suite has {total} tests" if total
                                                   else "full suite size not known yet") if item)
         head = (DEFERRED + (f" ({why})" if why else "")) if depth == DEFERRED else "targeted"
