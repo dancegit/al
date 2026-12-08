@@ -42,12 +42,38 @@ def text_of(page, selector: str) -> str:
     return " ".join(page.locator(selector).inner_text().split())
 
 
+def clear_of_figures(page, selector: str) -> bool:
+    """The head line ends before the stat tiles start (it wraps instead of running under them)."""
+    return page.evaluate("""(sel) => {
+        const a = document.querySelector(sel).getBoundingClientRect();
+        const f = document.querySelector('.run-head .figures').getBoundingClientRect();
+        return a.right <= f.left + 0.5 || a.top >= f.bottom - 0.5;
+    }""", selector)
+
+
+def timer_visible(page, selector: str) -> bool:
+    """The ' for Nm' timer inside the line is in the viewport and nothing covers it."""
+    return page.evaluate("""(sel) => {
+        const t = document.querySelector(sel + ' .queued-text b.num');
+        const r = t.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
+        const hit = document.elementFromPoint(x, y);
+        return !!hit && (hit === t || t.contains(hit));
+    }""", selector)
+
+
+def not_clipped(page, selector: str) -> bool:
+    return page.evaluate("(sel) => { const e = document.querySelector(sel); return e.scrollWidth <= e.clientWidth; }", selector)
+
+
 def test_running_list_run_page_and_step_view_show_the_wait(qsite, tab):
     page = tab(qsite)
     card = ".run-card[data-key='queue-shop/3d4e5f60']"
     open_(page, "/now")
     page.wait_for_selector(f"{card} .badge.queued")
     assert f"{AGENT_TEXT} for 6m" in text_of(page, f"{card} .action")
+    assert not_clipped(page, f"{card} .action") and timer_visible(page, f"{card} .action")
     assert page.locator(f"{card} .badge.queued").inner_text().strip() == "queued"
     assert page.locator(".run-card[data-key='queue-shop/4e5f6071'] .badge.queued").count() == 0
     shot(page, "queued-now.png")
@@ -55,6 +81,7 @@ def test_running_list_run_page_and_step_view_show_the_wait(qsite, tab):
     open_(page, "/run/queue-shop/3d4e5f60")
     page.wait_for_selector(".badge.queued-head")
     assert f"{AGENT_TEXT} for 6m" in text_of(page, ".badge.queued-head")
+    assert clear_of_figures(page, ".badge.queued-head") and timer_visible(page, ".badge.queued-head")
     shot(page, "queued-run.png")
 
     open_(page, "/run/queue-shop/3d4e5f60/step/build")
@@ -75,11 +102,14 @@ def test_recheck_phase_shows_on_the_card_run_page_and_review_step(qsite, tab):
     assert page.locator(f"{card} .badge.queued").count() == 0
     freshen = text_of(page, ".run-card[data-key='queue-shop/7081920a'] .action")
     assert freshen.startswith("merging 3 new integration commits for 5m")
+    assert not_clipped(page, f"{card} .action") and timer_visible(page, f"{card} .action")
+    assert not_clipped(page, ".run-card[data-key='queue-shop/7081920a'] .action")
 
     open_(page, "/run/queue-shop/6f708192")
     page.wait_for_selector(".badge.phase-head")
     head = text_of(page, ".badge.phase-head")
     assert head.startswith(RECHECK_START) and " for 4m" in head
+    assert clear_of_figures(page, ".badge.phase-head") and timer_visible(page, ".badge.phase-head")
     shot(page, "recheck-run.png")
 
     open_(page, "/run/queue-shop/6f708192/step/review")
