@@ -1222,11 +1222,38 @@ BROWSER_NIX_HOOK = """ + lib.optionalString pkgs.stdenv.isLinux ''
               export AL_BROWSER=${pkgs.chromium}/bin/chromium
               export CHROME_BIN=$AL_BROWSER
             ''"""
+# The grok CLI release an image installs, and its sha256 per architecture. Both come from
+# https://x.ai/cli/grok-<version>-linux-<arch> and are raised together: a new version needs new sums.
+GROK_CLI_VERSION = "1.0.106"
+GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd",
+                   "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
+
+
+def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line that downloads the pinned grok CLI for this machine's architecture, checks its
+    sha256 and links it onto PATH. Non-fatal: an image without network or curl, an unknown
+    architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
+    download = f"{root}/bin/grok.download"
+    arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
+    return (f'(a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
+            f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
+            f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
+            f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
+            f"|| (rm -f {download}; echo 'al: the grok CLI was not installed in this image; "
+            f"the agent switch cannot use grok here')")
+
+
 AGENT_CLI_INSTALL = {
     "claude-code": "HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude "
                    "&& ln -sf /opt/claude/.local/bin/claude /usr/local/bin/claude",
     "codex": "npm install -g @openai/codex",
+    # non-fatal: an image without network or curl still builds, and the agent switch says why it cannot use grok
+    "grok": grok_install_line(GROK_CLI_VERSION, GROK_CLI_SHA256),
 }
+# a #:setup line that contains the marker already installs that CLI
+AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
+# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
+SANDBOX_CLIS = ("claude-code", "grok")
 
 
 def apt_guarded(packages: list[str], why: str) -> str:
@@ -1699,6 +1726,8 @@ if __name__ == "__main__":
                     lines += ["RUN apt-get update && apt-get install -y --no-install-recommends "
                               + " ".join(BROWSER_APT) + " && rm -rf /var/lib/apt/lists/*", BROWSER_ENV]
                 lines += [f"RUN {s}" for s in e["setup"]]
+                if e["agentInside"]:   # the claude CLI stays the layer's own #:setup line here
+                    lines += self.switch_cli_lines(e["id"])
                 if engine is not None:
                     lines.append("COPY al-engine/ /etc/containers/")
                 lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work", ""]
@@ -1778,8 +1807,8 @@ if __name__ == "__main__":
                 "- not reused: plain attributes set on the repository's shell derivation (inputsFrom carries only "
                 "its inputs and shellHook)", ""]
 
-    def agent_cli_lines(self, option_id: str) -> list[str]:
-        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option."""
+    def agent_kinds(self, option_id: str) -> list[str]:
+        """The agent kinds with an install line (AGENT_CLI_INSTALL) of the ADWs whose stack has this podman option."""
         agents = {a["id"]: a for a in self.ir["agents"]}
         kinds: list[str] = []
         for adw in self.ir["adws"]:
@@ -1788,7 +1817,27 @@ if __name__ == "__main__":
                     kind = agents.get(agent_id or "", {}).get("kind")
                     if kind in AGENT_CLI_INSTALL and kind not in kinds:
                         kinds.append(kind)
-        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in kinds]
+        return kinds
+
+    def setup_text(self, option_id: str) -> str:
+        """The #:setup lines of this podman option, joined (to see whether one already installs a CLI)."""
+        return "\n".join(s for o in self.ir["environments"] if o.get("id") == option_id and o.get("kind") == "podman"
+                         for s in o.get("setup") or [])
+
+    def agent_cli_lines(self, option_id: str) -> list[str]:
+        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option, except one
+        a #:setup line of the option already installs."""
+        setup = self.setup_text(option_id)
+        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id) if AGENT_CLI_MARK[k] not in setup]
+
+    def switch_cli_lines(self, option_id: str) -> list[str]:
+        """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent; none a #:setup line installs."""
+        if "claude-code" not in self.agent_kinds(option_id):
+            return []
+        setup = self.setup_text(option_id)
+        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
+                if k != "claude-code" and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.
@@ -1851,7 +1900,7 @@ if __name__ == "__main__":
             lines.append(apt_guarded(e["packages"], "#:packages"))
         lines += [f"ENV {key}={json.dumps(value)}" for key, value in container_env.items()]
         lines += [f"RUN {s}" for s in e["setup"]]
-        agent_lines = self.agent_cli_lines(e["id"]) if e["agentInside"] else []
+        agent_lines = (self.agent_cli_lines(e["id"]) + self.switch_cli_lines(e["id"])) if e["agentInside"] else []
         lines += agent_lines
         lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work",
                   "ENTRYPOINT []", "CMD []", ""]

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -187,6 +188,68 @@ def test_tampering_from_inside_is_refused_by_the_host(stack, app_repo, attack) -
     with pytest.raises(StepFailed):
         stack.teardown(success=True)                       # no publish, worktree left for inspection
     assert _snapshot(app_repo) == before
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_home_is_writable_by_the_run_user_with_a_grok_login(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                            read_only) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    (fake_home / ".grok").mkdir(parents=True)
+    (fake_home / ".grok" / "auth.json").write_text(json.dumps({"login": "placeholder"}), encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [worktree, {**box, "agentInside": True, "readOnlyRoot": read_only}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt="grok home", klass="chore")
+    state.overrides = {"agent": "grok"}   # the run's switch chose grok: only then does grok's login reach it
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, "set -e; "
+                               f'test "$(id -u)" = "{os.getuid()}"; '
+                               'test -w "$HOME"; '
+                               'echo h > "$HOME/a.txt"; '
+                               'mkdir -p "$HOME/.cache" && echo c > "$HOME/.cache/x"; '
+                               'test -r "$HOME/.grok/auth.json"; '
+                               'if ( echo x > "$HOME/.grok/auth.json" ) 2>/dev/null; then exit 3; fi; '  # set -e ignores `!`
+                               'echo s > "$HOME/.grok/session.json"')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_claude_login_folder_is_writable_by_the_run_user(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                         read_only) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".claude" / ".credentials.json").write_text(json.dumps({"login": "placeholder"}),
+                                                             encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [
+        worktree, {**box, "agentInside": True, "readOnlyRoot": read_only, "credentials": ["claude"]}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt="claude home", klass="chore")
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, "set -e; "
+                               f'test "$(id -u)" = "{os.getuid()}"; '
+                               'test -r "$HOME/.claude/.credentials.json"; '
+                               'if ( echo x > "$HOME/.claude/.credentials.json" ) 2>/dev/null; then exit 3; fi; '
+                               'echo s > "$HOME/.claude/session.json"')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
 
 
 def test_end_to_end_sandboxed_mock_run(make_layer, app_repo, sandbox_image, monkeypatch) -> None:
