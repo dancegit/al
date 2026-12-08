@@ -157,9 +157,9 @@ def test_gate_rerun_uses_the_check_environment(make_layer, tmp_path, fake_podman
                             "gate", "gate") == 0
     assert seen[-1][:3] == ["podman", "run", "--rm"] and "al.check-env=engine" in seen[-1]
     steps.run_logged(layer, state, primary, layer.cmd("test"), log_dir / "gate-test.log", "gate", "gate")
-    assert seen[-1] == ["primary", "pytest -q"]
+    assert seen[-1] == ["primary", "umask 022; pytest -q"]   # the pinned environment (cmdenv) is a prefix
     steps.run_logged(layer, state, primary, layer.cmd("engine-test"), log_dir / "deploy.log", "deploy", "deploy")
-    assert seen[-1] == ["primary", "sh engine-test.sh"]   # the deploy phase is unchanged
+    assert seen[-1] == ["primary", "umask 022; sh engine-test.sh"]   # the deploy phase is unchanged
 
 
 def test_review_recheck_uses_the_check_environment(make_layer, tmp_path, fake_podman, monkeypatch):
@@ -170,7 +170,7 @@ def test_review_recheck_uses_the_check_environment(make_layer, tmp_path, fake_po
     assert seen[-1][:3] == ["podman", "run", "--rm"] and "al.check-env=engine" in seen[-1]
     assert state.checks["engine-test"]["in"] == "engine" and state.checks["engine-test"]["exit"] == 0
     steps.run_check_with_resolve(layer, state, _step(layer, "test"), primary)
-    assert seen[-1] == ["primary", "pytest -q"] and "in" not in state.checks["test"]
+    assert seen[-1] == ["primary", "umask 022; pytest -q"] and "in" not in state.checks["test"]
 
 
 def test_close_all_removes_check_containers_and_pods(make_layer, tmp_path, fake_podman):

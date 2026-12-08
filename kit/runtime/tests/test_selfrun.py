@@ -399,7 +399,7 @@ def test_a_run_in_a_container_on_a_host_keeps_the_isolation_rules(world, make_la
     for secret in ("sk-other-vendor", "registry-secret", str(tmp_path / "sources")):
         assert secret not in everything
     # and the check ran in that container
-    checks = [c for c in calls if c[0] == "exec" and c[-1] == "./test.sh"]
+    checks = [c for c in calls if c[0] == "exec" and c[-1] == "umask 022; ./test.sh"]   # the pinned environment (cmdenv) is a prefix
     assert checks and f"al-test-layer-{RUN}" in checks[0]
     assert [s["status"] for s in state["steps"]] == ["passed"] * 4
     assert rf.git(tmp_path / "sources" / "app.git", "show", f"{BRANCH}:feature.py") == "FEATURE = True"

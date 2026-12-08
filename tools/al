@@ -2482,6 +2482,32 @@ def push_identity_problems(ir: dict) -> list[str]:
     return problems
 
 
+def command_env_problems(ir: dict, app: Path) -> list[str]:
+    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
+    an `interpreter` that is not an accessible directory (absolute, or relative to the application
+    checkout), a `umask` that is not octal, a `workersMax` below 2."""
+    problems: list[str] = []
+    for cmd in (ir.get("codebase") or {}).get("commands") or []:
+        name = cmd.get("name", "?")
+        interpreter = str(cmd.get("interpreter") or "")
+        if interpreter:
+            directory = Path(interpreter) if os.path.isabs(interpreter) else Path(app) / interpreter
+            if not directory.is_dir() or not os.access(directory, os.X_OK):
+                problems.append(f"cmd {name}: #:interpreter {interpreter} does not exist or is not an executable directory")
+        umask = cmd.get("umask")
+        if umask not in (None, "") and not re.fullmatch(r"0?[0-7]{3}", str(umask)):
+            problems.append(f"cmd {name}: #:umask {umask} is not an octal umask like 022")
+        most = cmd.get("workersMax")
+        if most not in (None, 0):
+            try:
+                valid = int(most) >= 2
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                problems.append(f"cmd {name}: #:workers-max {most} is below 2 (0 turns ${{workers}} off)")
+    return problems
+
+
 def check_layer(layer: Path) -> list[str]:
     import yaml
     problems: list[str] = []
@@ -2537,6 +2563,7 @@ def check_layer(layer: Path) -> list[str]:
     if app.exists():
         adopted_problems, _notes = adopt_module().check(layer, app)
         problems += adopted_problems
+        problems += command_env_problems(ir, app)
     if not app.exists():
         problems.append(f"application checkout {app} not found")
     elif (ir.get("layer") or {}).get("kind") == "in-repo":
