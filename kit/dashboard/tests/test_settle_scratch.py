@@ -55,10 +55,10 @@ def make_scratch(scenario: dict[str, Path], run: str = RUN) -> Path:
     (scratch / "big-link").symlink_to(outside)
     subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(scratch / "wt"), "main"],
                    check=True, capture_output=True)
-    sparse(scratch / "wt" / "untracked.bin", 150 * MB)
+    sparse(scratch / "wt" / "src" / "untracked.bin", 150 * MB)
     (scratch / "clone" / ".git").mkdir(parents=True)
     (scratch / "clone" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
-    sparse(scratch / "clone" / "big.bin", 150 * MB)
+    sparse(scratch / "clone" / "src" / "big.bin", 150 * MB)
     (scratch / "main-abc123").mkdir()
     (scratch / "main-abc123" / ".git").write_text(f"gitdir: {scenario['root'] / 'gone' / '.git' / 'worktrees' / 'x'}\n")
     sparse(scratch / "main-abc123" / "big.bin", 150 * MB)
@@ -94,12 +94,23 @@ def test_release_scratch_removes_the_copies_and_says_what_it_kept(scenario):
     assert set(kept) == {"wt", "clone"}
     assert "registered git worktree" in kept["wt"]
     assert "contains a .git directory" in kept["clone"]
+    assert all(k["bytes"] >= 150 * MB for k in result["kept"])
     assert all(item["name"] != "big-link" for item in result["removed"] + result["kept"])
     assert (scratch / "big-link").is_symlink() and (scenario["root"] / "outside" / "huge.bin").is_file()
     assert (scratch / "notes.md").is_file() and (scratch / "keep" / "changes.diff").is_file()
     record = json.loads((scratch / "REMOVED.json").read_text())
     assert record["version"] == 1 and [r["name"] for r in record["removed"]] == GOES
     assert all(r["by"] == "test" and r["at"] for r in record["removed"])
+
+
+def test_scratch_measure_goes_on_past_a_git_directory(tmp_path):
+    (tmp_path / "c" / ".git").mkdir(parents=True)
+    (tmp_path / "c" / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    sparse(tmp_path / "c" / "src" / "big.bin", 150 * MB)
+    size, files, why = d._scratch_measure(tmp_path / "c", (tmp_path / "c").lstat().st_dev)
+    assert size >= 150 * MB and files >= 1
+    assert why.startswith("contains a .git directory")
+    assert size == 150 * MB         # .git/HEAD is not counted
 
 
 def test_release_scratch_refuses_a_bad_run_id(scenario):

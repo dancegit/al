@@ -4143,9 +4143,10 @@ def scratch_threshold(layer_dir: Path) -> int:
 def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
     """Walk `path` without following a symlink → (apparent bytes of its regular files, entries, why it
     must stay: another filesystem inside, a .git directory, or a .git file whose gitdir exists; "" otherwise).
-    The walk stops at the first why."""
+    The walk records the first why and goes on measuring, never entering a .git directory or another filesystem."""
     root = Path(path)
     total = files = 0
+    why = ""
     stack = [root]
     while stack:
         current = stack.pop()
@@ -4160,7 +4161,8 @@ def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
             except OSError:
                 continue
             if st.st_dev != device:
-                return total, files, f"crosses a filesystem boundary at {rel}"
+                why = why or f"crosses a filesystem boundary at {rel}"
+                continue                       # neither counted nor entered
             is_dir = entry.is_dir(follow_symlinks=False)
             if not is_dir:
                 files += 1                     # a symlink counts, and is never followed
@@ -4168,7 +4170,8 @@ def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
                 continue
             if is_dir:
                 if entry.name == ".git":
-                    return total, files, f"contains a .git directory ({rel})"
+                    why = why or f"contains a .git directory ({rel})"
+                    continue                   # never entered
                 stack.append(Path(entry.path))
                 continue
             if entry.is_file(follow_symlinks=False):
@@ -4179,8 +4182,8 @@ def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
                         target = Path(text[len("gitdir:"):].strip())
                         target = target if target.is_absolute() else Path(current) / target
                         if target.exists():
-                            return total, files, f"a registered git worktree (gitdir {target})"
-    return total, files, ""
+                            why = why or f"a registered git worktree (gitdir {target})"
+    return total, files, why
 
 
 def _registered_worktrees(repo: Path | None) -> list[Path]:
