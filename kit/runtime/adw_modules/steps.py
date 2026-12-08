@@ -267,6 +267,9 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
         record["in"] = env_id
     if acc is not None:
         record["testing"] = acc
+    time_limit = str(getattr(plan, "limit", "") or "") if tracked and plan.depth == "full" else ""
+    if time_limit:
+        record["time_limit"] = time_limit
     state.checks[name] = record
     affected.record(state, check=str(step["cmd"]), step=name, phase=span["phase"], outcome=outcome, tree=tree,
                     definition=(decision.definition if decision is not None
@@ -276,6 +279,8 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
     state.save(layer.layer_dir)
     if acc is not None:
         print(f"[adw {state.adw_id}] check {name}: {testing.accounting_text(acc)}")
+        if time_limit:
+            print(f"[adw {state.adw_id}] check {name}: {time_limit}")
         if exit_code == 0 and plan.depth == "full":
             _after_full_pass(layer, state, env_stack, plan, name, seconds, log_text, bool(coverage_run))
     if report is not None:
@@ -438,13 +443,13 @@ def _evidence_body(layer: Any, decision: Any, log_path: Path, selection: list[st
 
 
 def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], log_path: Path,
-               step: str, phase: str) -> int:
+               step: str, phase: str, attempt: int = 1) -> int:
     """A codebase command outside a check step (the gate's re-runs, the deploy command), with its
     log streamed to log_path and a check.start / check.end pair. At the gate the command is not
     run when it already passed on exactly the tree that ships (the pass is reused) or, with
     `#:require affected`, when no changed path is under what it covers; both are recorded."""
     span = {"step": step, "owner": running_step(state), "phase": phase, "cmd": str(command["name"]),
-            "attempt": 1, "log": Path(log_path).relative_to(layer.layer_dir).as_posix()}
+            "attempt": attempt, "log": Path(log_path).relative_to(layer.layer_dir).as_posix()}
     # the gate re-runs a cmd where its check step runs it (#:in) and under the same skip rules; the
     # evidence step (evidence.py) runs a cmd no check step runs, and decides and records it the same way
     decided = phase in ("gate", "evidence")
@@ -477,8 +482,8 @@ def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], 
     events.emit("check.start", **span)
     started = time.monotonic()
     started_wall = time.time()
-    code, _output = run_command(argv, stack.cwd, stack.process_env(), int(command.get("timeout", 1800)),
-                                log_path=log_path)
+    limit = int(((plan.command if plan is not None else None) or command).get("timeout", 1800))
+    code, _output = run_command(argv, stack.cwd, stack.process_env(), limit, log_path=log_path)
     fields: dict[str, Any] = {}
     if check is not None:
         code, report, _problems = _skip_rules(layer, state, check, log_path, started_wall, code)
@@ -622,7 +627,7 @@ def _retry_time_limit(layer: Any, state: Any, step: dict[str, Any], env_stack: A
     """A check that hit its time limit runs once more with twice the limit, without the resolve
     agent: a slow (shared) machine is not broken code. Timing out again fails the step."""
     name = str(step["name"])
-    limit = int(layer.cmd(step["cmd"]).get("timeout", 1800))
+    limit = int((plan.command if plan is not None else layer.cmd(step["cmd"])).get("timeout", 1800))
     first_log = state.checks[name]["log"]
     print(f"[adw {state.adw_id}] check {name} timed out after {limit}s; running it once more with {2 * limit}s "
           "(a time limit is not a test failure; no resolve agent)")
@@ -954,7 +959,10 @@ def _pass_detail(state: Any, step: dict[str, Any]) -> str:
     if step.get("kind") == "check" and name in state.checks:
         detail = f"exit {state.checks[name]['exit']}, log {state.checks[name]['log']}"
         if isinstance(state.checks[name].get("testing"), dict):  # passed — targeted: ran 14 of 812 tests …
-            detail = f"passed — {testing.accounting_text(state.checks[name]['testing'])}; log {state.checks[name]['log']}"
+            detail = f"passed — {testing.accounting_text(state.checks[name]['testing'])}"
+            if state.checks[name].get("time_limit"):
+                detail += f"; {state.checks[name]['time_limit']}"
+            detail += f"; log {state.checks[name]['log']}"
         record = next((r for r in state.steps if r.get("name") == name), {})
         retried = [r for r in record.get("time_limit_retries") or [] if r.get("exit") == 0]
         if retried:
