@@ -3221,7 +3221,8 @@ def read_assign(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
     """agents/<run>/assign.json: how often the run was given to an agent and how each attempt ended →
     {attempts: [{n, at, by, kind, run, outcome, why}], clicks, left, approvals, same_reason}; None when
     there is no record. This mirrors kit/runtime/adw_modules/assign.py (read_record, plan(): clicks,
-    left, _same_reason), which writes the file; keep the two alike. An attempt still `started` here
+    left, _same_reason), which writes the file; keep the two alike. Every attempt counts toward the
+    limit: a person's (cli, dashboard) and the stand-in's (decider). An attempt still `started` here
     is settled by the runtime the next time it computes the plan."""
     data = read_json(Path(layer_dir) / "agents" / run_id / ASSIGN_FILE)
     if not isinstance(data, dict):
@@ -3230,7 +3231,7 @@ def read_assign(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
     approvals = [a for a in data.get("approvals") or [] if isinstance(a, dict)]
     if not found and not approvals:
         return None
-    clicks = sum(1 for a in found if a.get("by") in ("cli", "dashboard"))
+    clicks = len(found)
     stopped = [a for a in found if a.get("outcome") == "stopped"]
     same = len(stopped) >= 2 and bool(stopped[-1].get("after")) \
         and stopped[-1].get("after") in (stopped[-1].get("reason"), stopped[-2].get("after"))
@@ -8988,6 +8989,9 @@ class Summaries:
         with self.lock:
             if key in self.pending:
                 return {"state": "pending"}, False
+            cached = read_summary(layer, run_id, sha)   # the worker may have written it and left `pending` since
+            if cached is not None:
+                return {"state": "ready", **cached}, False
             failed = self.failed.get(key)
             if failed and time.monotonic() - failed[0] < SUMMARY_RETRY:
                 return {"state": "failed", "note": f"no summary: {failed[1]}"}, False
@@ -9884,6 +9888,9 @@ class Jobs:
         verdict = job_liveness(job, now)
         if verdict and verdict["died"]:
             directory = self.dir(str(job.get("id") or ""))
+            fresh = read_json(directory / "job.json") if directory else None
+            if isinstance(fresh, dict) and fresh.get("status") != "running":
+                return fresh    # the runner wrote its outcome and exited after `job` was read
             job = {**job, "status": "interrupted", "ended": utc_stamp(now),
                    "reason": "its runner is gone (the machine restarted or the process was killed)",
                    "steps": [{**s, "status": "interrupted" if s.get("status") == "running" else s.get("status")}

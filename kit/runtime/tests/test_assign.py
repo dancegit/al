@@ -243,11 +243,11 @@ def test_limit_two_clicks_then_override(make_layer, app_repo):
     layer, run = rejected_run(make_layer, app_repo)
     write_attempts(layer, [{"by": "decider", "after": "step:resolve"}, {"by": "dashboard", "after": "step:resolve"}])
     found = _plan(layer)
-    assert (found["clicks"], found["left"], found["blocked"]) == (1, 1, ""), "a decider attempt is not a click"
+    assert (found["clicks"], found["left"], found["blocked"]) == (2, 0, "limit")
     write_attempts(layer, [{"by": "decider", "after": "step:resolve"}, {"by": "dashboard", "after": "step:resolve"},
                            {"by": "cli", "after": "step:address"}])
     found = _plan(layer)
-    assert (found["clicks"], found["left"], found["blocked"]) == (2, 0, "limit")
+    assert (found["clicks"], found["left"], found["blocked"]) == (3, 0, "limit")
     assert "given to an agent twice already" in found["blocked_why"] and "--override" in found["blocked_why"]
     with pytest.raises(assign.AssignError) as caught:
         assign.give(layer, run, by="dashboard", dry_run=True)
