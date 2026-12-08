@@ -94,16 +94,17 @@
                                    what needs you among the layer's runs, with the reason and next action of each;
                                    what landed (read from git, never fetched) or settled the others
   al runs    LAYER prune --landed --older-than DAYS [--dry-run]
-                                   remove the worktrees, containers and local branches of landed or settled runs;
-                                   their records (agents/<id>, artefacts/<id>) are kept
+                                   remove the worktrees, containers, local branches and large scratch copies of
+                                   landed or settled runs; their records (agents/<id>, artefacts/<id>) are kept
   al kpis    LAYER [--since YYYY-MM-DD] [--json|--md]
                                    numbers from the layer's run records: runs by outcome and why, attempts per step,
                                    review rounds, how often a person acted, time and cost; no names, paths or prompts
   al settle  LAYER RUN --as landed|superseded|abandoned|shipped [--by RUN|COMMIT|PR-URL] [--note T] [--who NAME]
-             [--allow-no-commits]
+             [--allow-no-commits] [--keep-scratch]
                                    record that a finished run needs nothing more (agents/<id>/settlement.json);
                                    shipped: shipped to a pull request or a branch, not merged yet (--by says
-                                   which); `al runs` lists it as landed once git shows it
+                                   which); `al runs` lists it as landed once git shows it; its worktree and the
+                                   large copies under agents/<id>/scratch go (--keep-scratch keeps those)
   al integrate LAYER RUN|BRANCH [--model-set TIER] [--detach] [--preview] [--approve [--who NAME]] [--json]
                                    bring a handed-over run that could not merge onto its target branch with an
                                    agent: prepare, resolve the conflicts, the checks, the review, ship; the run is
@@ -4620,8 +4621,9 @@ def main(argv: list[str] | None = None) -> int:
                        "replaces), each with its reason and next action; --view shows the running, landed or settled "
                        "runs, or all. Whether a handed-over run's work landed on its target branch is read from git, "
                        "never fetched; --forge also asks the layer's forge about pull requests. "
-                       "`prune --landed --older-than DAYS` removes the worktrees, containers and local branches of "
-                       "landed or settled runs that ended more than DAYS ago, and keeps their records.")
+                       "`prune --landed --older-than DAYS` removes the worktrees, containers, local branches and "
+                       "large directory copies under agents/<id>/scratch of landed or settled runs that ended more "
+                       "than DAYS ago (the scratch copies also of runs pruned earlier), and keeps their records.")
     p.add_argument("layer", type=Path)
     p.add_argument("action", nargs="?", choices=("prune",), help="prune: remove what finished runs leave behind")
     p.add_argument("--view", choices=("needs-you", "running", "landed", "settled", "all"), default="needs-you")
@@ -4645,7 +4647,9 @@ def main(argv: list[str] | None = None) -> int:
                        description="Write LAYER's run RUN a settlement: landed, superseded, abandoned or shipped, "
                        "with the run or commit that did it and a note. shipped: shipped to a pull request or a "
                        "branch, not merged yet (--by is the pull request's URL or the commit); `al runs` lists it "
-                       "as landed once git shows it. Nothing else of the run is touched. Exit 0 written, 2 bad "
+                       "as landed once git shows it. The run's worktree goes, and so do the large directory copies "
+                       "under agents/<id>/scratch (listed in scratch/REMOVED.json) unless --keep-scratch; nothing "
+                       "else of the run is touched. Exit 0 written, 2 bad "
                        "use, 3 refused (the run is running, --by names neither a run nor a commit, or --as landed for a "
                        "run that made no commits), 4 no such run.")
     p.add_argument("layer", type=Path)
@@ -4659,6 +4663,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-no-commits", action="store_true",
                    help="settle as landed although the run made no commits of its own (a person's override; "
                         "recorded in the settlement)")
+    p.add_argument("--keep-scratch", action="store_true",
+                   help="keep the directory copies under agents/<id>/scratch (by default those over 100 MB, "
+                        "agents/settings/scratch.json maxDirMB, are removed)")
     p = sub.add_parser("integrate", help="bring a handed-over run onto its target branch with an agent: prepare, resolve, "
                        "checks, review, ship",
                        description="Bring LAYER's run RUN (a run id, or its branch) onto its target branch with an "
