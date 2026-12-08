@@ -30,8 +30,9 @@ def _options() -> list[dict]:
              "credentials": []}]
 
 
-def _layer(make_layer, test_cmd: str = "git --version") -> Path:
+def _layer(make_layer, test_cmd: str = "git --version", name: str = "test-layer") -> Path:
     return make_layer({
+        "name": name,
         "agents": [{"id": "mock", "kind": "mock", "scriptDir": "mock", "status": "stable", "timeout": 20}],
         "commands": [{"name": "plan", "template": "plan", "modelSet": "base", "output": "path"},
                      {"name": "review", "template": "review", "modelSet": "base", "output": "json"}],
@@ -114,7 +115,8 @@ def test_a_run_picks_up_a_changed_recipe_without_a_manual_step(make_layer, sandb
 
 
 def test_doctor_names_a_missing_command_and_fails(make_layer, sandbox_image, cleanup) -> None:
-    layer_dir = _layer(make_layer, "definitely-missing-tool --x")
+    name = f"lc{secrets.token_hex(3)}"
+    layer_dir = _layer(make_layer, "definitely-missing-tool --x", name=name)
     _recipe(layer_dir, sandbox_image, f"echo doctor-{secrets.token_hex(4)} > /tmp/recipe")
     layer = load(layer_dir)
     cleanup(layer)
@@ -130,7 +132,7 @@ def test_doctor_names_a_missing_command_and_fails(make_layer, sandbox_image, cle
     assert all(rows[name].status == "ok" for name in ("git", "init", "disk", "image")), table
     assert not list((layer_dir / "trees").iterdir())                     # the throwaway worktree is gone
     assert subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True
-                          ).stdout.count("al-test-layer-") == 0
+                          ).stdout.count(f"al-{name}-") == 0
 
 
 def test_preflight_stops_a_run_whose_image_lacks_a_command(make_layer, sandbox_image, cleanup) -> None:

@@ -114,3 +114,8 @@ def test_own_layer_declares_a_demo_recipe_and_no_scene() -> None:
     assert promotion["reviewVideo"] == "advisory"
     assert json.loads((LAYER / "agentic-layer.json").read_text())["demo"] == demo
     assert (ROOT / "tools" / "showcase" / "demo_site.py").is_file()       # what the recipe's #:start runs
+
+
+def test_own_layer_sends_batch_fix_runs_to_zte() -> None:
+    assert json.loads((LAYER / "agentic-layer.json").read_text())["testing"]["fixAdw"] == "zte"
+    assert json.loads(al("compile", LAYER).stdout)["testing"]["fixAdw"] == "zte"
