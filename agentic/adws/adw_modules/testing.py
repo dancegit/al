@@ -20,10 +20,22 @@ maps), when the cmd's miss rate is above `#:max-miss-percent`, or when more test
 than `#:max-targeted`. An empty selection runs smoke, else full: never nothing. Every decision
 says why (`CheckPlan.why`) and every result says what ran (`accounting`, `accounting_text`).
 
+A cmd may declare `#:full-fallback ci` (IR `fullFallback`, default `local`): a change that cannot be
+narrowed (an escalation, an unmapped path, more than `#:max-targeted` selected) then runs the
+changed and impacted tests (else its smoke form, else an `echo` note) and records the depth
+`deferred-to-ci`, leaving the full suite to the forge's CI. Only while green forge CI is required
+before the change reaches the final stage (`ci_gate`); a person's request for full (`--testing
+full`, `al testing --full-before-ship`) still runs the whole command.
+
+A full plan's time limit is the last measured full run on this host (`suites.json`) plus 50%,
+never below the cmd's `#:timeout`; without a measurement it is the configured value
+(`full_timeout`, `CheckPlan.limit` says which).
+
 Files under the layer directory (never committed):
 - agents/settings/testing.json      {"version": 1, "level": "light|standard|heavy"}
 - agents/<run>/testing-request.json {"depth": "full", "by", "at"}
-- agents/testing/suites.json        {CMD: {"seconds", "tests", "commit", "at"}} — the last passing full run
+- agents/testing/suites.json        {CMD: {"seconds", "tests", "commit", "at"}} — the last passing full run;
+                                    also sets a full run's time limit (its seconds + 50%)
 - agents/testing/misses.jsonl       one line per batch failure bisected to a run that passed below full
 - agents/testing/learned.json       {CMD: [{"files", "tests", "batch"}]} — what misses taught selection
 - agents/testing/batches.jsonl      written by batch.py; read here for miss rates
@@ -35,11 +47,13 @@ from __future__ import annotations
 
 import fnmatch
 import json
+import math
 import os
 import posixpath
+import shlex
 import statistics
 import tempfile
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -53,6 +67,8 @@ SETTING_FILE = Path("agents") / "settings" / "testing.json"
 TESTING_DIR = Path("agents") / "testing"
 REQUEST_FILE = "testing-request.json"
 MISS_WINDOW = 50          # newest targeted runs per cmd a miss rate is measured over
+FULL_TIMEOUT_MARGIN = 1.5  # a measured full run's time limit: its last duration + 50%
+DEFERRED = "deferred-to-ci"  # an outcome of planning (full-fallback ci), never a depth a person asks for
 TYPICAL_RUNS = 20         # newest runs typical minutes are measured over
 LOCKFILES = ("uv.lock", "poetry.lock", "Pipfile.lock", "requirements*.txt", "pyproject.toml", "package.json",
              "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.mod", "go.sum", "Cargo.toml", "Cargo.lock",
@@ -443,6 +459,7 @@ class CheckPlan:
     selection: selection.Selection | None = None
     units: str = "tests"                         # tests | test files | packages | files
     source: str = ""                             # where `asked` came from
+    limit: str = ""                              # the time limit and where it came from (full depth)
 
 
 def _root(layer: Any, state: Any, env_stack: Any) -> Path:
@@ -476,6 +493,42 @@ def _pct(value: float) -> str:
     return f"{value:.0f}" if abs(value - round(value)) < 0.05 else f"{value:.1f}"
 
 
+def full_timeout(layer: Any, cmd: dict[str, Any]) -> tuple[int, str]:
+    """A full run's time limit and where it came from: the last measured full run of `cmd` on
+    this host plus 50%, never below the configured `#:timeout`; else the configured value."""
+    configured = int(cmd.get("timeout", 1800))
+    name = _cmd_name(cmd)
+    try:
+        seconds = (suites(layer).get(name) or {}).get("seconds")
+        if seconds is not None and float(seconds) > 0:
+            limit = max(configured, math.ceil(float(seconds) * FULL_TIMEOUT_MARGIN))
+            if limit == configured:
+                return limit, (f"time limit {configured} s: the configured #:timeout covers the last full run "
+                               f"on this host ({_duration(seconds)}) plus 50%")
+            return limit, f"time limit {limit} s: the last full run on this host took {_duration(seconds)}, plus 50%"
+    except (OSError, ValueError, TypeError):
+        pass
+    return configured, (f"time limit {configured} s: the configured #:timeout (no full run of {name} "
+                        "has been measured on this host yet)")
+
+
+def ci_gate(layer: Any, state: Any) -> str:
+    """`""` when green forge CI is required before this run's change reaches the final stage, else
+    why not (`#:full-fallback ci` defers the full suite only then)."""
+    if not delivery.forge_remote(layer):
+        return "the layer has no github or forgejo forge"
+    try:
+        stage = delivery.route(layer, layer.adw(state.adw), str(getattr(state, "klass", "") or ""))
+    except Exception:  # noqa: BLE001 — no route: no stage before the final one guards the change
+        stage = None
+    if stage is None or not stage.next:
+        return "the run delivers into the final stage, which no forge CI gate guards"
+    if not any(((adw.get("promotion") or {}).get("checks") == "ci-required")
+               for adw in layer.ir.get("adws") or [] if isinstance(adw, dict)):
+        return "no promotion declares #:checks ci-required"
+    return ""
+
+
 def plan_check(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], phase: str, reference: str,
                tree: str) -> CheckPlan:
     """What one check runs now and why. `reference` is what the change is measured against (the
@@ -488,7 +541,8 @@ def plan_check(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], pha
         asked, source = run_depth(layer, state, phase)
 
     def full(why: str = "") -> CheckPlan:
-        return CheckPlan("full", asked, cmd, why, None, "tests", source)
+        limit, note = full_timeout(layer, cmd)
+        return CheckPlan("full", asked, {**cmd, "timeout": limit}, why, None, "tests", source, note)
 
     targeted_form, smoke_form = str(cmd.get("targeted") or ""), str(cmd.get("smoke") or "")
     if asked == "full":
@@ -496,15 +550,37 @@ def plan_check(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], pha
     if not targeted_form and not smoke_form:
         return full("no narrower form")
     pol = policy(layer)
+    defer = str(cmd.get("fullFallback") or "local") == "ci"
+    blocked = ci_gate(layer, state) if defer else ""
     changed = affected.changed(layer, state, env_stack, reference, tree) if reference and tree else None
     if not step.get("depth") and phase in ("check", "gate"):
         record = _run_testing(state)
         record["depth"], record["source"] = asked, source
+
+    def fallback(why: str) -> CheckPlan:
+        """A change that cannot be narrowed: full, or with `#:full-fallback ci` and a required forge
+        CI gate the changed and impacted tests, the full suite deferred to forge CI."""
+        if not defer:
+            return full(why)
+        if blocked:
+            return full(f"{why}; full-fallback ci not used: {blocked}")
+        if not targeted_form:
+            return full(why)
+        chosen = selection.select(layer, cmd, changed, root=_root(layer, state, env_stack), base=reference,
+                                  env_stack=env_stack, state=state)
+        units, count = _units(targeted_form, chosen)
+        if count == 0:
+            return CheckPlan(DEFERRED, asked, {**cmd, "run": smoke_form or (
+                "echo 'al: no test is selected for this change; the full suite is deferred to forge CI'")},
+                f"{why}; no test selected; the full suite is deferred to forge CI", chosen, units, source)
+        return CheckPlan(DEFERRED, asked, {**cmd, "run": selection.fill(targeted_form, chosen)},
+                         f"{why}; the full suite is deferred to forge CI", chosen, units, source)
+
     if changed is not None:
         reasons = escalation(layer, state, env_stack, changed, _numstat(state, env_stack, reference, tree), tree=tree)
         if reasons:
             _run_testing(state).setdefault("escalated", {})[name] = reasons
-            return full("escalated: " + "; ".join(reasons))
+            return fallback("escalated: " + "; ".join(reasons))
     rates = miss_rates(layer).get(name) or {}
     if rates.get("fallback"):
         return full(f"miss rate {_pct(float(rates['rate']))}% over the last {rates['targeted']} targeted runs "
@@ -524,15 +600,112 @@ def plan_check(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], pha
     chosen = selection.select(layer, cmd, changed, root=_root(layer, state, env_stack), base=reference,
                               env_stack=env_stack, state=state)
     if "unmapped" in (pol.get("escalateOn") or []) and chosen.unmapped:
-        return full(f"escalated: unmapped path {chosen.unmapped[0]}: no selection strategy maps it to a test")
+        return fallback(f"escalated: unmapped path {chosen.unmapped[0]}: no selection strategy maps it to a test")
     units, count = _units(targeted_form, chosen)
     limit = int(cmd.get("maxTargeted") or 200)
     if count > limit:
-        return full(f"{count} selected > max-targeted {limit}")
+        return fallback(f"{count} selected > max-targeted {limit}")
     if count == 0:
         return smoke("no test selected for a covered change")
     return CheckPlan("targeted", asked, {**cmd, "run": selection.fill(targeted_form, chosen)}, "", chosen, units,
                      source)
+
+
+# ---------------------------------------------------------------- data a sparse worktree leaves out
+
+def _not_materialised(root: Path, path: str, git: Any = None) -> bool:
+    """True only when `path` is absent from the worktree and git marks (some of) it skip-worktree:
+    a sparse profile left it out. A path missing for any other reason is not deferred."""
+    if (Path(root) / path).exists():
+        return False
+    try:
+        result = git(["ls-files", "-t", "--", path]) if git is not None else delivery._git(
+            Path(root), ["ls-files", "-t", "--", path])
+    except Exception:  # noqa: BLE001 — not known to be sparse: the test runs (and fails visibly)
+        return False
+    if result.returncode != 0:
+        return False
+    return any(line.startswith("S ") for line in (result.stdout or "").splitlines())
+
+
+def _with_excluded(plan: CheckPlan, why: str = "") -> CheckPlan:
+    command = {**plan.command, "run": str(plan.command.get("run", "")).replace("{excluded}", "")}
+    return replace(plan, command=command, why="; ".join(part for part in (plan.why, why) if part))
+
+
+def defer_missing_data(layer: Any, state: Any, env_stack: Any, plan: CheckPlan) -> CheckPlan:
+    """The plan with the tests whose declared data (`dataPaths`) this sparse worktree did not
+    materialise deferred to forge CI, only while green forge CI is required before ship (ci_gate).
+    Without a CI gate, or without a way to exclude a test from the form that runs, the test runs
+    and fails visibly, and `why` names the missing path: never a silent skip."""
+    command = plan.command
+    entries = [entry for entry in command.get("dataPaths") or [] if isinstance(entry, dict)]
+    if not entries:
+        return plan
+    root = _root(layer, state, env_stack)
+    worktree = str(getattr(state, "worktree", "") or "")
+    if getattr(env_stack, "sandbox", None) is not None or (worktree and Path(worktree) == root):
+        def git(args: list[str]) -> Any:
+            return delivery.tree_git(state, env_stack, args, step="checks")
+    else:
+        def git(args: list[str]) -> Any:
+            return delivery._git(root, args)
+    test_root = posixpath.normpath(str(command.get("testRoot") or "")).strip("/")
+    test_root = "" if test_root == "." else test_root
+    deferred: dict[str, list[str]] = {}
+    missing_by_glob: list[tuple[str, str]] = []
+    for entry in entries:
+        pattern = str(entry.get("tests") or "")
+        missing = [str(path) for path in entry.get("needs") or [] if _not_materialised(root, str(path), git)]
+        if not pattern or not missing:
+            continue
+        missing_by_glob += [(path, pattern) for path in missing]
+        for found in sorted(root.glob(pattern)):
+            if not found.is_file():
+                continue
+            relative = selection._relative(found.relative_to(root).as_posix(), test_root)
+            if relative is None:
+                continue
+            seen = deferred.setdefault(relative, [])
+            seen += [path for path in missing if path not in seen]
+    if not missing_by_glob:
+        return _with_excluded(plan)
+    absent = "; ".join(f"data path {path} is not in this sparse worktree (needed by {pattern})"
+                       for path, pattern in missing_by_glob)
+    blocked = ci_gate(layer, state)
+    if blocked:
+        return _with_excluded(plan, f"{absent}; not deferred: {blocked}")
+    if not deferred:
+        return _with_excluded(plan, f"{absent}; no test file matches")
+    run = str(command.get("run", ""))
+    chosen, units = plan.selection, plan.units
+    if plan.selection is not None:
+        kept = [test for test in plan.selection.tests if test.split("::", 1)[0] not in deferred]
+        dropped = [test for test in plan.selection.tests if test.split("::", 1)[0] in deferred]
+        if not dropped:
+            return _with_excluded(plan)
+        deferred = {test: paths for test, paths in deferred.items()
+                    if any(item.split("::", 1)[0] == test for item in dropped)}
+        chosen = replace(plan.selection, tests=kept)
+        targeted_form, smoke_form = str(command.get("targeted") or ""), str(command.get("smoke") or "")
+        units, count = _units(targeted_form, chosen)
+        if count == 0:
+            run = smoke_form.replace("{excluded}", "") or (
+                "echo 'al: every selected test needs data this sparse worktree does not have; "
+                "deferred to forge CI'")
+        else:
+            run = selection.fill(targeted_form, chosen)
+    else:
+        form = str(command.get("exclude") or "")
+        if not form or "{test}" not in form or "{excluded}" not in run:
+            return _with_excluded(plan, f"{absent}; not deferred: cmd has no #:exclude form with {{excluded}}")
+        run = run.replace("{excluded}", " ".join(form.replace("{test}", shlex.quote(test)) for test in deferred))
+    items = [{"test": test, "missing": paths} for test, paths in deferred.items()]
+    shown = [f"{item['test']} needs {', '.join(item['missing'])}" for item in items[:5]]
+    more = f" and {len(items) - 5} more" if len(items) > 5 else ""
+    why = f"{'; '.join(shown)}{more} (not materialised in this sparse worktree); deferred to forge CI"
+    return CheckPlan(DEFERRED, plan.asked, {**command, "run": run, "deferredData": items},
+                     "; ".join(part for part in (plan.why, why) if part), chosen, units, plan.source)
 
 
 # ---------------------------------------------------------------- accounting and suite timings
@@ -610,10 +783,12 @@ def accounting_text(acc: dict[str, Any] | None) -> str:
             body = f"ran {ran} tests"
             inner = "; ".join(item for item in ("full suite size not known yet", strategies) if item)
         else:
-            body = f"ran the {ran} selected {units}"
+            body = (f"ran the {ran} selected {units}" if ran is not None
+                    else "ran the form with the deferred tests excluded")
             inner = "; ".join(item for item in (strategies, f"the full suite has {total} tests" if total
                                                   else "full suite size not known yet") if item)
-        text = f"targeted: {body}" + (f" ({inner})" if inner else "")
+        head = (DEFERRED + (f" ({why})" if why else "")) if depth == DEFERRED else "targeted"
+        text = f"{head}: {body}" + (f" ({inner})" if inner else "")
     if acc.get("seconds") is not None:
         text += f": {_duration(float(acc['seconds']))}"
         if acc.get("full_seconds"):

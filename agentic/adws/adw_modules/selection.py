@@ -733,7 +733,8 @@ def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | 
 
 def fill(template: str, chosen: Selection) -> str:
     """The targeted form with `{tests}`, `{files}` and `{packages}` filled (shell-quoted, space
-    separated); Rust crates become `-p a -p b`, Go packages stay `./a ./b`."""
+    separated); Rust crates become `-p a -p b`, Go packages stay `./a ./b`. `{excluded}` becomes
+    empty (testing.defer_missing_data drops a deferred test from the selection instead)."""
     def joined(items: Iterable[str]) -> str:
         return " ".join(shlex.quote(item) for item in items)
 
@@ -744,4 +745,4 @@ def fill(template: str, chosen: Selection) -> str:
         else:
             packages += ["-p", shlex.quote(package)]
     return (str(template).replace("{tests}", joined(chosen.tests)).replace("{files}", joined(chosen.files))
-            .replace("{packages}", " ".join(packages)))
+            .replace("{packages}", " ".join(packages)).replace("{excluded}", ""))
