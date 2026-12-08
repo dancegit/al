@@ -88,6 +88,33 @@ def test_python_from_package_import_module(tmp_path, make_layer):
         "tests/test_core.py", "tests/test_rel.py", "tests/test_util.py"]  # a relative import counts too
 
 
+
+def test_python_file_loaders_and_sys_path_count_as_imports(tmp_path, make_layer):
+    """A test that loads a tool by file path (spec_from_file_location) or after putting its
+    directory on sys.path selects for a change to that tool; nothing is left unmapped."""
+    repo = tmp_path / "repo"
+    (repo / "tools").mkdir(parents=True)
+    (repo / "tests" / "tools").mkdir(parents=True)
+    (repo / "tools" / "al_gizmo.py").write_text("GIZMO = 1\n", encoding="utf-8")
+    (repo / "tools" / "al_widget.py").write_text("WIDGET = 2\n", encoding="utf-8")
+    (repo / "tests" / "tools" / "gizmo_host.py").write_text(
+        "import importlib.util\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n"
+        "spec = importlib.util.spec_from_file_location(\"al_gizmo\", ROOT / \"tools\" / \"al_gizmo.py\")\n"
+        "al_gizmo = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(al_gizmo)\n", encoding="utf-8")
+    (repo / "tests" / "tools" / "test_gizmo.py").write_text(
+        "from gizmo_host import al_gizmo\n\n\ndef test_gizmo():\n    assert al_gizmo.GIZMO == 1\n", encoding="utf-8")
+    (repo / "tests" / "tools" / "test_widget.py").write_text(
+        "import sys\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[2]\n"
+        "sys.path.insert(0, str(ROOT / \"tools\"))\nimport al_widget  # noqa: E402\n\n\n"
+        "def test_widget():\n    assert al_widget.WIDGET == 2\n", encoding="utf-8")
+    (repo / "tests" / "tools" / "test_other.py").write_text("def test_other():\n    pass\n", encoding="utf-8")
+    gizmo = _select(make_layer, repo, ["tools/al_gizmo.py"], covers=["tools", "tests"], select=["imports"])
+    assert "tests/tools/test_gizmo.py" in gizmo.tests and "tests/tools/test_other.py" not in gizmo.tests
+    assert gizmo.unmapped == []
+    widget = _select(make_layer, repo, ["tools/al_widget.py"], covers=["tools", "tests"], select=["imports"])
+    assert "tests/tools/test_widget.py" in widget.tests and "tests/tools/test_other.py" not in widget.tests
+    assert widget.unmapped == []
+
 def test_typescript_imports_relative_and_index(tmp_path, make_layer):
     repo = _repo(tmp_path, "typescript")
     (repo / "src" / "lib").mkdir()

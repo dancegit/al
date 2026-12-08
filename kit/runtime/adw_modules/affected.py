@@ -4,7 +4,9 @@ A codebase cmd says what it covers (`#:covers`), whether it runs for every chang
 whether a pass may be reused (`#:reuse`). This module decides, for one check at one moment, between
 
 - `run`: run the command;
-- `reuse`: the same command already passed in this run on a tree with exactly this content;
+- `reuse`: the same command already passed in this run on a tree with exactly this content; or, in
+  a recheck (a review round or a delivery's merge) of a `#:when-affected` step, the cmd's latest
+  pass of any depth, when no path it covers changed since the tree that pass ran on;
 - `not-affected`: affected checks were asked for (`#:when-affected #t` on the step, `#:require
   affected` at the gate) and no changed path is under what the command covers.
 
@@ -109,7 +111,7 @@ def workflow_checks(layer: Any, adw: dict[str, Any]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------- selection (pure)
 
 def select(checks: list[dict[str, Any]], changed: list[str] | None, *, layer_dir: str = "",
-           changes_layer: bool = False) -> dict[str, Any]:
+           changes_layer: bool = False, shared: bool = False) -> dict[str, Any]:
     """Which of `checks` a change of the paths `changed` needs:
     {"everything": why or "", "run": {name: why}, "skip": {name: why}}. First match wins:
 
@@ -117,7 +119,10 @@ def select(checks: list[dict[str, Any]], changed: list[str] | None, *, layer_dir
     2. a layer-change workflow, or a path under the layer directory → everything
     3. a path no check covers                                       → everything
     4. a path two or more `always #f` checks declare                → everything
-    5. otherwise: `always` checks, and checks whose `covers` matches a changed path."""
+    5. otherwise: `always` checks, and checks whose `covers` matches a changed path.
+
+    `shared=True` leaves rule 4 out: a recheck carrying an earlier pass forward asks only whether
+    the check's own covered paths changed."""
     def everything(why: str) -> dict[str, Any]:
         return {"everything": why, "run": {check["name"]: why for check in checks}, "skip": {}}
 
@@ -133,7 +138,7 @@ def select(checks: list[dict[str, Any]], changed: list[str] | None, *, layer_dir
     for path in changed:
         if not any(matches(path, check["covers"]) for check in checks):
             return everything(f"{path} is covered by no check")
-    for path in changed:
+    for path in ([] if shared else changed):
         selective = [check["name"] for check in checks if not check["always"] and matches(path, check["covers"])]
         if len(selective) > 1:
             return everything(f"{path} is declared by several checks ({', '.join(selective)})")
@@ -306,6 +311,9 @@ def record(state: Any, **entry: Any) -> dict[str, Any]:
                   "log": str(source.get("log", ""))} if source else None),
         "at": datetime.now(timezone.utc).isoformat(),
     }
+    # a pass carried forward from an earlier tree (a recheck) names the tree it ran on
+    if source and source.get("tree") and str(source["tree"]) != item["tree"]:
+        item["from"]["tree"] = str(source["tree"])
     # the depth and its accounting (testing.accounting), only where the run tracks depths: an
     # entry of a layer without (testing …) is exactly what it was before
     if entry.get("depth"):
@@ -366,6 +374,33 @@ def _selection(layer: Any, state: Any, env_stack: Any, name: str, reference: str
     return decision
 
 
+def _carried(layer: Any, state: Any, env_stack: Any, cmd: dict[str, Any], name: str,
+             current: str) -> Decision | None:
+    """In a recheck only: the cmd's latest pass (any depth, check or recheck phase), when no path
+    the cmd covers changed between the tree it passed on and `current`. Rule 4 of `select` ("declared
+    by several checks") is left out: what matters is whether this cmd's own paths changed. None when
+    the pass cannot be carried forward; the caller fills in the definition."""
+    if cmd.get("reuse", True) is False or cmd.get("always", True) is not False or not cmd.get("covers"):
+        return None
+    previous = next((entry for entry in reversed(_ledger(state)) if entry.get("check") == name
+                     and entry.get("outcome") == PASSED and entry.get("phase") in ("check", "recheck")), None)
+    if previous is None:
+        return None
+    since = str(previous.get("tree") or "")
+    if not since or not current or since == current:
+        return None
+    paths = changed(layer, state, env_stack, since, current)
+    if paths is None:
+        return None
+    selection = select(workflow_checks(layer, layer.adw(state.adw)), paths,
+                       layer_dir=str(getattr(layer, "in_repo_dir", "") or ""),
+                       changes_layer=bool(layer.changes_layer(state.adw)), shared=True)
+    if selection["everything"] or name not in selection["skip"]:
+        return None
+    return Decision(action=REUSE, tree=current, source=previous, reference=since, paths=list(paths)[:MAX_PATHS],
+                    paths_total=len(paths), why=f"nothing it covers changed since it passed on tree {since[:8]}")
+
+
 def reference(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], tree_hash: str = "",
               definition_hash: str | None = None) -> str:
     """What a check's change is measured against: the tree of the cmd's latest pass in this run
@@ -386,10 +421,12 @@ def reference(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], tree
 
 
 def decide(layer: Any, state: Any, env_stack: Any, step: dict[str, Any],
-           command: dict[str, Any] | None = None) -> Decision:
+           command: dict[str, Any] | None = None, *, phase: str = "check") -> Decision:
     """What a check step (or a review round's re-check of it) does now. `command` is the form the
     depth chose (testing.plan_check); its line is part of the definition, so a pass at one depth is
-    never reused for another."""
+    never reused for another on the same tree. In a recheck (`phase="recheck"`) of a
+    `#:when-affected` step that would run, the cmd's latest pass of any depth is carried forward
+    when nothing it covers changed since the tree it passed on (`_carried`)."""
     decision = Decision()
     try:
         cmd = layer.cmd(step["cmd"])
@@ -403,7 +440,13 @@ def decide(layer: Any, state: Any, env_stack: Any, step: dict[str, Any],
                 return decision
         if step.get("whenAffected"):
             since = reference(layer, state, env_stack, step, decision.tree, decision.definition)
-            return _selection(layer, state, env_stack, name, since, decision.tree, decision)
+            decision = _selection(layer, state, env_stack, name, since, decision.tree, decision)
+            if decision.action == RUN and phase == "recheck":
+                carried = _carried(layer, state, env_stack, cmd, name, decision.tree)
+                if carried is not None:
+                    carried.definition = decision.definition
+                    return carried
+            return decision
     except Exception as exc:  # noqa: BLE001 — a decision that cannot be made means "run the check"
         _warn(state, f"the decision for check {step.get('name')}", exc)
         decision.action, decision.source = RUN, None
@@ -451,13 +494,17 @@ def _depth_text(entry: dict[str, Any]) -> str:
 
 def summary_text(entry: dict[str, Any]) -> str:
     """One result in words: `passed`, `failed (exit N)`, `not affected (WHY; N paths compared)`,
-    `reused from STEP, same tree HASH8`. A result that carries its depth (a layer that declares
+    `reused from STEP, same tree HASH8`, or for a pass carried forward from an earlier tree
+    `reused from STEP, passed on tree HASH8; nothing it covers changed since (N paths compared)`. A result that carries its depth (a layer that declares
     (testing …)) adds it: `passed (targeted: ran 14 of 812 tests …)`, `passed (full)`."""
     outcome = str(entry.get("outcome") or "")
     if outcome == NOT_AFFECTED:
         return f"not affected ({entry.get('why') or 'no reason recorded'}; {int(entry.get('paths_total') or 0)} paths compared)"
     if outcome == REUSED:
         source = entry.get("from") or {}
+        if source.get("tree") and str(source["tree"]) != str(entry.get("tree") or ""):
+            return (f"reused from {source.get('step') or '?'}, passed on tree {str(source['tree'])[:8]}; "
+                    f"nothing it covers changed since ({int(entry.get('paths_total') or 0)} paths compared)")
         return f"reused from {source.get('step') or '?'}, same tree {str(entry.get('tree') or '')[:8]}"
     depth = _depth_text(entry)
     depth = f" ({depth})" if depth else ""
