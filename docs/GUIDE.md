@@ -1600,7 +1600,7 @@ as `ranOnFallback: "grok (opus usage limit)"` on the step record in `state.json`
 reads "ran on fallback model grok (opus usage limit)". A limit or any error on the Grok call stops
 the step as before, with no further hop. A layer without a `grok` agent behaves exactly as before:
 the Opus limit stops the run. This is an explicit exception to the Opus 5.5 floor, decided by the
-project owner (request 9747) and scoped to limit fallbacks in al's router
+project owner and scoped to limit fallbacks in al's router
 (`models.LIMIT_FALLBACK_AGENTS`); Grok is never selected by normal routing, and `FALLBACK_MODELS`
 still only maps Fable to Opus 5.5. Keys: al reads no key to make the call; it passes the
 environment to the grok agent's own command, which reads `XAI_API_KEY` from the environment or

@@ -1035,7 +1035,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
             if (limit and can_fall_back and choice.model in models.LIMIT_FALLBACK_AGENTS
                     and (grok := limit_fallback_agent(layer, choice.model)) is not None):
                 # an Opus 5.5 call refused at a limit goes on, once, to the layer's grok agent on its
-                # strongest tier (the owner's exception to the Opus 5.5 floor, request 9747); the
+                # strongest tier (the owner's exception to the Opus 5.5 floor); the
                 # refused call is still counted, and nothing is remembered for Opus
                 budget.add_cost(state, agent, totals.get("cost"), found["billing"])
                 try:
