@@ -178,3 +178,8 @@ def test_own_layer_unmappable_change_runs_full_and_says_why(tmp_path, monkeypatc
     plan = _plan(tmp_path, monkeypatch, "test-tools", ["tools/al"])
     assert plan.depth == "full"
     assert plan.why == "escalated: unmapped path tools/al: no selection strategy maps it to a test"
+
+
+def test_own_layer_sends_batch_fix_runs_to_zte() -> None:
+    assert json.loads((LAYER / "agentic-layer.json").read_text())["testing"]["fixAdw"] == "zte"
+    assert json.loads(al("compile", LAYER).stdout)["testing"]["fixAdw"] == "zte"

@@ -105,6 +105,8 @@ h3 { font-size: 13px; }
 .badge.bad { color: var(--failed); border-color: rgba(242, 85, 90, .45); background: rgba(242, 85, 90, .08); }
 .badge.good { color: var(--passed); border-color: rgba(63, 185, 80, .4); background: rgba(63, 185, 80, .08); }
 .badge.info { color: var(--accent); border-color: rgba(110, 168, 254, .4); background: rgba(110, 168, 254, .08); }
+/* the slot-wait and recheck lines in the run head (renderHead) are long: wrap inside the head's left column */
+.badge.queued-head, .badge.phase-head { white-space: normal; max-width: 100%; overflow-wrap: anywhere; }
 /* the delivery request's state (delivery_request.py): open, merged, closed */
 .badge.req-open { color: var(--accent); border-color: rgba(110, 168, 254, .4); background: rgba(110, 168, 254, .08); }
 .badge.req-merged { color: var(--passed); border-color: rgba(63, 185, 80, .4); background: rgba(63, 185, 80, .08); }
@@ -115,6 +117,9 @@ h3 { font-size: 13px; }
 .discipline.good { color: var(--passed); border-color: rgba(63, 185, 80, .4); background: rgba(63, 185, 80, .08); }
 .discipline.warn { color: var(--waiting); border-color: rgba(214, 162, 58, .45); background: rgba(214, 162, 58, .08); }
 .bash-limit { margin: 4px 0 8px; font-size: 12px; color: var(--text-2); }
+.step-queued { margin: 6px 0 8px; font-size: 12px; color: var(--waiting); }
+.step-phase { margin: 6px 0 8px; font-size: 12px; color: var(--text-2); }
+.step-note { margin: 6px 0 8px; font-size: 12px; color: var(--text-2); }
 .sev-blocker { color: var(--failed); } .sev-tech_debt { color: var(--waiting); } .sev-skippable { color: var(--dim); }
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 
@@ -138,6 +143,8 @@ h3 { font-size: 13px; }
 .run-card .doing { display: flex; gap: 8px; align-items: baseline; min-width: 0; font-family: var(--mono); font-size: 12px; }
 .run-card .doing .step { color: var(--running); flex: none; }
 .run-card .doing .action { color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* a queued or phase line (phaseLine → .queued-text) is shown whole, holders and elapsed time included */
+.run-card .doing .action:has(.queued-text) { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 .run-card .facts { display: flex; gap: 14px; color: var(--text-2); font-size: 12px; align-items: center; flex-wrap: wrap; }
 .run-card .facts b { color: var(--text); font-weight: 600; }
 .run-card .container { color: var(--dim); font-size: 12px; font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

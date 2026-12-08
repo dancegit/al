@@ -11,6 +11,7 @@ import io
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -272,6 +273,35 @@ def test_no_culprit_commit_without_run(make_layer, tmp_path, spawned):
     assert batch.broken_by(ir.load(layer)) == {}
     (fix_argv,) = spawned.others()
     assert f"commit {commit[:12]} (no run)" in Path(_arg(fix_argv, "--prompt-file")).read_text()
+
+
+def test_bisect_reports_environmental_when_the_parent_fails_too(make_layer, tmp_path, spawned):
+    layer, _app, _counter = make_shop_layer(make_layer, tmp_path, testing={"batchEvery": 0})
+    marker = tmp_path / "host-broken"
+    change(layer, "a9100001", {"tests/test_host.py": f"import os\n\n\ndef test_host():\n"
+                                                     f"    assert not os.path.exists({str(marker)!r})\n"})
+    code, out = _run_batch(layer, None, "b9100001")
+    assert code == 0, out
+    marker.write_text("x")                                         # the host changes, not the code
+    change(layer, "a9100002", _new_test(2))                        # its targeted check passes
+    code, out = _run_batch(layer, None, "b9100002")
+    assert code == 1, out
+    state = state_of(layer, "b9100002")
+    assert "culprit" not in state["batch"]
+    assert state["batch"]["culprits"]["unit"]["why"].startswith("environmental: fails at the parent too")
+    assert "environmental" in out
+    assert batch.broken_by(ir.load(layer)) == {}
+    assert testing.misses(ir.load(layer)) == []
+    assert _ledger(layer)[-1].get("culprit", "") == ""                 # the ledger leaves an empty culprit out
+
+
+def test_fix_adw_takes_a_workflow_that_accepts_any_class():
+    adws = [{"name": "promote", "promotion": {"x": 1}, "classes": []}, {"name": "plan-build", "classes": []},
+            {"name": "zte", "classes": []}]
+    assert batch._fix_adw(SimpleNamespace(ir={"testing": {"fixAdw": ""}, "adws": adws})) == "plan-build"
+    explicit = [*adws, {"name": "fix", "classes": ["bug"]}]
+    assert batch._fix_adw(SimpleNamespace(ir={"testing": {"fixAdw": ""}, "adws": explicit})) == "fix"
+    assert batch._fix_adw(SimpleNamespace(ir={"testing": {"fixAdw": "zte"}, "adws": explicit})) == "zte"
 
 
 def test_batch_on_trunk_default_branch(make_layer, tmp_path, spawned):

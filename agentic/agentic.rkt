@@ -167,7 +167,8 @@
   ;; Per run: the checks a change affects; test-tools and the dashboard checks run the tests the change
   ;; concerns (#:targeted, #:smoke when nothing they cover changed), the other cmds run in full.
   ;; Per batch and per promotion: the full suites on the integration head, after 5 landed changes or 24 hours.
-  (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)))
+  ;; A red batch opens a fix run in zte (every workflow here takes any class).
+  (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)) #:fix-adw zte)
 
   ;; the demo video of a promotion: generated per run by `al demo` (the scenes are not written here)
   (demo #:require #f
