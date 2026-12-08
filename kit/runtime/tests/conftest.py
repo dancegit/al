@@ -88,6 +88,21 @@ def privacy_gate_passes(monkeypatch, tmp_path_factory):
     monkeypatch.setenv("AL_PRIVATE_DENYLIST", str(privacy_fixtures.denylist(directory, privacy_fixtures.NEVER_MATCHES)))
 
 
+@pytest.fixture(autouse=True)
+def fixture_push_identities(monkeypatch):
+    """The identity guard (adw_modules/identity_guard.py) runs before every push; this is the test-only
+    allowlist (identity_guard.DEFAULT replaced, no environment variable) that accepts the fixture
+    identities the tests commit with: `…@example.org`/`…@example.com`, `…@localhost`, `t@t`.
+    test_identity_guard.py overrides this fixture so the shipped defaults apply there."""
+    from adw_modules import identity_guard
+
+    monkeypatch.setattr(identity_guard, "DEFAULT", (
+        r"^[^@\s]+@([A-Za-z0-9-]+\.)*example(\.(com|org|invalid))?$",
+        r"^[^@\s]+@localhost$",
+        r"^[a-z]@[a-z]$",
+    ))
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _al_labelled_podman():
     """Every image and container this session's tests make is labelled al.test (a podman shim first on
