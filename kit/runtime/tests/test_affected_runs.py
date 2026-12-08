@@ -328,6 +328,41 @@ def test_review_round_records_the_pass_it_carries(make_layer, app_repo, tmp_path
     assert "carried" not in state["checks"]["suite-b"]   # it never passed, so it carries nothing
 
 
+
+def test_recheck_reuses_an_untouched_suite_and_the_gate_keeps_its_rule(make_layer, app_repo, tmp_path):
+    """A round whose patch touches engine only: the recheck of panel-suite carries its pass forward
+    (recorded as reused, with the tree it passed on), although engine/e2.txt is declared by several
+    checks. The gate is unchanged: measured from the base, rule 4 runs panel-suite there."""
+    counter = tmp_path / "ran.log"
+    names = ["engine-suite", "panel-suite", "wide-suite"]
+    layer = _layer(make_layer, tmp_path, app_repo, review={"requireChecks": names},
+                   commands=[_cmd(counter, "engine-suite", ["engine"]), _cmd(counter, "panel-suite", ["panel"]),
+                             _cmd(counter, "wide-suite", ["engine", "panel"])],
+                   steps=[{"name": "plan", "kind": "run", "command": "plan"},
+                          {"name": "build", "kind": "run", "command": "build"},
+                          *(_check(name) for name in names),
+                          {"name": "commit", "kind": "run", "command": "commit"},
+                          {"name": "review", "kind": "review", "patch": "patch", "implement": "implement"},
+                          {"name": "ship", "kind": "ship"}])
+    _build(layer, {"panel/p.txt": "p\n", "engine/e.txt": "e\n"})
+    _script(layer, "review-1", {"output": json.dumps(REFUSED)})
+    _script(layer, "review-2-1", {"output": json.dumps(APPROVED)})
+    _script(layer, "implement-1", {"files": {"engine/e2.txt": "e2\n"}, "commit": True})
+    assert main("zte", layer, ["Change engine and panel", "--adw-id", "afec0027"]) == 0
+    state = _state(layer, "afec0027")
+    (panel_check,) = _ledger(state, check="panel-suite", phase="check")
+    (panel_recheck,) = _ledger(state, check="panel-suite", phase="recheck")
+    assert panel_check["outcome"] == "passed"
+    assert panel_recheck["outcome"] == "reused" and panel_recheck["from"]["tree"] == panel_check["tree"]
+    assert panel_recheck["tree"] != panel_check["tree"] and panel_recheck["paths"] == ["engine/e2.txt"]
+    for name in ("engine-suite", "wide-suite"):
+        (recheck,) = _ledger(state, check=name, phase="recheck")
+        assert recheck["outcome"] == "passed"
+    gate = {e["check"]: e["outcome"] for e in _ledger(state, phase="gate")}
+    assert gate["panel-suite"] == "passed"   # the gate ran it: its rule is unchanged
+    assert _ran(tmp_path) == ["engine-suite", "panel-suite", "wide-suite", "engine-suite", "wide-suite", "panel-suite"]
+    assert state["ship"]["shipped"] is True
+
 def test_review_round_reruns_only_what_the_patch_touched(make_layer, app_repo, tmp_path):
     layer = _layer(make_layer, tmp_path, app_repo)
     _build(layer, {"a/x.txt": "x\n"})

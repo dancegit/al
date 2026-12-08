@@ -6,9 +6,12 @@ found (`#:select`, default `(changed-tests imports)`). The strategies, tried in 
 
 - `changed-tests` (always first, listed or not): test files the change added or modified;
 - `path-map`: `#:path-map` pairs, `{name}` = one file name without extension, `{dir}` = directories;
-- `imports`: tests that import a changed file, transitively: Python (`ast`), JavaScript/TypeScript
-  (relative specifiers), Go (packages, `./dir`) and Rust (crates of a workspace, `-p name`); any
-  other language contributes nothing;
+- `imports`: tests that import a changed file, transitively: Python (`ast`; a file loaded with
+  `importlib.util.spec_from_file_location(NAME, PATH)` counts as imported, and a directory added
+  with `sys.path.insert(_, PATH)` / `sys.path.append(PATH)` is searched by that file's absolute
+  imports, PATH matched by its trailing literal parts), JavaScript/TypeScript (relative
+  specifiers), Go (packages, `./dir`) and Rust (crates of a workspace, `-p name`); any other
+  language contributes nothing;
 - `coverage`: the map a passing full run recorded (coverage_map.py); a file changed since the map's
   commit is unknown to it;
 - `command`: the codebase's own selector (`#:select-cmd`), one test per output line;
@@ -208,14 +211,101 @@ def _module_file(known: set[str], base: str, dotted: str) -> str:
     return ""
 
 
-def _python_imports(source: str, path: str, known: set[str], roots: list[str]) -> set[str]:
+def _call_name(func: ast.AST) -> str:
+    """The dotted name of a call's function (`os.path.join`), "" for anything else."""
+    parts: list[str] = []
+    while isinstance(func, ast.Attribute):
+        parts.append(func.attr)
+        func = func.value
+    if not isinstance(func, ast.Name):
+        return ""
+    parts.append(func.id)
+    return ".".join(reversed(parts))
+
+
+def _literal_parts(node: ast.AST) -> tuple[list[str], bool]:
+    """The trailing run of string constants of a path expression, and whether the whole
+    expression is constant. A Name, Attribute or other call result resets the run."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value], True
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        return _join_parts([node.left, node.right])
+    if isinstance(node, ast.Call) and not node.keywords:
+        name = _call_name(node.func)
+        if name in ("str", "Path", "pathlib.Path", "PurePath", "pathlib.PurePath", "PurePosixPath",
+                    "pathlib.PurePosixPath") and len(node.args) == 1:
+            return _literal_parts(node.args[0])
+        if name in ("os.path.join", "posixpath.join", "path.join") and node.args:
+            return _join_parts(node.args)
+    return [], False
+
+
+def _join_parts(nodes: list[ast.AST]) -> tuple[list[str], bool]:
+    parts: list[str] = []
+    pure = True
+    for item in nodes:
+        item_parts, item_pure = _literal_parts(item)
+        if item_pure:
+            parts += item_parts
+        else:
+            parts, pure = item_parts, False
+    return parts, pure
+
+
+def _literal_suffix(node: ast.AST) -> str:
+    """The trailing string constants of a path expression joined with `/`:
+    `ROOT / "tools" / "al_deploy.py"` gives `tools/al_deploy.py`; "" when no constant trails."""
+    pieces = [piece for part in _literal_parts(node)[0] for piece in part.split("/") if piece not in ("", ".")]
+    return "/".join(pieces)
+
+
+def _ending_in(candidates: Iterable[str], suffix: str) -> list[str]:
+    return sorted(item for item in candidates if item == suffix or item.endswith("/" + suffix))
+
+
+def _known_dirs(known: set[str]) -> set[str]:
+    dirs: set[str] = set()
+    for path in known:
+        directory = posixpath.dirname(path)
+        while directory and directory not in dirs:
+            dirs.add(directory)
+            directory = posixpath.dirname(directory)
+    return dirs
+
+
+def _python_loaders(tree: ast.AST, known: set[str], dirs: Any) -> tuple[set[str], list[str]]:
+    """Files loaded with spec_from_file_location, and directories put on sys.path."""
+    loaded: set[str] = set()
+    extra: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = _call_name(node.func)
+        if name.split(".")[-1] == "spec_from_file_location":
+            location = node.args[1] if len(node.args) > 1 else next(
+                (keyword.value for keyword in node.keywords if keyword.arg == "location"), None)
+            suffix = _literal_suffix(location) if location is not None else ""
+            if suffix:
+                loaded.update(_ending_in(known, suffix))
+        elif name in ("sys.path.insert", "sys.path.append"):
+            target = node.args[1] if name.endswith("insert") and len(node.args) > 1 else (
+                node.args[0] if name.endswith("append") and node.args else None)
+            suffix = _literal_suffix(target) if target is not None else ""
+            if suffix:
+                extra += _ending_in(dirs(), suffix)
+    return loaded, extra
+
+
+def _python_imports(source: str, path: str, known: set[str], roots: list[str],
+                    dirs: Any = None) -> set[str]:
     try:
         tree = ast.parse(source, filename=path)
     except (SyntaxError, ValueError):
         return set()
     here = posixpath.dirname(path)
-    bases = list(dict.fromkeys([*roots, here]))
-    result: set[str] = set()
+    loaded, extra = _python_loaders(tree, known, dirs or (lambda: _known_dirs(known)))
+    bases = list(dict.fromkeys([*roots, here, *extra]))
+    result: set[str] = set(loaded)
 
     def absolute(dotted: str, with_parents: bool = True) -> str:
         for base in bases:
@@ -270,7 +360,14 @@ def _python_graph(root: Path, cmd: dict[str, Any], changed: list[str], layer: An
         found.notes.append(_limit_note("Python"))
     known = set(files)
     roots = _python_roots(files, str(cmd.get("testRoot") or ""))
-    edges = {path: _python_imports(_read(root, path), path, known, roots) for path in files}
+    dirs_cache: list[set[str]] = []
+
+    def dirs() -> set[str]:
+        if not dirs_cache:
+            dirs_cache.append(_known_dirs(known))
+        return dirs_cache[0]
+
+    edges = {path: _python_imports(_read(root, path), path, known, roots, dirs) for path in files}
     _tests_reaching(edges, changed, layer, found)
 
 

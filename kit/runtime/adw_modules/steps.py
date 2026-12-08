@@ -340,8 +340,12 @@ def _decision_text(name: str, decision: Any, entry: dict[str, Any]) -> str:
     lines = [f"al: check {name} not run: {affected.summary_text(entry)}"]
     if decision.action == affected.REUSE:
         source = decision.source or {}
-        lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on the same tree; "
-                     f"log {source.get('log')}")
+        if source.get("tree") and str(source["tree"]) != str(decision.tree or ""):
+            lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on tree {source['tree']}; "
+                         f"nothing it covers changed since; log {source.get('log')}")
+        else:
+            lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on the same tree; "
+                         f"log {source.get('log')}")
     else:
         lines.append(f"al: compared with {decision.reference or '(unknown)'}")
     lines.append(f"al: tree {decision.tree or '(unknown)'}")
@@ -591,7 +595,7 @@ def run_check_with_resolve(layer: Any, state: Any, step: dict[str, Any], env_sta
     for attempt in range(retries + 1):
         # the depth first: the form it chooses is part of the definition affected.decide compares
         plan = plan_for(layer, state, env_stack, step, phase)
-        decision = affected.decide(layer, state, env_stack, step, command=plan.command)
+        decision = affected.decide(layer, state, env_stack, step, command=plan.command, phase=phase)
         if decision.action != affected.RUN:
             entry = _decided(layer, state, step, decision, phase)
             print(f"[adw {state.adw_id}] check {name} not run: {affected.summary_text(entry)}")

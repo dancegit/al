@@ -4086,8 +4086,9 @@ def _worktree_dir(layer_ir: dict[str, Any]) -> str:
 
 
 def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, repo: Path | None) -> tuple[str, str]:
-    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else (its branch,
-    agents/<id> and artefacts/<id> stay): `git worktree remove --force`; when git refuses, the directory
+    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else here (its branch,
+    agents/<id> and artefacts/<id> stay; the large copies under agents/<id>/scratch go by release_scratch,
+    called after it): `git worktree remove --force`; when git refuses, the directory
     itself and then `git worktree prune`. The twin of the runtime's adw_modules/diskuse.py
     release_worktree (keep the two alike) → (the removed path relative to the layer, ""), ("", "")
     without a worktree, ("", why) when it is still there."""
@@ -4109,6 +4110,180 @@ def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, rep
     if tree.exists() or tree.is_symlink():
         return "", (errors[0] if errors else f"{relative} could not be removed")
     return relative, ""
+
+
+SCRATCH_SETTING_FILE = "agents/settings/scratch.json"   # the layer's local setting, never committed: {"version": 1, "maxDirMB": N}
+SCRATCH_MAX_DIR_MB = 100                                # a directory under scratch/ over this many MB is a copy that goes
+SCRATCH_RECORD = "REMOVED.json"                         # agents/<id>/scratch/REMOVED.json: what went, and what was kept
+SCRATCH_KEPT_DIRS = ("keep", "stray", "left-out")       # al's own directories under scratch/, never removed
+
+
+def scratch_threshold(layer_dir: Path) -> int:
+    """The size in bytes over which a directory under agents/<id>/scratch is removed when its run is
+    settled or pruned: maxDirMB of agents/settings/scratch.json, SCRATCH_MAX_DIR_MB without the file.
+    ValueError (one line with a hint) for a file that is not JSON or a maxDirMB that is not a positive int."""
+    path = Path(layer_dir) / SCRATCH_SETTING_FILE
+    hint = "fix or remove it"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return SCRATCH_MAX_DIR_MB << 20
+    except OSError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: cannot read it ({exc.strerror}); {hint}") from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: not JSON; {hint}") from exc
+    mb = data.get("maxDirMB") if isinstance(data, dict) else None
+    if not isinstance(mb, int) or isinstance(mb, bool) or mb <= 0:
+        raise ValueError(f'{SCRATCH_SETTING_FILE}: expected {{"version": 1, "maxDirMB": N}} with N a positive integer; {hint}')
+    return mb << 20
+
+
+def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
+    """Walk `path` without following a symlink → (apparent bytes of its regular files, entries, why it
+    must stay: another filesystem inside, a .git directory, or a .git file whose gitdir exists; "" otherwise).
+    The walk records the first why and goes on measuring, never entering a .git directory or another filesystem."""
+    root = Path(path)
+    total = files = 0
+    why = ""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            rel = os.path.relpath(entry.path, root)
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != device:
+                why = why or f"crosses a filesystem boundary at {rel}"
+                continue                       # neither counted nor entered
+            is_dir = entry.is_dir(follow_symlinks=False)
+            if not is_dir:
+                files += 1                     # a symlink counts, and is never followed
+            if entry.is_symlink():
+                continue
+            if is_dir:
+                if entry.name == ".git":
+                    why = why or f"contains a .git directory ({rel})"
+                    continue                   # never entered
+                stack.append(Path(entry.path))
+                continue
+            if entry.is_file(follow_symlinks=False):
+                total += st.st_size
+                if entry.name == ".git":
+                    text = read_text(Path(entry.path), cap=4096).strip()
+                    if text.startswith("gitdir:"):
+                        target = Path(text[len("gitdir:"):].strip())
+                        target = target if target.is_absolute() else Path(current) / target
+                        if target.exists():
+                            why = why or f"a registered git worktree (gitdir {target})"
+    return total, files, why
+
+
+def _registered_worktrees(repo: Path | None) -> list[Path]:
+    """The resolved worktree paths `git worktree list` gives for `repo`, [] without one."""
+    if repo is None:
+        return []
+    out = safe_git(repo, "worktree", "list", "--porcelain", timeout=WORKTREE_GIT_TIMEOUT)
+    paths: list[Path] = []
+    for line in (out or "").splitlines():
+        if line.startswith("worktree "):
+            with contextlib.suppress(OSError, RuntimeError):
+                paths.append(Path(line[len("worktree "):]).resolve())
+    return paths
+
+
+def release_scratch(layer_dir: Path, run_id: str, repo: Path | None = None, *, dry_run: bool = False,
+                    by: str = "") -> dict[str, Any]:
+    """A settled or pruned run gives back the large directory copies directly under agents/<id>/scratch
+    (an agent's copy of the tree or a baseline checkout): each directory over scratch_threshold goes,
+    listed in scratch/REMOVED.json. Kept: the files directly under scratch/, keep/, stray/ and left-out/,
+    a directory at or under the threshold, and one that is or holds a live git worktree, holds a .git
+    directory or crosses a filesystem boundary (listed as kept, with why). A symlink is never followed and
+    nothing outside scratch/ is touched. `dry_run` measures only. → {removed, kept, bytes, files, error}."""
+    result: dict[str, Any] = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": ""}
+    if not RUN_ID.match(run_id or ""):
+        result["error"] = "not a run id"
+        return result
+    scratch = Path(layer_dir) / "agents" / run_id / "scratch"
+    if scratch.is_symlink() or not scratch.is_dir():
+        return result
+    try:
+        threshold = scratch_threshold(layer_dir)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+    device = scratch.lstat().st_dev
+    worktrees: list[Path] | None = None
+    with os.scandir(scratch) as listing:
+        entries = sorted(listing, key=lambda e: e.name)
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False) or entry.name in SCRATCH_KEPT_DIRS:
+            continue
+        size, files, why = _scratch_measure(Path(entry.path), device)
+        if size <= threshold:
+            continue
+        if not why:
+            if worktrees is None:
+                worktrees = _registered_worktrees(repo)
+            here = Path(entry.path).resolve()
+            hit = next((w for w in worktrees if w == here or here in w.parents), None)
+            if hit is not None:
+                why = f"a registered git worktree ({hit})"
+        item: dict[str, Any] = {"name": entry.name, "bytes": size, "files": files}
+        if why:
+            result["kept"].append({**item, "why": why})
+            continue
+        if not dry_run:
+            assert Path(entry.path).parent == scratch
+            try:
+                shutil.rmtree(entry.path)
+            except OSError as exc:
+                result["kept"].append({**item, "why": f"could not be removed: {exc.strerror or exc}"})
+                continue
+        result["removed"].append(item)
+        result["bytes"] += size
+        result["files"] += files
+    if not dry_run and (result["removed"] or result["kept"]):
+        path = scratch / SCRATCH_RECORD
+        earlier = read_json(path)
+        earlier_removed = earlier.get("removed") if isinstance(earlier, dict) else None
+        stamp = utc_stamp()
+        record = {"version": 1,
+                  "removed": (earlier_removed if isinstance(earlier_removed, list) else [])
+                  + [{**r, "at": stamp, "by": by} for r in result["removed"]],
+                  "kept": result["kept"]}
+        _write_record(path, record)
+    return result
+
+
+def scratch_lines(result: dict[str, Any], run_id: str, dry_run: bool = False) -> list[str]:
+    """The lines `al settle` and `al runs … prune` print for a release_scratch result."""
+    def mb(n: int) -> str:
+        return f"{n / 2**20:.1f} MB"
+    base = f"agents/{run_id}/scratch"
+    lines: list[str] = []
+    removed = result.get("removed") or []
+    if removed:
+        n = len(removed)
+        noun = "copy" if n == 1 else "copies"
+        names = ", ".join(r["name"] for r in removed)
+        head = f"would remove {n} scratch {noun}" if dry_run else f"removed {n} scratch {noun}"
+        line = f"{head} ({mb(result.get('bytes', 0))}, {result.get('files', 0)} files) from {base}: {names}"
+        if not dry_run:
+            line += f"; listed in {base}/{SCRATCH_RECORD}"
+        lines.append(line)
+    for kept in result.get("kept") or []:
+        lines.append(f"kept {base}/{kept['name']} ({mb(kept['bytes'])}): {kept['why']}")
+    if result.get("error"):
+        lines.append(f"kept {base}: {result['error']}")
+    return lines
 
 
 def remove_settlement(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
@@ -5293,12 +5468,18 @@ def event_spans(events: list[dict[str, Any]]) -> dict[str, Any]:
                           **view})
         elif kind == "slot.wait":
             key = (str(event.get("pool") or ""), str(event.get("who") or ""))
-            open_waits[key] = {"pool": key[0], "who": key[1], "start": at, "end": None, "step": current}
+            limit = event.get("limit")
+            open_waits[key] = {"pool": key[0], "who": key[1], "start": at, "end": None, "step": current,
+                               "limit": int(limit) if isinstance(limit, (int, float)) and not isinstance(limit, bool)
+                               else 0, "waited": None}
         elif kind == "slot.acquire":
             key = (str(event.get("pool") or ""), str(event.get("who") or ""))
             if key in open_waits:
                 wait = open_waits.pop(key)
                 wait["end"] = at
+                waited = event.get("waited")
+                wait["waited"] = (float(waited) if isinstance(waited, (int, float)) and not isinstance(waited, bool)
+                                  else at - wait["start"])
                 waits.append(wait)
         elif kind == "script.event":
             entry = inner_entry(event)
@@ -5768,6 +5949,23 @@ class RunModel:
         waiting = facts["waiting"] if data["running"] else ""
         if spans is not None:
             waiting = next((w["pool"] for w in spans["waits"] if w["end"] is None), "") if data["running"] else ""
+        # merging new base commits before review, then re-running the checks
+        phase = freshen_phase(data, state, self.layer.path)
+        # a step waiting for a slot: which slot, who holds it (agents/.slots), since when. A re-check
+        # waiting for a check slot is told by the phase, check by check.
+        rechecks = {c["name"] for c in (phase or {}).get("checks") or [] if c["state"] == "waiting"}
+        queued = None
+        wait = (next((w for w in reversed(spans["waits"]) if w["end"] is None), None)
+                if data["running"] and spans is not None else None)
+        if wait is not None and not (wait["pool"] == "checks"
+                                     and any(wait["who"].endswith(f" check {name}") for name in rechecks)):
+            holders = slot_holders(self.layer.path, wait["pool"], wait["limit"])
+            queued = {"pool": wait["pool"], "limit": wait["limit"], "step": wait["step"], "holders": holders,
+                      "since": wait["start"], "text": queued_text(wait["pool"], wait["limit"], holders)}
+        if current is not None and queued is not None:
+            current.update(action=queued["text"], since=queued["since"])
+        elif current is not None and phase is not None:
+            current.update(action=phase["text"], since=phase["since"])
         ship = state.get("ship") or {}
         review = state.get("review") or {}
         verdict = review.get("verdict") or {}
@@ -5824,9 +6022,11 @@ class RunModel:
             "cost": round(sum(costs), 6) if costs else None,
             "cost_partial": any(a["status"] == "running" and a["kind"] == "claude" for a in agents),
             "tokens": tokens, "turns": turns,
-            "steps": [{"name": name, "kind": data["kinds"].get(name, ""),
-                       "status": step_status(data, name)} for name in data["steps"]],
-            "current": current, "waiting": waiting, "container": container, "ports": state.get("ports") or [],
+            "steps": [{"name": name, "kind": data["kinds"].get(name, ""), "status": step_status(data, name),
+                       **({"note": "not started: rechecking first"} if phase and name == phase["before"] else {})}
+                      for name in data["steps"]],
+            "current": current, "waiting": waiting, "queued": queued, "phase": phase,
+            "container": container, "ports": state.get("ports") or [],
             "outcome": {"ship": ship.get("action", ""), "shipped": ship.get("shipped"), "target": ship.get("target", ""),
                         "url": str(ship.get("url") or (ship.get("pr").get("url", "") if isinstance(ship.get("pr"), dict) else "")),
                         "review": verdict.get("success") if verdict else None, "rounds": len(review.get("rounds") or []),
@@ -6068,10 +6268,13 @@ class RunModel:
                 runs_pool = wait["pool"] == "runs"
                 end = wait["end"] if wait["end"] is not None else (None if data["running"] else data["run_end"])
                 first_runs = runs_pool and not any(b["id"] == "wait:runs" for b in bars)
+                words = SLOT_WORDS.get(wait["pool"], f"a {wait['pool']} slot")
+                label = (f"waited {_duration_words(wait['waited'])} for {words}" if wait.get("waited") is not None
+                         else f"waiting for {words}")
                 bars.append({"id": "wait:runs" if first_runs else f"wait:{wait['pool']}:{index}",
                              "step": "" if runs_pool else wait["step"], "level": 0 if runs_pool else 1, "kind": "wait",
-                             "label": f"waiting for a {wait['pool']} slot", "start": wait["start"], "end": end,
-                             "status": "waiting" if end is None else "done"})
+                             "label": label, "start": wait["start"], "end": end,
+                             "status": "waiting" if end is None else "done", "waited": wait.get("waited")})
                 wait_time += (end or now) - wait["start"]
             # what the agent CLI said about subscription usage, a limit stop, a wait for a reset
             for index, entry in enumerate(data["spans"]["limits"]):
@@ -6224,6 +6427,24 @@ class RunModel:
                                for e in entries]
             script["usage"] = inner_usage(entries)
         runlog_tail =read_text(self.files.dir / "run.log", cap=2_000_000).splitlines()[-400:]
+        steps_detail = {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
+                               "status": step_status(data, name), "started": parse_time(r.get("started")),
+                               "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
+                               "fallback": fallback_view(r),
+                               "bash_limit": bash_limit_view(r),
+                               "skipped": _state_skipped(state, name),
+                               "outcome": _state_outcome(state, name)[0],
+                               "why": short(_state_outcome(state, name)[1])}
+                        for name, r in records.items()}
+        # the step waiting for a slot, the freshen step's re-checks, the review that waits for them
+        queued, phase = summary.get("queued"), summary.get("phase")
+        if queued and queued["step"] in steps_detail:
+            steps_detail[queued["step"]]["queued"] = {"text": queued["text"], "since": queued["since"]}
+        if phase:
+            if phase["before"]:
+                steps_detail.setdefault(phase["before"], {"status": "pending"})["note"] = "not started: rechecking first"
+            if phase["step"] in steps_detail:
+                steps_detail[phase["step"]]["phase"] = phase
         return {
             "summary": summary, "graph": graph, "timeline": timeline,
             "start": start_record(self.layer.path, self.id),
@@ -6248,15 +6469,7 @@ class RunModel:
             "usage": usage_view(state),
             "scripts": scripts,
             "runlog": [short(line) for line in runlog_tail],
-            "steps_detail": {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
-                                    "status": step_status(data, name), "started": parse_time(r.get("started")),
-                                    "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
-                                    "fallback": fallback_view(r),
-                                    "bash_limit": bash_limit_view(r),
-                                    "skipped": _state_skipped(state, name),
-                                    "outcome": _state_outcome(state, name)[0],
-                                    "why": short(_state_outcome(state, name)[1])}
-                             for name, r in records.items()},
+            "steps_detail": steps_detail,
             "proof": proof_view(state, short),
             "proof_plan": proof_plan_view(state, short),
             "promotion": promotion_view(self.layer, self.id, state, short),
@@ -6366,6 +6579,89 @@ def layer_slots(layer: Layer, runs: list[dict[str, Any]], locks: set[tuple[int, 
             ports.append({"run": run_id, "ports": lease.get("ports") or [], "alive": alive})
     waiting = [r["id"] for r in running if r.get("waiting")]
     return {"pools": pools, "ports": ports, "source": source, "waiting": waiting}
+
+
+SLOT_WORDS = {"agents": "an agent slot", "checks": "a check slot", "runs": "a run slot"}
+
+
+def slot_holders(layer_path: Path, pool: str, limit: int) -> list[str]:
+    """Who holds each slot of a pool, from agents/.slots/<pool>.<n>.lock ("<pid> adw <id> …"), in
+    words ("run 5e6f7a8b step build"). A file that is missing, unreadable or names no run is
+    "holder unknown". Never raises."""
+    directory = layer_path / "agents" / ".slots"
+    holders = []
+    for index in range(max(1, limit)):
+        try:
+            text = (directory / f"{pool}.{index}.lock").read_text(errors="replace")[:300]
+        except (OSError, ValueError):
+            text = ""
+        if not re.search(r"adw [0-9a-fA-F]{8}", text):
+            holders.append("holder unknown")
+            continue
+        who = re.sub(r"^\d+\s*", "", text.strip())
+        holders.append(clip(re.sub(r"^adw ", "run ", who), 80))
+    return holders
+
+
+def queued_text(pool: str, limit: int, holders: list[str]) -> str:
+    """'waiting for an agent slot (2/2 busy: run 5e6f7a8b step build, holder unknown)'"""
+    return (f"waiting for {SLOT_WORDS.get(pool, f'a {pool} slot')} "
+            f"({len(holders)}/{limit or len(holders)} busy: {', '.join(holders)})")
+
+
+def freshen_phase(data: dict[str, Any], state: dict[str, Any], layer_path: Path) -> dict[str, Any] | None:
+    """A running freshen-<when> step in words: the new base commits it merges, then the checks it
+    re-runs after that (done, running, waiting for a check slot, queued). None otherwise."""
+    record = data.get("current") or {}
+    owner = str(record.get("name") or "")
+    if not data["running"] or not owner.startswith("freshen-"):
+        return None
+    when = owner.removeprefix("freshen-")
+    spans = data.get("spans") or {}
+    attempts = spans.get("attempts") or {}
+    open_waits = [w for w in spans.get("waits") or [] if w["end"] is None and w["pool"] == "checks"]
+    names = [name for name in data["steps"]
+             if (data["kinds"].get(name) == "check"
+                 and str(data["records"].get(name, {}).get("status") or "") not in {"pending", "skipped", ""})
+             or any(item.get("phase") == owner for item in attempts.get(name) or [])]
+    checks, started, active = [], [], False
+    for name in names:
+        items = [item for item in attempts.get(name) or [] if item.get("phase") == owner]
+        last = items[-1] if items else None
+        wait = next((w for w in reversed(open_waits) if w["who"].endswith(f" check {name}")), None)
+        if items:
+            started.append(items[0]["start"])
+        if last is not None:
+            active = True
+            if last.get("running"):
+                state_, text = "running", f"{name} running"
+            elif last.get("exit") == 0 or last.get("outcome") in CHECK_DECISIONS:
+                state_, text = "done", f"{name} ✓"
+            else:
+                state_, text = "failed", f"{name} ✗"
+        elif wait is not None:
+            active = True
+            started.append(wait["start"])
+            state_ = "waiting"
+            text = f"{name} " + queued_text("checks", wait["limit"], slot_holders(layer_path, "checks", wait["limit"]))
+        else:
+            state_, text = "queued", f"{name} queued"
+        checks.append({"name": name, "state": state_, "text": text})
+    if active:
+        kind = "recheck"
+        since = min((s for s in started if s is not None), default=None) or parse_time(record.get("started"))
+        text = "re-running checks after freshen: " + ", ".join(c["text"] for c in checks)
+    else:
+        kind = "freshen"
+        since = parse_time(record.get("started"))
+        plan = state.get("proof_plan") if isinstance(state.get("proof_plan"), dict) else {}
+        freshen = plan.get("freshen") if isinstance(plan.get("freshen"), dict) else {}
+        entry = freshen.get(when) if isinstance(freshen.get(when), dict) else {}
+        behind = entry.get("behind")
+        text = (f"merging {behind} new integration commits" if isinstance(behind, int) and not isinstance(behind, bool)
+                and behind > 0 else "merging new integration commits")
+    before = next((name for name in data["steps"] if data["kinds"].get(name) == "review"), "") if when == "review" else ""
+    return {"kind": kind, "step": owner, "since": since, "text": text, "checks": checks, "before": before}
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -7670,6 +7966,12 @@ class Model:
             worktree, _why = release_worktree(layer.path, layer.ir, run_id, app_repo(layer.path, layer.ir))
         except OSError:
             worktree = ""
+        scratch: dict[str, Any] | None = None
+        if request.get("keep_scratch") is not True:
+            try:   # nor because of its scratch copies
+                scratch = release_scratch(layer.path, run_id, app_repo(layer.path, layer.ir), by="dashboard")
+            except OSError as exc:
+                scratch = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": str(exc)}
         fresh = model.summary(self._extras(layer, run_id))
         with self.lock:
             self.summaries[key] = fresh
@@ -7678,7 +7980,7 @@ class Model:
         self.refresh_attention(layer)
         self.standin_note(layer, {"run": run_id, "kind": "settle", "action": "settle",
                                   "outcome": f"settled as {record['as']}"})
-        return 200, {"status": "settled", "record": record, "worktree": worktree}
+        return 200, {"status": "settled", "record": record, "worktree": worktree, "scratch": scratch}
 
     # ---------------------------------------------------------------- resolve with an agent
     def _run_of(self, layer_key: str, run_id: Any) -> tuple[Layer | None, int, str]:
@@ -8210,7 +8512,8 @@ class Model:
                     fresh = {"key": key, "layer": layer.key, "id": run_id, "status": "unknown", "adw": "?",
                              "problem": f"{type(exc).__name__}: {exc}"[:300], "steps": [], "title": "", "prompt": "",
                              "started": None, "ended": None, "duration": None, "cost": None, "tokens": {},
-                             "turns": 0, "current": None, "waiting": "", "container": None, "ports": [],
+                             "turns": 0, "current": None, "waiting": "", "queued": None, "phase": None,
+                             "container": None, "ports": [],
                              "outcome": {}, "error": "", "fanout_children": [], "artefacts": 0, "documents": 0, "mtime": now,
                              "klass": "", "dry_run": False, "source": "", "agents": 0, "cost_partial": False,
                              "failed_step": ""}
@@ -13439,7 +13742,9 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/settle {layer, run, as: landed|superseded|abandoned|shipped, by, note, who}: a person's
         record that a finished run needs nothing more (agents/<id>/settlement.json), behind every write guard
         (shipped: `by` is the pull request's URL or the commit; listed as landed once git shows it).
-        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any)."""
+        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any).
+        The run's worktree goes, and so do the large directory copies under agents/<id>/scratch
+        (release_scratch; the answer's `scratch`) unless the body has keep_scratch: true (`scratch`: null)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -13447,7 +13752,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
-        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits"}
+        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits", "keep_scratch"}
         if isinstance(data, dict) and "undo" in data:   # {"layer", "run", "undo": true}: the settlement goes
             if set(data) != {"layer", "run", "undo"} or data["undo"] is not True or not isinstance(data.get("layer"), str) \
                     or not isinstance(data.get("run"), str):
