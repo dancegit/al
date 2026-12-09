@@ -42,6 +42,7 @@ import datetime
 import difflib
 import json
 import os
+import sys
 import re
 import subprocess
 import time
@@ -338,7 +339,7 @@ def author_isolation(layer: Path, root: Path = ROOT, app: Path | None = None) ->
 
 
 def run_agent_cli(layer: Path, argv_of, isolation: al_tools.Isolation, prompt: str, say,
-                  raw: bool = False, kit: Any = None) -> None:
+                  raw: bool = False, kit: Any = None, program: str = "claude") -> None:
     """Run `claude` (found through al_tools) in `layer` with `isolation`, the prompt on stdin; the
     isolation's folder is removed afterwards, whatever happens. With `raw`, `say` each line of its event
     stream and then its result text; else `say` the condensed lines of `kit.AgentJournal` (the dashboard
@@ -350,7 +351,7 @@ def run_agent_cli(layer: Path, argv_of, isolation: al_tools.Isolation, prompt: s
     argv and prompt again. Each retry is said as one plain line. The isolation's folder stays between the
     attempts, so the session survives."""
     try:
-        found = al_tools.find("claude", layer)
+        found = al_tools.find(program, layer)
         if not found.path:
             raise al_tools.ToolMissing([found])
         env = {**os.environ, **isolation.env}
@@ -443,6 +444,47 @@ def run_claude(layer: Path, prompt: str, say, raw: bool = False, kit: Any = None
     isolation = author_isolation(layer, app=app)
     run_agent_cli(layer, lambda claude: claude_argv(ROOT, layer, claude, isolation), isolation, prompt, say,
                   raw=raw, kit=kit)
+
+
+PI_STREAM = ROOT / "kit" / "runtime" / "adw_modules" / "pi_stream.py"   # pi --mode json -> Claude stream-json
+
+
+def pi_argv(pi: str, cwd: Path) -> list[str]:
+    """The pi agent's argv: kit/runtime's pi_stream.py runs `pi` headless and prints Claude Code stream-json, so
+    the journal and the retries read it as they read claude. The prompt goes on stdin; the model is AL_PI_MODEL
+    (default: pi's local Qwen4, `qwen4-local/qwen4-35b-a3b`), the thinking level AL_PI_THINKING (default low).
+    pi has no permission sandbox: unlike claude it is not limited to writing in the layer; --isolated keeps
+    the account's AGENTS.md, extensions and skills out."""
+    return [sys.executable, str(PI_STREAM), "--pi", pi, "--cwd", str(cwd),
+            "--model", os.environ.get("AL_PI_MODEL", "qwen4-local/qwen4-35b-a3b"),
+            "--thinking", os.environ.get("AL_PI_THINKING", "low"), "--isolated"]
+
+
+def run_pi(layer: Path, prompt: str, say, raw: bool = False, kit: Any = None) -> None:
+    """The author (or scout) agent on pi: no isolation folder (pi has no permission flags to pass)."""
+    run_agent_cli(layer, lambda pi: pi_argv(pi, layer), al_tools.Isolation([], {}), prompt, say, raw=raw, kit=kit,
+                  program="pi")
+
+
+def grok_argv(grok: str, cwd: Path, prompt_file: Path) -> list[str]:
+    """The grok agent's argv: grok prints Claude Code stream-json itself (`streaming-messages-json`); the prompt is a
+    file (grok's -p is not optional, and a `---` front matter must not be read as an option). AL_GROK_MODEL picks
+    the model (default: the CLI's own). Like pi, grok is not limited to writing in the layer."""
+    argv = [grok, "--output-format", "streaming-messages-json", "--verbatim", "--cwd", str(cwd),
+            "--permission-mode", "acceptEdits", "--prompt-file", str(prompt_file)]
+    if os.environ.get("AL_GROK_MODEL"):
+        argv += ["--model", os.environ["AL_GROK_MODEL"]]
+    return argv
+
+
+def run_grok(layer: Path, prompt: str, say, raw: bool = False, kit: Any = None, name: str = "author") -> None:
+    """The author (or scout) agent on grok: the prompt is written to LAYER/.work/author/<name>-grok-prompt.md."""
+    folder = layer / AUTHOR_DIR
+    folder.mkdir(parents=True, exist_ok=True)
+    prompt_file = folder / f"{name}-grok-prompt.md"
+    prompt_file.write_text(prompt, encoding="utf-8")
+    run_agent_cli(layer, lambda grok: grok_argv(grok, layer, prompt_file), al_tools.Isolation([], {}), prompt, say,
+                  raw=raw, kit=kit, program="grok")
 
 
 def run_mock(layer: Path, mock: Path, values: dict[str, str]) -> str:
@@ -574,7 +616,7 @@ def author(al: Any, layer: Path, agent: str, mock: Path | None, preferences: str
             raise AuthorError(f"{problem}\n{REPAIR_HINT}")
         say(f"agentic.rkt already exists and compiles; accepted (no agent was asked); next: al gen {layer}")
         return 0
-    if agent not in ("mock", "claude-code"):
+    if agent not in ("mock", "claude-code", "pi", "grok"):
         raise AuthorError(f"unknown agent {agent}")
     if agent == "mock" and mock is None:
         raise AuthorError("--agent mock needs --mock FILE")
@@ -597,6 +639,10 @@ def author(al: Any, layer: Path, agent: str, mock: Path | None, preferences: str
                                         "codebase_includes": INCLUDE_CODEBASE if adopted else ""})
         if output:
             say(output)
+    elif agent == "pi":
+        run_pi(layer, prompt, say, raw=raw, kit=None if raw else al.dashboard_kit_module())
+    elif agent == "grok":
+        run_grok(layer, prompt, say, raw=raw, kit=None if raw else al.dashboard_kit_module())
     else:
         run_claude(layer, prompt, say, raw=raw, kit=None if raw else al.dashboard_kit_module(), app=app)
     if not definition.is_file():

@@ -51,7 +51,8 @@ DOCTOR_TIMEOUT = 180
 DEFAULT_PREFLIGHT = ("services", "browser")
 INIT_NAMES = ("catatonit", "tini", "dumb-init", "podman-init", "docker-init")
 BROWSER_ARTEFACTS = {"image", "video", "trace"}
-AGENT_BINARIES = {"claude-code": ("claude", "claude"), "codex": ("codex", "codex")}  # kind -> (binary, credential)
+AGENT_BINARIES = {"claude-code": ("claude", "claude"), "codex": ("codex", "codex"), "grok": ("grok", "grok"),
+                  "pi": ("pi", "pi")}  # kind -> (binary, credential)
 NOOP_BUILTINS = {"cd", "export", "set", "source", ".", "true", ":", "unset", "umask", "shopt", "alias"}
 WRAPPERS = {"env", "exec", "command", "nohup", "time", "builtin"}
 MARK = "AL-DOCTOR"
@@ -665,10 +666,14 @@ def workflow_commands(layer: Any, adw: dict[str, Any] | None, env_id: str | None
     return out
 
 
-def agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None) -> tuple[str, str] | None:
+def agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None,
+                      chosen: str = "") -> tuple[str, str] | None:
     """(binary, agent kind) the workflow's agent needs inside the container; None for the mock
-    agent and when the agent runs on the host (see host_agent_requirement)."""
+    agent and when the agent runs on the host (see host_agent_requirement). `chosen` is the run's
+    agent switch (overrides.agent): a claude-code agent switched to grok or pi needs that CLI."""
     found = _agent(layer, adw)
+    if found is not None and found[1] == "claude-code" and chosen in ("grok", "pi"):
+        found = AGENT_BINARIES[chosen][0], chosen
     if found is None:
         return None
     option = (stack.podman_option if stack is not None else None) or _stack_podman(layer, adw) or {}
@@ -976,7 +981,8 @@ def preflight(layer: Any, state: Any, adw: dict[str, Any], stack: Any) -> list[C
         return []
     cmds = workflow_commands(layer, adw)
     dry_run = bool(getattr(state, "dry_run", False))   # a dry run's agent is the mock, which runs on the host
-    agent = None if dry_run else agent_requirement(layer, adw, stack)
+    chosen = str((getattr(state, "overrides", None) or {}).get("agent") or "")
+    agent = None if dry_run else agent_requirement(layer, adw, stack, chosen)
     agent_inside = bool(option.get("agentInside")) and not dry_run and _agent_kind(layer, adw) != "mock"
     if not cmds and not agent_inside:
         print(f"[adw {state.adw_id}] preflight: skipped, this workflow runs nothing in the container", flush=True)

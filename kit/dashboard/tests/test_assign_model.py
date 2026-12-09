@@ -68,13 +68,13 @@ def test_summary_has_assign(layer):
     for run in af.KINDS:
         assert summary(model, run)["assign"] == {"script": True, **NO_RECORD}, run
     assert d.read_assign(layer, af.REJECTED) is None
-    # what the runtime records: one click that landed nothing, the stand-in's attempt (not a click), an approval
+    # what the runtime records: one click that landed nothing, the stand-in's attempt (it counts too), an approval
     write_record(layer, af.REJECTED,
                  [attempt(1), attempt(2, by="decider", outcome="started", after="", why="", run="c00000a2")],
                  [{"id": "650f1f73de", "kind": "protected-path", "text": "x", "path": "deploy/release.cfg",
                    "by": "Ada Example", "at": d.utc_stamp(), "via": "dashboard"}])
     read = d.read_assign(layer, af.REJECTED)
-    assert (read["clicks"], read["left"], read["approvals"], read["same_reason"]) == (1, 1, 1, False)
+    assert (read["clicks"], read["left"], read["approvals"], read["same_reason"]) == (2, 0, 1, False)
     assert [(a["n"], a["by"], a["kind"], a["run"], a["outcome"]) for a in read["attempts"]] == [
         (1, "dashboard", "blockers", "c00000a1", "stopped"), (2, "decider", "blockers", "c00000a2", "started")]
     assert set(read["attempts"][0]) == {"n", "at", "by", "kind", "run", "outcome", "why"}
@@ -119,7 +119,7 @@ def test_summary_mirrors_the_runtime(layer):
             del sys.modules[name]
     read = d.read_assign(layer, af.REJECTED)
     assert (read["clicks"], read["left"], read["same_reason"]) == (plan["clicks"], plan["left"], plan["same_reason"])
-    assert (read["clicks"], read["left"], read["same_reason"]) == (2, 0, True)
+    assert (read["clicks"], read["left"], read["same_reason"]) == (3, 0, True)
     assert [a["outcome"] for a in read["attempts"]] == [a["outcome"] for a in plan["attempts"]]
     assert d.read_assign(layer, af.PERSON) == {**NO_RECORD, "approvals": 1}
 

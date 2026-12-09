@@ -392,7 +392,7 @@ holds gets `state.json` set to failed at its step, and a `run.end` event is appe
 | `agents/subscription-usage.json` | the Now view's "Subscription usage" panel: the billing mode and the latest report per usage window, written by the runtime after each agent call. Read-only, polled like the run files; a change is pushed to the page. Missing = "no data yet"; anything unreadable or of the wrong type is ignored, and its content is shown as text |
 | `agents/hosts.json` | the Now view's "Hosts" panel, for a layer whose IR has a `placement`: the scheduler's last survey (`at`, per host its runs, limit, CPUs, load, memory, disk, image and logins, or `silent` with the reason; `pending` starts), merged with the declared hosts in their order and the layer's running runs per host (a run counts on its host while `state.json` `remote.phase` is `remote`, else at home). Read-only, polled like the run files; a change is pushed to the page. Missing or without a readable `at` = "no survey yet"; a host the survey does not name = "not surveyed yet"; every value is shown as text |
 | `agents/settings/models.json` | the Now view's "Models" panel: the layer's local model setting (`{"models": {TIER: MODEL_ID}, "version": 1}`, never committed), the same file `al models LAYER --set TIER=ID` writes. With the IR's agent tiers it gives each tier's model and its source (`local setting`, `layer`, `built-in default`). Polled like the usage file; a change is pushed to the page. An unreadable file is shown as an error and not used. Also the one file the dashboard writes (see Safety) |
-| `agents/settings/agent.json` | the Models panel's `agent` row: which CLI runs the layer's `claude-code` agent steps (`{"agent": "grok", "version": 1}`, never committed; no file means claude-code), the same file the runtime reads when a run starts (`--agent` and `AL_AGENT` win over it). When it is `grok`, each tier row also shows `→ MODEL`, the grok model a call of that tier uses. Written by the panel after a confirmation (see Safety) |
+| `agents/settings/agent.json` | the Models panel's `agent` row: which CLI runs the layer's `claude-code` agent steps (`{"agent": "grok", "version": 1}`, never committed; no file means claude-code), the same file the runtime reads when a run starts (`--agent` and `AL_AGENT` win over it). When it is `grok` (or `pi`), each tier row also shows `→ MODEL`, the grok (pi) model a call of that tier uses. Written by the panel after a confirmation (see Safety) |
 | `agents/settings/testing.json` | the Testing panel's level: the layer's local testing setting (`{"version": 1, "level": "light\|standard\|heavy"}`, never committed), the file `al testing LAYER --set LEVEL` writes; read and written by `read_testing_setting` / `write_testing_setting`, mirrors of the runtime's `testing.read_setting` / `write_setting`. An unreadable file is shown as an error and not used |
 | `agents/settings/review.json` | the "Ship without review" card's override: the layer's local ship-without-review limit per auto review option (`{"version": 1, "maxDiffLines": {ID: N}, "set": {ID: {"who", "via", "at"}}}`, N from 1 to 50000, `set` optional, never committed), the file `al review LAYER --set ID=N` writes; read and written by `read_review_setting` / `write_review_setting`, mirrors of the runtime's `reviewpolicy.read_setting` / `write_setting` (the same bytes for the same arguments). An unreadable file is shown as an error and not used. Polled like the other settings |
 | `agents/settings/toolchain.json` | the Toolchain card: this machine's directory per host tool (`{"tools": {NAME: "/abs/dir"}}`, NAME in lowercase letters, digits, `.`, `_` and `-`, never committed; `al check` flags a tracked one), the file the runtime reads for a cmd declared `#:interpreter (host-tool NAME)` (IR `hostTool`); read and written by `read_toolchain_setting` / `write_toolchain_setting`, mirrors of the runtime's `cmdenv.read_tools` / `render_tools` (the same bytes). A broken file is shown as an error and lists no tool. Polled like the other settings |
@@ -850,7 +850,7 @@ part of the voice helper's page context: tool paths are never sent to it.
   tier; a non-empty id without whitespace or control characters; an unknown id gets a note), and the
   file is replaced atomically (temporary file, `fsync`, rename). `--read-only`
   (`al dashboard --read-only`) turns the write off; the panel then says so.
-- **The agent switch.** `POST /api/models` `{"layer", "agent": "claude-code"|"grok", "confirm": true}`
+- **The agent switch.** `POST /api/models` `{"layer", "agent": "claude-code"|"grok"|"pi", "confirm": true}`
   sets which CLI runs the layer's `claude-code` agent steps in runs started from now on
   (`agents/settings/agent.json`; `claude-code` removes the file). The Models panel's `agent` row asks
   first ("Run LAYER's agent steps on grok?", button Switch) and sends `"confirm": true` only after a
@@ -1555,10 +1555,12 @@ recorded for exactly one item with the plan that remains, the bulk order and a b
 and a long note, and a layer without the script; `tests/test_browser_assign.py` (Chrome) the button in
 every Needs-you row and on every such page (disabled with its reason in a layer generated before
 `al assign`), the plan of a rejected review at 1280 and 390 pixels and its start with a sentence for
-the agent, "I approve this, continue" and the plan that remains, **Give all N to agents** with the
-plans first, and the left-out count on the Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves
-`work-assign-needs-you-1280.png`, `work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
-`work-assign-preview-rejected-390.png`, `work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
+the agent, "I approve this, continue" and the plan that remains, a live attempt shown as running with
+its run link and no start, **Give all N to agents** with the plans first, and the left-out count on the
+Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves `work-assign-needs-you-1280.png`,
+`work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
+`work-assign-preview-rejected-390.png`, `work-assign-running-1280.png`, `assign-running-1280.png`,
+`work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
 `assign-bulk-1280.png` and `work-assign-left-out-1280.png`. The Automatic switch:
 `tests/test_assign_auto_model.py` checks the setting's one format, its atomic write and removal, the
 `assign_auto` view of a layer (a broken file, `--read-only`, `--no-start`, `--no-stand-in`, the

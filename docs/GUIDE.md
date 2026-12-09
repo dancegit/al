@@ -1094,7 +1094,9 @@ f0000012  person       skipped: needs-a-person: 1 item of run f0000012 only a pe
 
 The limits. You can give one run to an agent twice; after that `al assign` refuses with `limit` until
 you say `--override`, which allows one more (the preview then counts `limit:      2 of 2 used, and 1
-more by --override`). Every attempt is kept with its outcome (in
+more by --override`). Every attempt counts toward the two: yours, the dashboard's and the stand-in's.
+A run that another run is already integrating, resuming or restarting is refused with `running`, and
+the refusal names that run (the preview lists its attempt as `running`). Every attempt is kept with its outcome (in
 `agents/<run>/assign.json`, in the run's events as `assign.attempt` and `assign.outcome`, and in the
 preview under `attempts:`). When two attempts stopped for the same reason, the refusal says so (`it
 stopped twice for the same reason (…): it stays with you`). A second blocker round continues from the
@@ -1594,7 +1596,7 @@ Runs in flight keep the models they started with; fan-out candidates use their p
 records which model each tier meant and why: the `tiers:` line of its summary, `models` in its
 `state.json` and its `run.start` event, and the run's page in the dashboard.
 
-**Choose the agent CLI: claude-code or grok.** A layer's `claude-code` agents run on the `claude`
+**Choose the agent CLI: claude-code, grok or pi.** A layer's `claude-code` agents run on the `claude`
 CLI by default. Per layer and per machine you can run them on the `grok` CLI instead; agents of
 other kinds (codex, custom, mock) are never switched. Which CLI a run uses (first match wins):
 `--agent grok` (or `--agent claude-code`) on `adws/adw_*.py`, then `AL_AGENT=grok`, then the local
@@ -1603,6 +1605,25 @@ the dashboard's Models panel after a confirmation; no file means claude-code), t
 `(agent claude-code …)`. The choice is read when a run starts and kept in its `state.json`
 (`overrides.agent`); a run in flight keeps its agent, and fan-out candidates inherit it through
 `AL_AGENT`.
+
+**Or on pi, a local model.** `--agent pi` (or `AL_AGENT=pi`, or the Models panel) runs the layer's
+`claude-code` agents on the [pi coding agent](https://github.com/earendil-works/pi-coding-agent) CLI,
+which talks to any model pi is configured for, including a model served on this machine (llama.cpp,
+Ollama). `kit/runtime/adw_modules/pi_stream.py` runs `pi --mode json` and prints Claude Code
+stream-json, so transcripts, the dashboard's journal and the result parser read a pi call unchanged.
+The model of each tier is a pi `provider/model` id from `AL_PI_MODEL` (every tier), `--model`,
+`AL_MODELS` or the local model setting; else the layer's own `pi` agent (kind `pi`); else the built-in
+`PI_TIERS` (`qwen4-local/qwen4-35b-a3b`). `AL_PI_THINKING` sets pi's thinking level (default `low`).
+For the `qwen4-local` provider the translator starts the local server (`systemctl --user start
+qwen4-server`) when it is not answering. Inside an agent-inside podman environment pi runs in the run's container
+(the image installs Node.js and the pi CLI, pinned like grok; `tools/al` PI_CLI_VERSION), with the
+host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
+forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
+translator stays on the host. Without a container pi runs on the host, where it has no permission
+sandbox: use it where the work tree is a disposable worktree. Preflight checks the agent the run's
+switch chose (`pi --version`, `grok --version`), not only the declared one. `al create`, `al author` and `al scout` take `--agent pi` (and
+`--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent
+picker (`al dashboard --author-agent pi|grok` sets its default).
 
 On grok, the model of each tier is a `grok-…` id given for that tier by `--model`, `AL_MODELS` or the
 local model setting; else that tier of the layer's own `grok` agent when it declares one (the agent of

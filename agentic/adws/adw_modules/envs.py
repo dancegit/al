@@ -132,7 +132,9 @@ CACHE_ENV = {"uv": ["UV_CACHE_DIR"], "pip": ["PIP_CACHE_DIR"], "cargo": ["CARGO_
              "go": ["GOMODCACHE"], "npm": ["npm_config_cache"], "pre-commit": ["PRE_COMMIT_HOME"]}
 CREDENTIALS = {"claude": (".claude/.credentials.json", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
                "codex": (".codex/auth.json", ["OPENAI_API_KEY"]),
-               "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"])}
+               "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"]),
+               # pi's model registry (providers such as a local llama.cpp server); no key variables
+               "pi": (".pi/agent/models.json", [])}
 CONTAINER_HOME = "/tmp/home"
 # key variables forwarded by name (`-e NAME`): the value never enters podman's argv
 NAME_ONLY_CREDENTIALS = frozenset({"grok"})
@@ -140,6 +142,12 @@ NAME_ONLY_CREDENTIALS = frozenset({"grok"})
 # read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
 # any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.
 CREDENTIAL_HOME_TMPFS_SIZE = "1g"
+
+
+def pasta_forward(ports: list[int]) -> str:
+    """pasta options forwarding the container's loopback `ports` to the host's (one `-T` per port: podman
+    splits the option string on commas, so `-T,8080,11434` would hand pasta a stray `11434`)."""
+    return ",".join(f"-T,{port}" for port in ports)
 
 
 def credential_home_tmpfs(relpath: str) -> str:
@@ -461,6 +469,13 @@ class EnvStack:
             raise LayerError(f"Unknown podman network: {option.get('network')}")
         # "slirp" = podman's default rootless user-mode network (pasta or slirp4netns), so no flag.
         network = [] if option["network"] == "slirp" else ["--network", option["network"]]
+        if option["network"] == "slirp" and option.get("agentInside") and self.pi_chosen():
+            # pi inside the container talks to a model server on the host's loopback (e.g. llama.cpp on
+            # 127.0.0.1:8080): pasta forwards those ports, so its usual baseUrl works unchanged
+            from . import pi_stream
+            ports = pi_stream.local_ports()
+            if ports:
+                network = ["--network", "pasta:" + pasta_forward(ports)]
         publish = [flag for container_port, host_port in zip(option.get("publish") or [], self.state.ports)
                    for flag in ("-p", f"127.0.0.1:{host_port}:{container_port}")]
         return ["--userns=keep-id", *network, *publish]
@@ -615,7 +630,12 @@ class EnvStack:
         if (self.agent_inside and "grok" not in names
                 and (chosen or models.declared_grok_agent(self.layer) is not None)):
             names.append("grok")
+        if self.agent_inside and "pi" not in names and self.pi_chosen():
+            names.append("pi")   # the run's switch chose pi: its model registry, mounted read-only
         return names
+
+    def pi_chosen(self) -> bool:
+        return (getattr(self.state, "overrides", None) or {}).get("agent") == models.PI_AGENT
 
     def _sync_credential(self, name: str) -> Path | None:
         """The run's own copy of a credential file, brought up to date with the host's. The container

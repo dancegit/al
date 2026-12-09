@@ -818,6 +818,13 @@
       "status": "stable"
     },
     {
+      "glob": "kit/dashboard/shots/work-assign-*.png",
+      "id": "assign-shots",
+      "kind": "image",
+      "maxFiles": 24,
+      "status": "stable"
+    },
+    {
       "glob": "docs/showcase/*.png",
       "id": "showcase-stills",
       "kind": "image",
@@ -1775,6 +1782,7 @@
         "log",
         "dashboard-shots",
         "run-shots",
+        "assign-shots",
         "dashboard-voice-clips",
         "showcase-stills",
         "showcase-clips",

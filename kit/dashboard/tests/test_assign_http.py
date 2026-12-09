@@ -6,6 +6,7 @@ import collections
 import json
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -145,6 +146,24 @@ def test_preview_for_every_kind_of_stopped_run(layer, running):
     assert running.get("/api/assign/preview?layer=pantry&run=deadbeef")[0] == 404
     assert running.get(f"/api/assign/preview?layer=nowhere&run={RUN}")[0] == 404
     assert running.get("/api/assign")[0] == 405 and running.get("/api/assign/bulk?layer=nowhere")[0] == 404
+
+
+def test_preview_shows_a_live_attempt_as_running(layer, running):
+    run = fx.CLEAN
+    assert af.KINDS[run] == "integrate"
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    (layer / "agents" / run / "assign.json").write_text(json.dumps({"version": 1, "approvals": [], "attempts": [
+        {"n": 1, "at": "2026-11-17T10:01:00Z", "by": "decider", "who": "stand-in", "kind": "integrate", "note": "",
+         "run": "c0ffee01", "reason": "", "outcome": "started", "after": "", "why": ""}]}))
+    live = layer / "agents" / "c0ffee01"
+    live.mkdir(parents=True)
+    (live / "state.json").write_text(json.dumps({
+        "adw_id": "c0ffee01", "adw": "demo", "status": "running", "prompt": "Integrate the work of an invented run",
+        "started": now, "heartbeat": now, "pid": 0,
+        "steps": []}))
+    found = preview(running, run)
+    assert found["blocked"] == "running" and "c0ffee01" in found["blocked_why"], found["blocked_why"]
+    assert "nonce" not in found and found["clicks"] == 1, found
 
 
 def test_start_needs_the_previews_nonce(layer, running):
