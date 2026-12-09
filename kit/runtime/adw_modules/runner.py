@@ -444,8 +444,14 @@ def _delivery_line(state: state_module.ADWState) -> str:
     if d.get("refused"):
         return f"{d.get('stage') or '?'} -> {d.get('branch') or '?'} (refused: {d['refused']})"
     where = f" @ {d['environment_name']}" if d.get("environment_name") else ""
-    return (f"{d.get('stage')} -> {d.get('branch')} ({d.get('entry', 'merge')}; "
+    line = (f"{d.get('stage')} -> {d.get('branch')} ({d.get('entry', 'merge')}; "
             f"delivered={d.get('delivered')}){where}")
+    refused = d.get("push_refused") or {}
+    if refused:
+        back = str(refused.get("restored") or "")[:12] or "unchanged"
+        line += (f"; refused: {refused.get('why')}; local {d.get('branch')} back at {back}; "
+                 f"next: {refused.get('next')}")
+    return line
 
 
 def _proof_line(state: state_module.ADWState) -> str:

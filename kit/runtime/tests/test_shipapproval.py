@@ -364,6 +364,29 @@ def test_a_failing_action_keeps_the_approval_and_says_so(make_layer, app_repo, m
     assert '"type":"ship.approved"' in events and '"result":"failed"' in events
 
 
+def test_approved_merge_whose_delivery_push_is_refused_is_not_merged(make_layer, app_repo, monkeypatch):
+    from adw_modules import batch, delivery
+
+    layer = _ship_stop(make_layer, app_repo, [DIFF])
+    assert cf.state_of(layer, RUN)["delivery"]
+
+    def refused(layer_, state):
+        state.delivery["push_refused"] = {"why": "the target moved",
+                                          "error": "! [rejected] integration -> integration (fetch first)",
+                                          "restored": "", "next": f"al integrate LAYER {RUN}"}
+        state.delivery["delivered"] = False
+        state.ship["shipped"] = False
+
+    landed = []
+    monkeypatch.setattr(delivery, "after_ship", refused)
+    monkeypatch.setattr(batch, "after_landing", lambda layer_, state: landed.append(state.adw_id))
+    result = approvable.approve_ship(layer, RUN, "ana", "cli")
+    assert (result["status"], result["reason"], result["settled"]) == ("refused", "ship-failed", ""), result
+    assert "delivery refused: the target moved" in result["message"]
+    assert _settlement(layer) is None
+    assert landed == []
+
+
 def test_approve_resume_all_takes_a_ship_approval(make_layer, app_repo):
     layer = _ship_stop(make_layer, app_repo, [DIFF])
     wrong = approvable.approve_resume(layer, RUN, ["gate"], "ana", "cli")
