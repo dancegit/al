@@ -422,6 +422,18 @@ def which(stack: Any, name: str) -> bool:
     return code == 0
 
 
+# A need for any of BROWSER_NEEDS is one browser family: the first of BROWSERS on the stack satisfies it
+# (Debian ships the browser as chromium, which every dashboard browser test runs on)
+BROWSERS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
+BROWSER_NEEDS = {"chrome", "chromium", "google-chrome"}
+
+
+def found_tool(stack: Any, name: str) -> str | None:
+    """The binary that satisfies the need tool:`name` where `stack` runs codebase commands, or None."""
+    candidates = BROWSERS if name in BROWSER_NEEDS else (name,)
+    return next((candidate for candidate in candidates if which(stack, candidate)), None)
+
+
 def _artefact_kind(glob: str) -> str:
     suffix = PurePosixPath(glob.replace("*", "x")).suffix.lower()
     if suffix in IMAGE:
@@ -510,11 +522,14 @@ def _write_problems(layer: Any, adw: dict[str, Any], row: dict[str, Any]) -> lis
     return problems
 
 
-def _need_problem(layer: Any, state: Any, stack: Any, need: str) -> dict[str, Any] | None:
+def _need_problem(layer: Any, state: Any, stack: Any, need: str,
+                  found: dict[str, str] | None = None) -> dict[str, Any] | None:
     option = getattr(stack, "podman_option", None) or None
     kind, _, arg = need.partition(":")
     if kind == "tool":
-        if which(stack, arg):
+        if (binary := found_tool(stack, arg)) is not None:
+            if found is not None:
+                found[need] = binary
             return None
         if option:
             return _problem("needs-declaration", f"{arg} is not installed where the check runs",
@@ -587,9 +602,12 @@ def evaluate(layer: Any, state: Any, adw: dict[str, Any], stack: Any, row: dict[
             where = checkenv.stack_for(layer, state, check, stack)
         except (LayerError, StepFailed):
             where = stack
+    found: dict[str, str] = {}
     problems = [problem for need in row.get("needs") or []
-                if (problem := _need_problem(layer, state, where, str(need))) is not None]
+                if (problem := _need_problem(layer, state, where, str(need), found=found)) is not None]
     problems += _write_problems(layer, adw, row)
+    if found:
+        declared["found"] = found
     if not problems:
         env_id = checkenv.target(adw, check) if check is not None else None
         return {"outcome": f"proven-on:{env_id}" if env_id else "proven-here", "why": "", "fix": "",
