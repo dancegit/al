@@ -243,7 +243,7 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
             "cmd": str(step["cmd"]), "attempt": attempt, "log": relative_log}
     stack = checkenv.stack_for(layer, state, step, env_stack)
     env_id = checkenv.target(layer.adw(state.adw), step)
-    line, env_facts = cmdenv.apply(command, cmd)
+    line, env_facts = cmdenv.apply(command, cmd, layer_dir=layer.layer_dir)
     deferred = list(command.get("deferredData") or [])
     print(f"[adw {state.adw_id}] check {name}: {cmdenv.text(env_facts)}")
     _print_deferred(state, f"check {name}", deferred)
@@ -501,7 +501,7 @@ def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], 
     stack = checkenv.stack_for(layer, state, check, env_stack) if check is not None else env_stack
     env_id = checkenv.target(layer.adw(state.adw), check) if check is not None else None
     effective = (plan.command if plan is not None else None) or command
-    line, env_facts = cmdenv.apply(effective, run_line)
+    line, env_facts = cmdenv.apply(effective, run_line, layer_dir=layer.layer_dir)
     deferred = list(effective.get("deferredData") or [])
     print(f"[adw {state.adw_id}] {phase}: {command['name']}: {cmdenv.text(env_facts)}")
     _print_deferred(state, f"{phase}: {command['name']}", deferred)
