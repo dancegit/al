@@ -1501,10 +1501,12 @@ recorded for exactly one item with the plan that remains, the bulk order and a b
 and a long note, and a layer without the script; `tests/test_browser_assign.py` (Chrome) the button in
 every Needs-you row and on every such page (disabled with its reason in a layer generated before
 `al assign`), the plan of a rejected review at 1280 and 390 pixels and its start with a sentence for
-the agent, "I approve this, continue" and the plan that remains, **Give all N to agents** with the
-plans first, and the left-out count on the Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves
-`work-assign-needs-you-1280.png`, `work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
-`work-assign-preview-rejected-390.png`, `work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
+the agent, "I approve this, continue" and the plan that remains, a live attempt shown as running with
+its run link and no start, **Give all N to agents** with the plans first, and the left-out count on the
+Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves `work-assign-needs-you-1280.png`,
+`work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
+`work-assign-preview-rejected-390.png`, `work-assign-running-1280.png`, `assign-running-1280.png`,
+`work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
 `assign-bulk-1280.png` and `work-assign-left-out-1280.png`. The Automatic switch:
 `tests/test_assign_auto_model.py` checks the setting's one format, its atomic write and removal, the
 `assign_auto` view of a layer (a broken file, `--read-only`, `--no-start`, `--no-stand-in`, the

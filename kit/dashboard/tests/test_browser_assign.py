@@ -8,8 +8,8 @@ real git history; the layer's own adws/assign.py runs with the mock agent).
 
 Skipped without Playwright or Chrome (nothing is downloaded). With AL_DASHBOARD_SHOTS=<directory> the
 tests save work-assign-needs-you-1280.png, work-assign-button-1280.png, work-assign-preview-rejected-1280.png,
-work-assign-preview-rejected-390.png, work-assign-running-1280.png, work-assign-preview-person-1280.png,
-work-assign-approved-1280.png, assign-bulk-1280.png and work-assign-left-out-1280.png there."""
+work-assign-preview-rejected-390.png, work-assign-running-1280.png, assign-running-1280.png,
+work-assign-preview-person-1280.png, work-assign-approved-1280.png, assign-bulk-1280.png and work-assign-left-out-1280.png there."""
 from __future__ import annotations
 
 import json
@@ -279,6 +279,8 @@ def test_a_live_attempt_shows_as_running(scenario, tab):
     assert not page.query_selector(".assign-card button.assign-start"), "no Start while the attempt runs"
     no_personal_paths(page)
     shot(page, "work-assign-running-1280.png")
+    # also under a name the shared screenshots artefact (first twelve by name) keeps: C5's proof
+    shot(page, "assign-running-1280.png")
 
 
 def test_needs_a_person_offers_the_approval(scenario, tab):
