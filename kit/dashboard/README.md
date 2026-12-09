@@ -1051,7 +1051,7 @@ part of the voice helper's page context: tool paths are never sent to it.
 
 ### `POST /api/settle`
 
-`{layer, run, as: landed|superseded|abandoned|shipped, by, note, who, allow_no_commits}` passes the same guard as every write (a body
+`{layer, run, as: landed|superseded|abandoned|shipped, by, note, who, allow_no_commits, keep_scratch}` passes the same guard as every write (a body
 of at most 4 KiB; refused with `--read-only`). Only those keys are accepted. `by` is empty, a run of the
 layer (8 hexadecimal characters with a `state.json`) or a commit (7 to 40 hexadecimal characters that `git
 cat-file -e` finds in the application repository). `shipped` (shipped to a pull request or a branch, not
@@ -1059,8 +1059,10 @@ merged yet) needs `by`: the pull request's URL (`http://` or `https://`, at most
 looked up) or the commit; such a run leaves Needs you, is checked for landing like an unsettled one and
 moves to Landed once git shows its work on the target. A note is at most 500 characters (kept as one
 paragraph), `who` at most 80 printable characters on one line. An unknown layer or run is 404, a running or
-unknown run 409, any other bad field 400. It writes `agents/<id>/settlement.json` (above) and nothing
-else, recomputes the layer's buckets and answers `{"status": "settled", "record": …}`. `al settle` writes
+unknown run 409, any other bad field 400. It writes `agents/<id>/settlement.json` (above), removes the
+run's worktree and the large directory copies under `agents/<id>/scratch` (`release_scratch`, listed in
+`scratch/REMOVED.json`; `keep_scratch: true` keeps them), recomputes the layer's buckets and answers
+`{"status": "settled", "record": …, "worktree": …, "scratch": {removed, kept, bytes, files, error} | null}`. `al settle` writes
 the same record with `"via": "cli"`.
 
 ### `POST /api/promotion`

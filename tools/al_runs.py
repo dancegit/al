@@ -15,12 +15,19 @@ agents/<id> and artefacts/<id> stay): exit 0 written, 2 bad use, 3 refused (the 
 names neither a run nor a commit, or --as landed for a run that made no commits of its own past its
 start base, unless a person passes --allow-no-commits, which the settlement records), 4 no such run. A worktree that cannot be removed is said, not an error.
 
+Settle and prune also remove the large directory copies under agents/<id>/scratch/ (an agent's copy
+of the tree or a baseline checkout: each directory over 100 MB, or maxDirMB of
+agents/settings/scratch.json) and list them in agents/<id>/scratch/REMOVED.json; the small files,
+keep/, stray/, left-out/ and live worktrees stay (dashboard.py release_scratch). `al settle
+--keep-scratch` keeps them.
+
 `al runs LAYER prune --landed --older-than DAYS [--dry-run]` removes what finished runs leave behind,
 for runs in the landed or settled bucket that ended more than DAYS ago: the worktree, the podman
 container (only with podman on PATH) and the local branch. It never deletes the target branch, a
 stage branch, the default branch, a branch checked out in another worktree or the branch of a run
 settled as shipped that has not landed (the head of its pull request), and it keeps
 agents/<id> and artefacts/<id>; what it removed is noted in the run's settlement under "pruned".
+A run pruned earlier is looked at again for its scratch copies only.
 """
 from __future__ import annotations
 
@@ -206,7 +213,7 @@ def list_runs(layer_dir: Path, view: str = "needs-you", as_json: bool = False, f
 # ---------------------------------------------------------------- settle
 
 def settle(layer_dir: Path, run: str, as_: str, by: str = "", note: str = "", who: str = "",
-           allow_no_commits: bool = False) -> int:
+           allow_no_commits: bool = False, keep_scratch: bool = False) -> int:
     d = kit()
     layer = _load(layer_dir)
     if not d.RUN_ID.match(run or "") or not (layer.path / "agents" / run / "state.json").is_file():
@@ -232,6 +239,13 @@ def settle(layer_dir: Path, run: str, as_: str, by: str = "", note: str = "", wh
         print(f"removed worktree {removed} (agents/{run} is kept)")
     elif why:
         print(f"kept worktree {worktree_dir(layer)}/{run}: {why}")
+    if not keep_scratch:
+        try:   # settling never fails because of scratch
+            result = d.release_scratch(layer.path, run, repo, by="al settle")
+        except OSError as exc:
+            result = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": str(exc)}
+        for line in d.scratch_lines(result, run):
+            print(line)
     return 0
 
 
@@ -289,14 +303,14 @@ def prune(layer_dir: Path, older_than_days: float, dry_run: bool = False) -> int
     for row in rows_of(layer):
         if row.get("bucket") not in ("landed", "settled") or not row.get("ended") or row["ended"] > limit:
             continue
-        if (row.get("settled") or {}).get("pruned"):
-            continue
+        already = (row.get("settled") or {}).get("pruned")
+        already = already if isinstance(already, dict) else None   # pruned earlier: its scratch only
         if (row.get("settled") or {}).get("as") == "shipped" and row.get("bucket") != "landed":
             continue                                   # its branch is the head of a pull request not merged yet
         did: dict[str, Any] = {"at": d.utc_stamp(), "branch": "", "tip": "", "worktree": "", "container": ""}
         lines: list[str] = []
         tree = layer.path / worktree_dir(layer) / row["id"]
-        if tree.exists():
+        if not already and tree.exists():
             if not dry_run:
                 done = _git(repo, "worktree", "remove", "--force", str(tree))
                 if done.returncode != 0:
@@ -306,7 +320,7 @@ def prune(layer_dir: Path, older_than_days: float, dry_run: bool = False) -> int
                 did["worktree"] = str(tree.relative_to(layer.path))
                 lines.append(f"{verb} worktree {did['worktree']}")
         container = f"al-{layer.name}-{row['id']}"
-        if podman and subprocess.run([podman, "container", "exists", container], capture_output=True,
+        if not already and podman and subprocess.run([podman, "container", "exists", container], capture_output=True,
                                      timeout=30, check=False).returncode == 0:
             if dry_run or subprocess.run([podman, "rm", "-f", container], capture_output=True, timeout=60,
                                          check=False).returncode == 0:
@@ -314,7 +328,7 @@ def prune(layer_dir: Path, older_than_days: float, dry_run: bool = False) -> int
                 lines.append(f"{verb} container {container}")
         branch = str(row.get("branch") or "")
         tip = _git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").stdout.strip() if branch else ""
-        if tip:
+        if not already and tip:
             keep = protected_branch(layer, row, branch) or (
                 f"checked out in {checked_out(repo, branch, layer.path / worktree_dir(layer) / row['id'])}"
                 if checked_out(repo, branch, layer.path / worktree_dir(layer) / row["id"]) else "")
@@ -323,7 +337,14 @@ def prune(layer_dir: Path, older_than_days: float, dry_run: bool = False) -> int
             elif dry_run or _git(repo, "branch", "-D", branch).returncode == 0:
                 did.update(branch=branch, tip=tip)
                 lines.append(f"{verb} branch {branch} (was {tip[:7]})")
-        if not (did["worktree"] or did["container"] or did["branch"]):
+        try:
+            scratch = d.release_scratch(layer.path, row["id"], repo, dry_run=dry_run, by="al runs prune")
+        except OSError as exc:
+            scratch = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": str(exc)}
+        lines.extend(d.scratch_lines(scratch, row["id"], dry_run))
+        if scratch["removed"]:
+            did["scratch"] = {"dirs": [r["name"] for r in scratch["removed"]], "bytes": scratch["bytes"]}
+        if not (did["worktree"] or did["container"] or did["branch"] or did.get("scratch")):
             for line in lines:
                 print(line)
             continue
@@ -332,7 +353,8 @@ def prune(layer_dir: Path, older_than_days: float, dry_run: bool = False) -> int
         for line in lines:
             print(f"  {line}")
         if not dry_run:
-            d.add_pruned(layer.path, row["id"], did, row.get("landing"))
+            d.add_pruned(layer.path, row["id"], {**already, "scratch": did["scratch"]} if already else did,
+                         row.get("landing"))
     if not dry_run and pruned:
         _git(repo, "worktree", "prune")
     print(f"{'would prune' if dry_run else 'pruned'} {pruned} run{'' if pruned == 1 else 's'}; "
@@ -348,7 +370,8 @@ def main(a: Any, al: Any) -> int:
     layer_dir = a.layer.resolve()
     if a.cmd == "settle":
         return settle(layer_dir, a.run, a.as_, a.by or "", a.note or "", a.who or "",
-                      allow_no_commits=bool(getattr(a, "allow_no_commits", False)))
+                      allow_no_commits=bool(getattr(a, "allow_no_commits", False)),
+                      keep_scratch=bool(getattr(a, "keep_scratch", False)))
     if a.action == "prune":
         if not a.landed or a.older_than is None:
             print("usage: al runs LAYER prune --landed --older-than DAYS [--dry-run]", file=sys.stderr)
