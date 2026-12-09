@@ -51,7 +51,7 @@ MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no white
 # of the model it was routed to (see agents.run_prompt). A fallback is never below Opus 5.5: the
 # Opus 5.5 floor holds for every route and for FALLBACK_MODELS. The only exception is
 # LIMIT_FALLBACK_AGENTS, reached only after an Opus 5.5 call was refused at a limit (the project
-# owner's decision, request 9747).
+# owner's decision).
 FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
 # A call routed to a key model that is refused at a limit is retried once on the layer's declared
 # agent with that id, on that agent's strongest tier (strongest_tier); never selected by normal routing.

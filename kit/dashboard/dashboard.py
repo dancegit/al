@@ -4087,8 +4087,9 @@ def _worktree_dir(layer_ir: dict[str, Any]) -> str:
 
 
 def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, repo: Path | None) -> tuple[str, str]:
-    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else (its branch,
-    agents/<id> and artefacts/<id> stay): `git worktree remove --force`; when git refuses, the directory
+    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else here (its branch,
+    agents/<id> and artefacts/<id> stay; the large copies under agents/<id>/scratch go by release_scratch,
+    called after it): `git worktree remove --force`; when git refuses, the directory
     itself and then `git worktree prune`. The twin of the runtime's adw_modules/diskuse.py
     release_worktree (keep the two alike) → (the removed path relative to the layer, ""), ("", "")
     without a worktree, ("", why) when it is still there."""
@@ -4110,6 +4111,180 @@ def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, rep
     if tree.exists() or tree.is_symlink():
         return "", (errors[0] if errors else f"{relative} could not be removed")
     return relative, ""
+
+
+SCRATCH_SETTING_FILE = "agents/settings/scratch.json"   # the layer's local setting, never committed: {"version": 1, "maxDirMB": N}
+SCRATCH_MAX_DIR_MB = 100                                # a directory under scratch/ over this many MB is a copy that goes
+SCRATCH_RECORD = "REMOVED.json"                         # agents/<id>/scratch/REMOVED.json: what went, and what was kept
+SCRATCH_KEPT_DIRS = ("keep", "stray", "left-out")       # al's own directories under scratch/, never removed
+
+
+def scratch_threshold(layer_dir: Path) -> int:
+    """The size in bytes over which a directory under agents/<id>/scratch is removed when its run is
+    settled or pruned: maxDirMB of agents/settings/scratch.json, SCRATCH_MAX_DIR_MB without the file.
+    ValueError (one line with a hint) for a file that is not JSON or a maxDirMB that is not a positive int."""
+    path = Path(layer_dir) / SCRATCH_SETTING_FILE
+    hint = "fix or remove it"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return SCRATCH_MAX_DIR_MB << 20
+    except OSError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: cannot read it ({exc.strerror}); {hint}") from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: not JSON; {hint}") from exc
+    mb = data.get("maxDirMB") if isinstance(data, dict) else None
+    if not isinstance(mb, int) or isinstance(mb, bool) or mb <= 0:
+        raise ValueError(f'{SCRATCH_SETTING_FILE}: expected {{"version": 1, "maxDirMB": N}} with N a positive integer; {hint}')
+    return mb << 20
+
+
+def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
+    """Walk `path` without following a symlink → (apparent bytes of its regular files, entries, why it
+    must stay: another filesystem inside, a .git directory, or a .git file whose gitdir exists; "" otherwise).
+    The walk records the first why and goes on measuring, never entering a .git directory or another filesystem."""
+    root = Path(path)
+    total = files = 0
+    why = ""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            rel = os.path.relpath(entry.path, root)
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != device:
+                why = why or f"crosses a filesystem boundary at {rel}"
+                continue                       # neither counted nor entered
+            is_dir = entry.is_dir(follow_symlinks=False)
+            if not is_dir:
+                files += 1                     # a symlink counts, and is never followed
+            if entry.is_symlink():
+                continue
+            if is_dir:
+                if entry.name == ".git":
+                    why = why or f"contains a .git directory ({rel})"
+                    continue                   # never entered
+                stack.append(Path(entry.path))
+                continue
+            if entry.is_file(follow_symlinks=False):
+                total += st.st_size
+                if entry.name == ".git":
+                    text = read_text(Path(entry.path), cap=4096).strip()
+                    if text.startswith("gitdir:"):
+                        target = Path(text[len("gitdir:"):].strip())
+                        target = target if target.is_absolute() else Path(current) / target
+                        if target.exists():
+                            why = why or f"a registered git worktree (gitdir {target})"
+    return total, files, why
+
+
+def _registered_worktrees(repo: Path | None) -> list[Path]:
+    """The resolved worktree paths `git worktree list` gives for `repo`, [] without one."""
+    if repo is None:
+        return []
+    out = safe_git(repo, "worktree", "list", "--porcelain", timeout=WORKTREE_GIT_TIMEOUT)
+    paths: list[Path] = []
+    for line in (out or "").splitlines():
+        if line.startswith("worktree "):
+            with contextlib.suppress(OSError, RuntimeError):
+                paths.append(Path(line[len("worktree "):]).resolve())
+    return paths
+
+
+def release_scratch(layer_dir: Path, run_id: str, repo: Path | None = None, *, dry_run: bool = False,
+                    by: str = "") -> dict[str, Any]:
+    """A settled or pruned run gives back the large directory copies directly under agents/<id>/scratch
+    (an agent's copy of the tree or a baseline checkout): each directory over scratch_threshold goes,
+    listed in scratch/REMOVED.json. Kept: the files directly under scratch/, keep/, stray/ and left-out/,
+    a directory at or under the threshold, and one that is or holds a live git worktree, holds a .git
+    directory or crosses a filesystem boundary (listed as kept, with why). A symlink is never followed and
+    nothing outside scratch/ is touched. `dry_run` measures only. → {removed, kept, bytes, files, error}."""
+    result: dict[str, Any] = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": ""}
+    if not RUN_ID.match(run_id or ""):
+        result["error"] = "not a run id"
+        return result
+    scratch = Path(layer_dir) / "agents" / run_id / "scratch"
+    if scratch.is_symlink() or not scratch.is_dir():
+        return result
+    try:
+        threshold = scratch_threshold(layer_dir)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+    device = scratch.lstat().st_dev
+    worktrees: list[Path] | None = None
+    with os.scandir(scratch) as listing:
+        entries = sorted(listing, key=lambda e: e.name)
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False) or entry.name in SCRATCH_KEPT_DIRS:
+            continue
+        size, files, why = _scratch_measure(Path(entry.path), device)
+        if size <= threshold:
+            continue
+        if not why:
+            if worktrees is None:
+                worktrees = _registered_worktrees(repo)
+            here = Path(entry.path).resolve()
+            hit = next((w for w in worktrees if w == here or here in w.parents), None)
+            if hit is not None:
+                why = f"a registered git worktree ({hit})"
+        item: dict[str, Any] = {"name": entry.name, "bytes": size, "files": files}
+        if why:
+            result["kept"].append({**item, "why": why})
+            continue
+        if not dry_run:
+            assert Path(entry.path).parent == scratch
+            try:
+                shutil.rmtree(entry.path)
+            except OSError as exc:
+                result["kept"].append({**item, "why": f"could not be removed: {exc.strerror or exc}"})
+                continue
+        result["removed"].append(item)
+        result["bytes"] += size
+        result["files"] += files
+    if not dry_run and (result["removed"] or result["kept"]):
+        path = scratch / SCRATCH_RECORD
+        earlier = read_json(path)
+        earlier_removed = earlier.get("removed") if isinstance(earlier, dict) else None
+        stamp = utc_stamp()
+        record = {"version": 1,
+                  "removed": (earlier_removed if isinstance(earlier_removed, list) else [])
+                  + [{**r, "at": stamp, "by": by} for r in result["removed"]],
+                  "kept": result["kept"]}
+        _write_record(path, record)
+    return result
+
+
+def scratch_lines(result: dict[str, Any], run_id: str, dry_run: bool = False) -> list[str]:
+    """The lines `al settle` and `al runs … prune` print for a release_scratch result."""
+    def mb(n: int) -> str:
+        return f"{n / 2**20:.1f} MB"
+    base = f"agents/{run_id}/scratch"
+    lines: list[str] = []
+    removed = result.get("removed") or []
+    if removed:
+        n = len(removed)
+        noun = "copy" if n == 1 else "copies"
+        names = ", ".join(r["name"] for r in removed)
+        head = f"would remove {n} scratch {noun}" if dry_run else f"removed {n} scratch {noun}"
+        line = f"{head} ({mb(result.get('bytes', 0))}, {result.get('files', 0)} files) from {base}: {names}"
+        if not dry_run:
+            line += f"; listed in {base}/{SCRATCH_RECORD}"
+        lines.append(line)
+    for kept in result.get("kept") or []:
+        lines.append(f"kept {base}/{kept['name']} ({mb(kept['bytes'])}): {kept['why']}")
+    if result.get("error"):
+        lines.append(f"kept {base}: {result['error']}")
+    return lines
 
 
 def remove_settlement(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
@@ -7792,6 +7967,12 @@ class Model:
             worktree, _why = release_worktree(layer.path, layer.ir, run_id, app_repo(layer.path, layer.ir))
         except OSError:
             worktree = ""
+        scratch: dict[str, Any] | None = None
+        if request.get("keep_scratch") is not True:
+            try:   # nor because of its scratch copies
+                scratch = release_scratch(layer.path, run_id, app_repo(layer.path, layer.ir), by="dashboard")
+            except OSError as exc:
+                scratch = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": str(exc)}
         fresh = model.summary(self._extras(layer, run_id))
         with self.lock:
             self.summaries[key] = fresh
@@ -7800,7 +7981,7 @@ class Model:
         self.refresh_attention(layer)
         self.standin_note(layer, {"run": run_id, "kind": "settle", "action": "settle",
                                   "outcome": f"settled as {record['as']}"})
-        return 200, {"status": "settled", "record": record, "worktree": worktree}
+        return 200, {"status": "settled", "record": record, "worktree": worktree, "scratch": scratch}
 
     # ---------------------------------------------------------------- resolve with an agent
     def _run_of(self, layer_key: str, run_id: Any) -> tuple[Layer | None, int, str]:
@@ -13568,7 +13749,9 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/settle {layer, run, as: landed|superseded|abandoned|shipped, by, note, who}: a person's
         record that a finished run needs nothing more (agents/<id>/settlement.json), behind every write guard
         (shipped: `by` is the pull request's URL or the commit; listed as landed once git shows it).
-        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any)."""
+        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any).
+        The run's worktree goes, and so do the large directory copies under agents/<id>/scratch
+        (release_scratch; the answer's `scratch`) unless the body has keep_scratch: true (`scratch`: null)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -13576,7 +13759,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
-        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits"}
+        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits", "keep_scratch"}
         if isinstance(data, dict) and "undo" in data:   # {"layer", "run", "undo": true}: the settlement goes
             if set(data) != {"layer", "run", "undo"} or data["undo"] is not True or not isinstance(data.get("layer"), str) \
                     or not isinstance(data.get("run"), str):

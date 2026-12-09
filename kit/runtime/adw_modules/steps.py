@@ -14,6 +14,7 @@ from . import affected
 from . import artefacts
 from . import discipline
 from . import checkenv
+from . import cmdenv
 from . import coverage_map
 from . import delivery
 from . import events
@@ -143,7 +144,8 @@ def plan_for(layer: Any, state: Any, env_stack: Any, step: dict[str, Any], phase
             if reference is None:
                 reference = (affected.base(layer, state, env_stack) if phase == "gate"
                              else affected.reference(layer, state, env_stack, step, tree))
-        return testing.plan_check(layer, state, env_stack, step, phase, reference or "", tree or "")
+        plan = testing.plan_check(layer, state, env_stack, step, phase, reference or "", tree or "")
+        return testing.defer_missing_data(layer, state, env_stack, plan)
     except Exception as exc:  # noqa: BLE001 — a depth that cannot be decided means "run it all"
         why = f"the depth could not be decided ({type(exc).__name__}: {exc})"[:300]
         print(f"[adw {state.adw_id}] check {step.get('name')}: {why}; running the full form")
@@ -240,8 +242,12 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
             "cmd": str(step["cmd"]), "attempt": attempt, "log": relative_log}
     stack = checkenv.stack_for(layer, state, step, env_stack)
     env_id = checkenv.target(layer.adw(state.adw), step)
+    line, env_facts = cmdenv.apply(command, cmd)
+    deferred = list(command.get("deferredData") or [])
+    print(f"[adw {state.adw_id}] check {name}: {cmdenv.text(env_facts)}")
+    _print_deferred(state, f"check {name}", deferred)
     with slots.slot(layer, "checks", f"adw {state.adw_id} check {name}"):
-        argv = stack.wrap(cmd)
+        argv = stack.wrap(line)
         events.emit("check.start", **span)
         started = time.monotonic()
         started_wall = time.time()
@@ -254,11 +260,15 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
             log_text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.is_file() else ""
             acc = testing.accounting(plan, seconds, log_text, str(step["cmd"]), layer)
         events.emit("check.end", **span, exit=exit_code, seconds=round(seconds, 3),
-                    **_skip_fields(report, env_id), **(_depth_fields(acc) if acc is not None else {}))
+                    **_skip_fields(report, env_id), **(_depth_fields(acc) if acc is not None else {}),
+                    env=env_facts, **({"deferred": deferred} if deferred else {}))
     # a result belongs to a tree only when the command left the worktree as it found it
     tree = tree_before if tree_before and tree_before == affected.tree(layer, state, env_stack) else ""
     outcome = affected.PASSED if exit_code == 0 else affected.FAILED
-    record: dict[str, Any] = {"cmd": cmd, "exit": exit_code, "log": relative_log, "outcome": outcome, "tree": tree}
+    record: dict[str, Any] = {"cmd": cmd, "exit": exit_code, "log": relative_log, "outcome": outcome, "tree": tree,
+                              "env": env_facts}
+    if deferred:
+        record["deferred"] = deferred
     if report is not None:
         record["skips"] = report.as_dict()
     if problems:
@@ -286,6 +296,13 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
     if report is not None:
         artefacts.write_manifest(layer, state)  # reviewers see the skips without a #:collect
     return exit_code
+
+
+def _print_deferred(state: Any, label: str, deferred: list[dict[str, Any]]) -> None:
+    for item in deferred:
+        missing = ", ".join(str(path) for path in item.get("missing") or [])
+        print(f"[adw {state.adw_id}] {label}: {item.get('test')} deferred to forge CI: "
+              f"{missing} is not in this sparse worktree")
 
 
 def _skip_rules(layer: Any, state: Any, step: dict[str, Any], log_path: Path, started_wall: float,
@@ -323,8 +340,12 @@ def _decision_text(name: str, decision: Any, entry: dict[str, Any]) -> str:
     lines = [f"al: check {name} not run: {affected.summary_text(entry)}"]
     if decision.action == affected.REUSE:
         source = decision.source or {}
-        lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on the same tree; "
-                     f"log {source.get('log')}")
+        if source.get("tree") and str(source["tree"]) != str(decision.tree or ""):
+            lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on tree {source['tree']}; "
+                         f"nothing it covers changed since; log {source.get('log')}")
+        else:
+            lines.append(f"al: it passed in {source.get('phase')} step {source.get('step')} on the same tree; "
+                         f"log {source.get('log')}")
     else:
         lines.append(f"al: compared with {decision.reference or '(unknown)'}")
     lines.append(f"al: tree {decision.tree or '(unknown)'}")
@@ -478,16 +499,21 @@ def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], 
     tracked = plan is not None and _tracked(layer, plan)
     stack = checkenv.stack_for(layer, state, check, env_stack) if check is not None else env_stack
     env_id = checkenv.target(layer.adw(state.adw), check) if check is not None else None
-    argv = stack.wrap(run_line)
+    effective = (plan.command if plan is not None else None) or command
+    line, env_facts = cmdenv.apply(effective, run_line)
+    deferred = list(effective.get("deferredData") or [])
+    print(f"[adw {state.adw_id}] {phase}: {command['name']}: {cmdenv.text(env_facts)}")
+    _print_deferred(state, f"{phase}: {command['name']}", deferred)
+    argv = stack.wrap(line)
     events.emit("check.start", **span)
     started = time.monotonic()
     started_wall = time.time()
-    limit = int(((plan.command if plan is not None else None) or command).get("timeout", 1800))
+    limit = int(effective.get("timeout", 1800))
     code, _output = run_command(argv, stack.cwd, stack.process_env(), limit, log_path=log_path)
-    fields: dict[str, Any] = {}
+    fields: dict[str, Any] = {"env": env_facts, **({"deferred": deferred} if deferred else {})}
     if check is not None:
         code, report, _problems = _skip_rules(layer, state, check, log_path, started_wall, code)
-        fields = _skip_fields(report, env_id)
+        fields.update(_skip_fields(report, env_id))
     seconds = time.monotonic() - started
     acc = None
     if tracked:
@@ -569,7 +595,7 @@ def run_check_with_resolve(layer: Any, state: Any, step: dict[str, Any], env_sta
     for attempt in range(retries + 1):
         # the depth first: the form it chooses is part of the definition affected.decide compares
         plan = plan_for(layer, state, env_stack, step, phase)
-        decision = affected.decide(layer, state, env_stack, step, command=plan.command)
+        decision = affected.decide(layer, state, env_stack, step, command=plan.command, phase=phase)
         if decision.action != affected.RUN:
             entry = _decided(layer, state, step, decision, phase)
             print(f"[adw {state.adw_id}] check {name} not run: {affected.summary_text(entry)}")

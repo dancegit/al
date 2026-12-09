@@ -966,17 +966,35 @@
         "description": "The al command itself works: eject, in-repo layers, al improve, dashboard generation",
         "maxTargeted": 200,
         "name": "test-tools",
-        "pathMap": [],
+        "pathMap": [
+          {
+            "source": "tools/al_{name}.py",
+            "tests": "tests/tools/test_{name}*.py"
+          },
+          {
+            "source": "tools/{name}.py",
+            "tests": "tests/tools/test_{name}*.py"
+          },
+          {
+            "source": "kit/dashboard/static/{name}",
+            "tests": "tests/tools/test_dashboard_[eg]*.py"
+          },
+          {
+            "source": "kit/dashboard/static/voice{name}",
+            "tests": "tests/tools/test_al_voice.py"
+          }
+        ],
         "recordCoverage": "none",
         "reuse": true,
         "run": "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4",
         "select": [
           "changed-tests",
+          "path-map",
           "imports"
         ],
         "selectCmd": "",
-        "smoke": "",
-        "targeted": "",
+        "smoke": "env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest -q tests/tools/test_tools_found.py",
+        "targeted": "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest -q -n 4 {tests}",
         "testRoot": "",
         "timeout": 3600
       },
@@ -1013,22 +1031,35 @@
         "always": true,
         "coverageFile": "",
         "coverageRun": "",
-        "covers": [],
+        "covers": [
+          "kit/dashboard",
+          "kit/runtime"
+        ],
         "description": "The dashboard's model and HTTP server work: unit and HTTP tests, no browser",
         "maxTargeted": 200,
         "name": "test-dashboard",
-        "pathMap": [],
+        "pathMap": [
+          {
+            "source": "kit/dashboard/static/{name}",
+            "tests": "kit/dashboard/tests/test_[bs][re][or][wv]*.py"
+          },
+          {
+            "source": "kit/dashboard/static/voice{name}",
+            "tests": "kit/dashboard/tests/test_voice_server.py"
+          }
+        ],
         "recordCoverage": "none",
         "reuse": true,
         "run": "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)",
         "select": [
           "changed-tests",
+          "path-map",
           "imports"
         ],
         "selectCmd": "",
-        "smoke": "",
-        "targeted": "",
-        "testRoot": "",
+        "smoke": "(cd kit/dashboard && uv run --with pytest pytest -q tests/test_server.py)",
+        "targeted": "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})",
+        "testRoot": "kit/dashboard",
         "timeout": 1800
       },
       {
@@ -1064,18 +1095,28 @@
         "description": "The dashboard's unit, HTTP and real-browser tests, with screenshots of the page written to kit/dashboard/shots",
         "maxTargeted": 200,
         "name": "test-dashboard-proof",
-        "pathMap": [],
+        "pathMap": [
+          {
+            "source": "kit/dashboard/static/{name}",
+            "tests": "kit/dashboard/tests/test_[bs][re][or][wv]*.py"
+          },
+          {
+            "source": "kit/dashboard/static/voice{name}",
+            "tests": "kit/dashboard/tests/test_voice_server.py"
+          }
+        ],
         "recordCoverage": "none",
         "reuse": true,
         "run": "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)",
         "select": [
           "changed-tests",
+          "path-map",
           "imports"
         ],
         "selectCmd": "",
-        "smoke": "",
-        "targeted": "",
-        "testRoot": "",
+        "smoke": "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests/test_server.py)",
+        "targeted": "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})",
+        "testRoot": "kit/dashboard",
         "timeout": 2400
       },
       {

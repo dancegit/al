@@ -634,6 +634,20 @@ needs its worktree made again from the branch. Exit codes: 0 written, 2 bad use,
 still running, `--by` names neither a run nor a commit, or `--as landed` for a run that made no
 commits), 4 no such run.
 
+**Scratch copies go too.** Agents keep their working files in `agents/<id>/scratch/`, and some copy
+the whole application tree or a baseline checkout in there. Settling a run (`al settle` or the
+dashboard's settle form) also removes each directory directly under `scratch/` larger than 100 MB, and
+lists what went, with its size and file count, in `agents/<id>/scratch/REMOVED.json`. It keeps the
+regular files directly under `scratch/`, al's own `keep/`, `stray/` and `left-out/`, a live git
+worktree, a directory that holds a `.git` directory and anything across a filesystem boundary (each of
+the last three is printed as kept, with why); a symlink is never followed. `--keep-scratch` keeps every
+copy. The threshold is a setting of the layer on this machine, never committed:
+`agents/settings/scratch.json` `{"version": 1, "maxDirMB": 100}`. Settle then prints, for example:
+
+```
+removed 2 scratch copies (300.0 MB, 2 files) from agents/b000000b/scratch: full, main-abc123; listed in agents/b000000b/scratch/REMOVED.json
+```
+
 **Landed needs a commit of the run's own.** A run that stopped before it built anything (failed at
 its plan, say) has a branch that is only its start base, a commit already on the target. al counts
 the run's own commits past that base (recorded as `start_base` when the run starts; for older runs,
@@ -680,7 +694,10 @@ would prune 11 runs; agents/<id> and artefacts/<id> are kept
 ```
 
 It never deletes the target branch, a stage branch, the default branch, or a branch checked out in
-another worktree, and it notes what it removed in the run's `settlement.json`.
+another worktree, and it notes what it removed in the run's `settlement.json`. It also removes the large
+directory copies under `agents/<id>/scratch/`, as settling does (above), including those of runs it
+pruned earlier; `--dry-run` lists them with their sizes (`would remove 2 scratch copies (300.0 MB, 2
+files) from agents/<id>/scratch: full, main-abc123`).
 
 ## Numbers from the runs (`al kpis`)
 
@@ -1602,7 +1619,7 @@ as `ranOnFallback: "grok (opus usage limit)"` on the step record in `state.json`
 reads "ran on fallback model grok (opus usage limit)". A limit or any error on the Grok call stops
 the step as before, with no further hop. A layer without a `grok` agent behaves exactly as before:
 the Opus limit stops the run. This is an explicit exception to the Opus 5.5 floor, decided by the
-project owner (request 9747) and scoped to limit fallbacks in al's router
+project owner and scoped to limit fallbacks in al's router
 (`models.LIMIT_FALLBACK_AGENTS`); Grok is never selected by normal routing, and `FALLBACK_MODELS`
 still only maps Fable to Opus 5.5. Keys: al reads no key to make the call; it passes the
 environment to the grok agent's own command, which reads `XAI_API_KEY` from the environment or
