@@ -400,7 +400,9 @@ def test_read_only_questions_need_no_confirmation(talk, monkeypatch, voice_site)
 
 # ---------------------------------------------------------------- approve & resume, give to an agent, settle
 
-def test_new_kinds_validate_and_read_back(talk, voice_site, tmp_path):
+def test_new_kinds_validate_and_read_back(talk, voice_site, tmp_path, monkeypatch):
+    # the talk layer's real launcher would re-derive STALE's record when 5 s pass between ticks
+    monkeypatch.setattr(d, "approvable_via_layer", lambda layer, runs, **more: (0, {}, ""))
     model, conv = talk
     layer_dir = voice_site["talk"]
     records = ap.add_approvable_runs(layer_dir)

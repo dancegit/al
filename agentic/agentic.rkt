@@ -137,6 +137,8 @@
   (artefact log)
   (artefact image #:id screenshots #:glob "kit/dashboard/shots/*.png")
   (artefact image #:id run-shots #:glob "kit/dashboard/shots/run-*.png" #:max-files 24)
+  ;; The assign card's proof shots (work-assign-*.png); the shared screenshots artefact keeps only twelve.
+  (artefact image #:id assign-shots #:glob "kit/dashboard/shots/work-assign-*.png" #:max-files 24)
   (artefact image #:id showcase-stills #:glob "docs/showcase/*.png")
   (artefact video #:id showcase-clips #:glob "docs/showcase/*.mp4")
   ;; test-dashboard-proof writes about 60 screenshots to kit/dashboard/shots: all of them are kept as files
@@ -159,7 +161,7 @@
   ;; Zero-touch: two reviewer agents and every suite must pass, then the change is merged without a person.
   ;; A change under a protected path, or a very large one, still goes to a person.
   ;; screenshots (12 images) is collected by zte's dashboard check; the review takes every shot as a file (dashboard-shots).
-  (review auto #:id zero-touch #:artefacts (log dashboard-shots run-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
+  (review auto #:id zero-touch #:artefacts (log dashboard-shots run-shots assign-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
           #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration) #:require affected
           #:allowed-classes (chore bug feature) #:max-diff-lines 10000)
   (dashboard local #:port 8770)   ; 8765 is often taken by other tools

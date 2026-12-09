@@ -17,8 +17,10 @@ here runs and the run is exactly what it was before.
 A github or forgejo forge declared with `#:pull-requests #f` is used for CI and pushing only:
 ship and handoff get a forge-less view of the layer (`ship_layer`), so runs merge into the stage
 locally and write PR.md as without a forge, and `after_ship` then pushes the stage branch to
-`origin` (`push_remote`), where the forge's CI runs on it. Local branches are the truth; a refused
-push is recorded and never fails a delivered run.
+`origin` (`push_remote`), where the forge's CI runs on it. A local stage branch moves only to a
+commit the remote accepted: a refused push (the target moved meanwhile, or the push failed) undoes
+the run's local move, leaves the run undelivered and hands it over (`ship-failed:delivery refused:
+…`) for `al integrate LAYER RUN`.
 
 Standard library only.
 """
@@ -585,13 +587,13 @@ def _delivered_head(layer: Any, branch: str) -> str:
 
 
 def _push_stage(layer: Any, state: Any, remote: str) -> None:
-    """Push the stage branch the run was delivered into (#:pull-requests #f). A refused push never
-    fails the run: the work is delivered locally, and the next delivery or the promotion pushes
-    again. Only the privacy gate does: what it refuses must not be pushed by a later run either."""
+    """Push the stage branch the run was delivered into (#:pull-requests #f) and record `pushed`. A
+    refused push is undone and handed over by `_refuse_delivery`; the privacy gate fails the ship
+    step instead: what it refuses must not be pushed by a later run either."""
     branch = str(state.delivery.get("branch") or "")
     from . import privacy
 
-    try:  # privacy-scan: a refusal fails the ship step; every other refused push stays a note
+    try:  # privacy-scan: a refusal fails the ship step; every other refused push hands the run over
         privacy.before_push(layer, state, "ship", repo=Path(layer.app_root), remote=remote,
                             commit=f"refs/heads/{branch}", name=branch)
     except StepFailed as exc:
@@ -608,9 +610,46 @@ def _push_stage(layer: Any, state: Any, remote: str) -> None:
               "error": error[:300]}
     state.delivery["pushed"] = pushed
     events.emit("delivery.pushed", **pushed)
-    if not ok:
-        print(f"[adw {state.adw_id}] delivery: push of {branch} to {remote} refused: {error[:300]}; "
-              "the run is delivered locally, the next delivery or promotion pushes it again")
+
+
+def _refuse_delivery(layer: Any, state: Any, remote: str) -> None:
+    """The stage push failed: put the local stage branch back at the remote's commit (compare-and-swap
+    against the run's own merge, so a move by someone else stays), record the run as not delivered
+    and not shipped, and add a ship fallback so the runner hands it over for `al integrate`."""
+    app = Path(layer.app_root)
+    pushed = state.delivery["pushed"]
+    branch = str(state.delivery.get("branch") or "")
+    moved_to = str(state.delivery.get("head") or state.ship.get("commit") or "")
+    back = ""
+    try:
+        fetched = _git(app, ["fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}"])
+        if fetched.returncode == 0:
+            found = _git(app, ["rev-parse", "--verify", "--quiet", f"refs/remotes/{remote}/{branch}"])
+            back = found.stdout.strip() if found.returncode == 0 else ""
+    except LayerError:
+        back = ""
+    back = back or str(state.delivery.get("base") or "")
+    restored = ""
+    if back and moved_to and branch:
+        try:
+            result = _git(app, ["update-ref", "-m", f"al: delivery refused, back to {remote}/{branch} "
+                                f"[adw {state.adw_id}]", f"refs/heads/{branch}", back, moved_to])
+            restored = back if result.returncode == 0 else ""
+        except LayerError:
+            restored = ""
+    error = str(pushed.get("error") or "")
+    why = ("the target moved" if any(mark in error for mark in ("non-fast-forward", "fetch first", "[rejected]"))
+           else "the push failed")
+    lines = [line.strip() for line in error.splitlines() if line.strip()]
+    first = next((line for line in lines if "!" in line), lines[0] if lines else "")[:160]
+    following = f"al integrate LAYER {state.adw_id}"
+    state.delivery["delivered"] = False
+    state.delivery["push_refused"] = {"why": why, "error": error, "restored": restored, "next": following}
+    state.ship["shipped"] = False
+    state.ship["fallback"] = {"decided": state.ship.get("action", "merge"), "error": error}
+    state.ship["reasons"] = [*(state.ship.get("reasons") or []), f"ship-failed:delivery refused: {why} ({first})"]
+    print(f"[adw {state.adw_id}] delivery: refused: {why}: {first}; local {branch} is back at "
+          f"{restored[:12] or 'unchanged (it moved meanwhile)'}; next: {following}")
 
 
 def after_ship(layer: Any, state: Any) -> None:
@@ -624,6 +663,8 @@ def after_ship(layer: Any, state: Any) -> None:
         remote = push_remote(layer)
         if remote and not getattr(state, "dry_run", False):
             _push_stage(layer, state, remote)
+            if not state.delivery["pushed"]["ok"]:
+                _refuse_delivery(layer, state, remote)
     state.save(layer.layer_dir)
     events.emit("delivery.result", stage=state.delivery.get("stage"), branch=state.delivery.get("branch"),
                 delivered=state.delivery["delivered"], target=state.delivery["target"])

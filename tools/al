@@ -9,7 +9,7 @@
   al init    APP --in-repo [--dir agentic]   … or inside the application repository, committed with it
   al scout   APP [-o LLM.txt] [--layer LAYER]  deterministic LLM.txt draft (an LLM completes it: meta/commands/scout-codebase.md);
                                    with --layer, its declared forge is asked for branch protection
-  al scout   APP --into LAYER [--agent claude-code|mock] [--scout-mock F] [--timeout S] [--network] [--raw]
+  al scout   APP --into LAYER [--agent claude-code|pi|grok|mock] [--scout-mock F] [--timeout S] [--network] [--raw]
                                    complete LAYER's facts: run each detected command once in a throwaway worktree
                                    (exit code, duration) into LAYER/scout.json and LLM.txt, then an isolated agent
                                    reads the CI files (meta/commands/scout-codebase.md); APP is never changed;
@@ -28,7 +28,7 @@
                                    copy a kit template into LAYER/templates/ so your edits to it survive `al gen`
   al improve LAYER "request" [--dry-run] [--review human|agent] [--model-set T] [--model T=ID] [--max-cost USD]
                                    change the layer through al's own reviewed workflow: ends in a pull request
-  al author  LAYER [--agent claude-code|mock] [--mock F] [--preferences T] [--choice KEY=VALUE …] [--accept-existing] [--raw]
+  al author  LAYER [--agent claude-code|pi|grok|mock] [--mock F] [--preferences T] [--choice KEY=VALUE …] [--accept-existing] [--raw]
                                    have agentic.rkt written: hands meta/commands/author-layer.md to the agent CLI
                                    with the layer's LLM.txt and preferences built from its scout.json (--choice
                                    overrides one), then compiles it; never overwrites an agentic.rkt
@@ -37,7 +37,7 @@
   al author  LAYER --set-aside | --diff-set-aside
                                    move agentic.rkt to agentic.rkt.before-DATE (no agent; the rest of the layer is
                                    kept), or print the diff of the newest set-aside definition against agentic.rkt
-  al create  APP [--in-repo] [--agent claude-code|mock] [--mock F] [--scout-mock F] [--choice KEY=VALUE …]
+  al create  APP [--in-repo] [--agent claude-code|pi|grok|mock] [--mock F] [--scout-mock F] [--choice KEY=VALUE …]
                                    a layer beside APP (or inside it with --in-repo) in one command, the sequence
                                    the dashboard runs: init, scout (--into), adopt, author, gen, check, result;
                                    `--choices [--json]` prints the choices the facts lead to (value, options,
@@ -1230,13 +1230,45 @@ GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df53
                    "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
 
 
+# curl, its certificates and xz (Node's archive) for the downloads of the agent CLIs: a slim base image has
+# none of them, and a layer's #:packages may bring curl without xz
+ENSURE_CURL = ("((command -v curl && command -v xz && [ -e /etc/ssl/certs/ca-certificates.crt ]) >/dev/null 2>&1 "
+               "|| (apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils "
+               "&& rm -rf /var/lib/apt/lists/*))")
+# The pi coding agent CLI (a local model such as Qwen4 through the agent switch) and the Node.js it needs
+# (pi needs node >= 22.19; Debian stable has 20). Node comes from https://nodejs.org/dist/<version>/, checked
+# against its SHASUMS256.txt; the version and the sums are raised together.
+PI_CLI_VERSION = "1.8.0"
+PI_NODE_VERSION = "v22.24.0"
+PI_NODE_SHA256 = {"x64": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+                  "arm64": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"}
+
+
+def pi_install_line(version: str, node: str, sums: dict[str, str], bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line: Node.js `node` (pinned, sha256-checked) unless a node >= 22 is there, then
+    `npm install -g @earendil-works/pi-coding-agent@version` into /opt/pi, linked onto PATH. Non-fatal
+    like grok's: an image without network still builds, and the agent switch says it cannot use pi."""
+    arches = " ".join(f"{arch}) n={name} s={digest};;" for arch, name, digest in
+                      (("x86_64", "x64", sums["x64"]), ("aarch64", "arm64", sums["arm64"])))
+    node_ok = "node -e 'process.exit(+process.versions.node.split(\".\")[0] < 22)' 2>/dev/null"
+    return (f"({ENSURE_CURL} && ({node_ok} || (a=$(uname -m) && case \"$a\" in {arches} *) exit 1;; esac "
+            f"&& curl -fsSL -o /tmp/node.tar.xz \"https://nodejs.org/dist/{node}/node-{node}-linux-$n.tar.xz\" "
+            f"&& echo \"$s  /tmp/node.tar.xz\" | sha256sum -c - && mkdir -p /opt/node "
+            f"&& tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 && rm -f /tmp/node.tar.xz "
+            f"&& ln -sfn /opt/node/bin/node {bin_dir}/node && ln -sfn /opt/node/bin/npm {bin_dir}/npm)) "
+            f"&& npm install -g --prefix /opt/pi @earendil-works/pi-coding-agent@{version} "
+            f"&& ln -sfn /opt/pi/bin/pi {bin_dir}/pi) "
+            f"|| (rm -f /tmp/node.tar.xz; echo 'al: the pi CLI was not installed in this image; "
+            f"the agent switch cannot use pi here')")
+
+
 def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
     """One shell line that downloads the pinned grok CLI for this machine's architecture, checks its
     sha256 and links it onto PATH. Non-fatal: an image without network or curl, an unknown
     architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
     download = f"{root}/bin/grok.download"
     arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
-    return (f'(a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
+    return (f'({ENSURE_CURL} && a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
             f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
             f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
             f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
@@ -1250,12 +1282,15 @@ AGENT_CLI_INSTALL = {
     "codex": "npm install -g @openai/codex",
     # non-fatal: an image without network or curl still builds, and the agent switch says why it cannot use grok
     "grok": grok_install_line(GROK_CLI_VERSION, GROK_CLI_SHA256),
+    # non-fatal as well: node (pinned) + the pi CLI; pi talks to the model server the host runs
+    "pi": pi_install_line(PI_CLI_VERSION, PI_NODE_VERSION, PI_NODE_SHA256),
 }
 # a #:setup line that contains the marker already installs that CLI
-AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
+AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/",
+                  "pi": "@earendil-works/pi-coding-agent"}
 # the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets
 # each the layer can use: grok only when the layer declares a `grok` agent or its local agent setting is grok
-SANDBOX_CLIS = ("claude-code", "grok")
+SANDBOX_CLIS = ("claude-code", "grok", "pi")
 
 
 def apt_guarded(packages: list[str], why: str) -> str:
@@ -1846,14 +1881,15 @@ if __name__ == "__main__":
 
     def switch_cli_lines(self, option_id: str) -> list[str]:
         """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
-        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent, only when the layer can use
-        grok (grok_reachable); none a #:setup line or agent_cli_lines (a kind-grok agent) already installs."""
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent: grok only when the layer can use
+        grok (grok_reachable); none a #:setup line or agent_cli_lines (an agent of that kind) already installs."""
         kinds = self.agent_kinds(option_id)
-        if "claude-code" not in kinds or not self.grok_reachable():
+        if "claude-code" not in kinds:
             return []
         setup = self.setup_text(option_id)
+        grok = self.grok_reachable()
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
-                if k != "claude-code" and k not in kinds and AGENT_CLI_MARK[k] not in setup]
+                if k != "claude-code" and (k != "grok" or grok) and k not in kinds and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.
@@ -2532,18 +2568,78 @@ def in_repo_notes(layer: Path, app: Path) -> list[str]:
             for xy, path in porcelain(app) if not (path == rel or path.startswith(rel + "/"))]
 
 
-def command_env_problems(ir: dict, app: Path) -> list[str]:
-    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
-    an `interpreter` that is not an accessible directory (absolute, or relative to the application
-    checkout), a `umask` that is not octal, a `workersMax` below 2."""
+TOOLCHAIN_FILE = "agents/settings/toolchain.json"  # the layer's host tools (cmdenv.TOOLCHAIN_FILE)
+TOOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def read_toolchain(layer: Path) -> dict[str, str]:
+    """{NAME: DIR} from the layer's untracked toolchain.json, by the rules of cmdenv.read_tools;
+    {} without the file, ValueError when it is broken."""
+    path = Path(layer) / TOOLCHAIN_FILE
+    if not path.exists():
+        return {}
+    problem = ValueError(f"{TOOLCHAIN_FILE}: expected {{\"tools\": {{NAME: \"/abs/dir\"}}}}; fix or remove it")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise problem from None
+    tools = data.get("tools") if isinstance(data, dict) else None
+    if not isinstance(tools, dict) or not all(
+            isinstance(n, str) and TOOL_NAME.fullmatch(n) and isinstance(d, str) and os.path.isabs(d)
+            for n, d in tools.items()):
+        raise problem
+    return dict(tools)
+
+
+def push_identity_problems(ir: dict) -> list[str]:
+    """One problem per `forge.pushIdentities` entry that Python's `re` (the runtime's engine) cannot
+    compile; the message describes the regular expression, never an identity."""
     problems: list[str] = []
-    for cmd in (ir.get("codebase") or {}).get("commands") or []:
+    for number, entry in enumerate((ir.get("forge") or {}).get("pushIdentities") or [], start=1):
+        if not isinstance(entry, str):
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: not a string")
+            continue
+        try:
+            re.compile(entry)
+        except re.error as e:
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: {e}")
+    return problems
+
+
+def command_env_problems(ir: dict, app: Path, layer: Path | None = None) -> list[str]:
+    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
+    an `interpreter` that is not a string or not an accessible directory (absolute, or relative to
+    the application checkout), a `hostTool` that is not a host-tool name, a `umask` that is not
+    octal, a `workersMax` below 2. With `layer`, a host tool configured in the layer's
+    agents/settings/toolchain.json must name an executable directory, and a broken file is a
+    problem; a host tool without an entry is not (the check runs with the inherited PATH)."""
+    problems: list[str] = []
+    commands = (ir.get("codebase") or {}).get("commands") or []
+    tools: dict[str, str] = {}
+    if layer is not None and any(cmd.get("hostTool") for cmd in commands):
+        try:
+            tools = read_toolchain(layer)
+        except ValueError as exc:
+            problems.append(str(exc))
+    for cmd in commands:
         name = cmd.get("name", "?")
-        interpreter = str(cmd.get("interpreter") or "")
+        raw = cmd.get("interpreter")
+        if raw not in (None, "") and not isinstance(raw, str):
+            problems.append(f"cmd {name}: #:interpreter {raw!r} is not a directory or (host-tool NAME)")
+            raw = ""
+        interpreter = str(raw or "")
         if interpreter:
             directory = Path(interpreter) if os.path.isabs(interpreter) else Path(app) / interpreter
             if not directory.is_dir() or not os.access(directory, os.X_OK):
                 problems.append(f"cmd {name}: #:interpreter {interpreter} does not exist or is not an executable directory")
+        tool = cmd.get("hostTool")
+        if tool not in (None, ""):
+            if not (isinstance(tool, str) and TOOL_NAME.fullmatch(tool)):
+                problems.append(f"cmd {name}: #:interpreter (host-tool {tool}) is not a known host-tool form: "
+                                "NAME is lowercase letters, digits, ., _ and -")
+            elif tool in tools and not (os.path.isdir(tools[tool]) and os.access(tools[tool], os.X_OK)):
+                problems.append(f"cmd {name}: host tool {tool}: {tools[tool]} ({TOOLCHAIN_FILE}) does not exist "
+                                "or is not an executable directory")
         umask = cmd.get("umask")
         if umask not in (None, "") and not re.fullmatch(r"0?[0-7]{3}", str(umask)):
             problems.append(f"cmd {name}: #:umask {umask} is not an octal umask like 022")
@@ -2564,6 +2660,7 @@ def check_layer(layer: Path) -> list[str]:
     ir = json.loads((layer / "agentic-layer.json").read_text())
     if ir != compile_layer(layer):
         problems.append("agentic-layer.json is stale: run `al gen`")
+    problems += push_identity_problems(ir)
     need = [f"commands/{c['name']}.md" for c in ir["commands"]] + [f"hops/{h['name']}.md" for h in ir["hops"]]
     need += [f"adws/adw_{a['name']}.py" for a in ir["adws"]] + ["adws/adw_modules/runner.py", "adws/dispatch.py", "adws/standin.py", "AL-DSL.llms.txt"]
     need += ["adws/integrate.py", "adws/verify_batch.py", "adws/assign.py"] + ([] if declares_kit_command(ir) else [f"commands/{KIT_COMMAND}.md"])
@@ -2612,7 +2709,7 @@ def check_layer(layer: Path) -> list[str]:
     if app.exists():
         adopted_problems, _notes = adopt_module().check(layer, app)
         problems += adopted_problems
-        problems += command_env_problems(ir, app)
+        problems += command_env_problems(ir, app, layer)
     if not app.exists():
         problems.append(f"application checkout {app} not found")
     elif (ir.get("layer") or {}).get("kind") == "in-repo":
@@ -2634,12 +2731,12 @@ def check_layer(layer: Path) -> list[str]:
 
 
 LOCAL_SETTINGS = ("agents/settings/models.json", "agents/settings/decider.json", "agents/settings/testing.json",
-                  "agents/settings/review.json")
+                  "agents/settings/review.json", "agents/settings/toolchain.json")
 
 
 def tracked_settings(layer: Path, ir: dict, app: Path) -> list[str]:
     """The layer's local settings (models, the stand-in decider's mode, the testing level, the
-    ship-without-review limit) are machine-local: committing one is a problem."""
+    ship-without-review limit, the host tools) are machine-local: committing one is a problem."""
     if (ir.get("layer") or {}).get("kind") == "in-repo":
         try:
             repo, prefix = app, f"{layer.resolve().relative_to(app.resolve()).as_posix()}/"
@@ -4550,6 +4647,7 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     argv += ["--workspace-depth", str(a.workspace_depth)] if a.workspace_depth is not None else []
     argv += ["--no-workspace"] if a.no_workspace else []
     argv += ["--no-actions"] if a.no_actions else []
+    argv += ["--author-agent", a.author_agent] if a.author_agent else []
     if a.token:
         env["AL_DASHBOARD_TOKEN"] = a.token   # not on argv, where `ps` would show it
     return argv, env
@@ -4603,7 +4701,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--into", type=Path, metavar="LAYER", help="complete LAYER's facts: run each detected command once in a "
                    "throwaway worktree (exit code, duration), write LAYER/scout.json and the draft LLM.txt, then have an "
                    "isolated agent read the CI files (meta/commands/scout-codebase.md)")
-    p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code",
+    p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code",
                    help="with --into: the agent that completes LLM.txt (mock: none, or --scout-mock F)")
     p.add_argument("--scout-mock", type=Path, metavar="FILE", help="with --into --agent mock: a JSON file of the files to write")
     p.add_argument("--timeout", type=int, default=600, metavar="S", help="with --into: seconds per command (default 600)")
@@ -4649,6 +4747,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workspace-depth", type=int, metavar="N", help="how deep below a workspace folder to look (default 1)")
     p.add_argument("--no-workspace", action="store_true", help="list no repositories, only layers")
     p.add_argument("--no-actions", action="store_true", help="the page runs no al command on a repository")
+    p.add_argument("--author-agent", choices=("claude-code", "pi", "grok"), default=None,
+                   help="the default agent of the page's create, adopt and reauthor actions (default claude-code; "
+                        "each confirmation can pick another)")
     p = sub.add_parser("run", help="start a workflow, or one command as a recorded run that never ships",
                        description="Start /NAME in LAYER through the layer's own start path (the dashboard's too): a "
                        "workflow the layer declares, or one command or hop (a single-command run: one step in the "
@@ -4969,7 +5070,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--diff", action="store_true", help="with --dry-run: print the unified diff of every file it would write")
     p = sub.add_parser("author", help="have the layer's agentic.rkt written from its LLM.txt by the agent CLI, then compile it")
     p.add_argument("layer", type=Path)
-    p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code")
+    p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code")
     p.add_argument("--mock", type=Path, metavar="FILE", help="with --agent mock: a JSON file of the files to write")
     p.add_argument("--preferences", metavar="TEXT", help="PITER choices in plain language, and where the codebase is")
     p.add_argument("--accept-existing", action="store_true",
@@ -4992,7 +5093,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("app", type=Path)
         p.add_argument("--in-repo", action="store_true",
                        help="put the layer inside APP (APP/agentic, committed with it) instead of beside it")
-        p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code", help="the agent of scout and author")
+        p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code", help="the agent of scout and author")
         p.add_argument("--mock", type=Path, metavar="FILE", help="with --agent mock: the author's files (as al author --mock)")
         p.add_argument("--scout-mock", type=Path, metavar="FILE", help="with --agent mock: the scout agent's files")
         p.add_argument("--choice", action="append", default=[], metavar="KEY=VALUE", help="override a choice (repeatable)")
@@ -5006,7 +5107,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("layer", nargs="?", type=Path, help="a layer whose settings (local.env, ~/.config/al/<name>.env) count")
     p.add_argument("--for", dest="for_", metavar="CMD,…", help="only check the prerequisites of these subcommands: "
                    "print ok, or one sentence per missing tool; no versions")
-    p.add_argument("--agent", choices=("claude-code", "codex", "mock"), help="the agent kind whose CLI counts")
+    p.add_argument("--agent", choices=("claude-code", "codex", "pi", "grok", "mock"), help="the agent kind whose CLI counts")
     p.add_argument("--json", action="store_true", help="print the rows as JSON")
     p.add_argument("--platform", action="store_true", help="what this host can run: OS, architecture, podman "
                    "(machine, rootless), Nix (flakes), a host browser, the environment kinds; changes nothing")

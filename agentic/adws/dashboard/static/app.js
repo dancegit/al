@@ -592,6 +592,76 @@
       view.error ? h("div", { class: "why error", text: view.error }) : null);
   }
 
+  const toolchainNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the page reloads
+
+  /** The Layer page's Toolchain card: this machine's tool directories for the cmds declared
+   * #:interpreter (host-tool NAME) (agents/settings/toolchain.json, never committed), each with its state and
+   * the cmds that use it, Reset when configured, and a form that sets one. Absent when the layer uses no host
+   * tool and the file names none. */
+  function toolchainPanel(layer, reload) {
+    const view = layer.toolchain;
+    if (!view || (!(view.used || []).length && !(view.tools || []).length)) return null;
+    const key = layer.key;
+    const last = toolchainNotes.get(key);
+    const note = h("span", { class: `toolchain-note faint${last && last.error ? " error" : ""}`, role: "status", text: last ? last.text : "" });
+    const show = (text, error) => {
+      toolchainNotes.set(key, { text, error });
+      for (const n of new Set([note, ...document.querySelectorAll(".toolchain-panel .toolchain-note")])) { n.textContent = text; n.classList.toggle("error", error); }
+    };
+    const send = async (body, button, saved) => {
+      button.disabled = true;
+      try {
+        await api.post("/api/toolchain", { layer: key, ...body });
+        show(saved, false);
+        reload();
+      } catch (err) {
+        show(String(err.message || err), true);
+        button.disabled = false;
+      }
+    };
+    const configured = new Map((view.tools || []).map((t) => [t.name, t]));
+    const names = [...new Set([...(view.used || []).map((u) => u.tool), ...configured.keys()])].sort();
+    const rows = names.map((name) => {
+      const tool = configured.get(name);
+      const cmds = (view.used || []).filter((u) => u.tool === name).map((u) => u.cmd);
+      const reset = tool ? h("button", { type: "button", class: "btn toolchain-reset", text: "Reset", disabled: !view.writable,
+        title: "drop the entry: its cmds run with the inherited PATH again" }) : null;
+      if (reset) reset.addEventListener("click", () => send({ name, reset: true }, reset, `reset: ${name} is not configured`));
+      return h("tr", { dataset: { tool: name } },
+        h("td", { class: "mono", text: name }),
+        h("td", { class: `mono toolchain-dir${tool ? "" : " faint"}`, text: tool ? tool.shown : "not configured" }),
+        h("td", {}, tool ? h("span", { class: `toolchain-state${tool.state === "ok" ? "" : " badge warn"}`, text: tool.state })
+          : h("span", { class: "toolchain-state faint", text: "inherited PATH" })),
+        h("td", { class: "mono", text: cmds.length ? cmds.join(", ") : "—" }),
+        h("td", {}, reset));
+    });
+    const nameInput = h("input", { type: "text", class: "toolchain-name", placeholder: "name", "aria-label": "host tool name",
+      value: names.find((n) => !configured.has(n)) || "", disabled: !view.writable });
+    const dirInput = h("input", { type: "text", class: "toolchain-dir mono", placeholder: "/path/to/python/bin",
+      "aria-label": "directory on this machine", disabled: !view.writable });
+    const apply = h("button", { type: "button", class: "btn primary toolchain-apply", text: "Apply" });
+    const mark = () => {
+      apply.disabled = !view.writable || !/^[a-z0-9][a-z0-9._-]*$/.test(nameInput.value.trim()) || !dirInput.value.trim().startsWith("/");
+    };
+    nameInput.addEventListener("input", mark);
+    dirInput.addEventListener("input", mark);
+    mark();
+    apply.addEventListener("click", () => {
+      const name = nameInput.value.trim();
+      send({ name, dir: dirInput.value.trim() }, apply, `saved: ${name} applies to checks started from now on`);
+    });
+    return h("div", { class: "card toolchain-panel", dataset: { layer: key } },
+      h("div", { class: "card-head" }, h("h3", { text: "Toolchain" }),
+        h("span", { class: "dim", text: "this machine's tool directories (agents/settings/toolchain.json, never committed)" }),
+        h("span", { class: "spacer" }), note),
+      h("div", { class: "table-wrap" }, h("table", { class: "toolchain-tools" },
+        h("thead", {}, h("tr", {}, ["host tool", "directory", "state", "used by", ""].map((label) => h("th", { text: label })))),
+        h("tbody", {}, rows))),
+      h("div", { class: "toolchain-form" }, nameInput, dirInput, apply),
+      !view.writable && view.why ? h("div", { class: "why", text: view.why }) : null,
+      view.error ? h("div", { class: "why error", text: view.error }) : null);
+  }
+
   async function api(path) {
     const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
     if (!response.ok) throw new Error(`${response.status} ${path}`);
@@ -844,7 +914,7 @@
     {
       const current = m.agent || "claude-code";
       const select = h("select", { "aria-label": "agent CLI", disabled: !m.writable },
-        (m.agents || ["claude-code", "grok"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
+        (m.agents || ["claude-code", "grok", "pi"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
       const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
       apply.addEventListener("click", async () => {
         const value = select.value;
@@ -852,7 +922,9 @@
         const yes = await confirmDialog(`Run ${layer.name || layer.key}'s agent steps on ${value}?`,
           value === "grok"
             ? "Runs started from now on run every claude-code agent step on the grok CLI. Runs in flight keep theirs. The usage-limit fallback is unchanged."
-            : "Runs started from now on use the claude CLI again.",
+            : value === "pi"
+              ? "Runs started from now on run every claude-code agent step on the pi CLI (a local model such as Qwen4 by default, started on demand). pi runs on the host: environments that put the agent in a container refuse it. Runs in flight keep theirs."
+              : "Runs started from now on use the claude CLI again.",
           "Switch");
         if (yes) await send({ agent: value, confirm: true }, apply);
       });
@@ -880,6 +952,7 @@
         h("span", { class: "tier", text: t.tier }),
         h("span", { class: "current mono", text: t.model || "?" }),
         t.grok ? h("span", { class: "grok-model mono", title: "the model a grok call of this tier uses", text: `→ ${t.grok}` }) : null,
+        t.pi ? h("span", { class: "grok-model mono", title: "the model a pi call of this tier uses", text: `→ ${t.pi}` }) : null,
         h("span", { class: "source", text: t.source || "unknown" }),
         h("span", { class: "controls" }, select, input, apply, reset)));
     }
@@ -3343,7 +3416,7 @@
         ["attempts", attempts.length ? h("ul", { class: "assign-attempts" }, attempts.map((a) => h("li", {},
           `${a.at ? `${fmt.time(Date.parse(a.at) / 1000)} · ` : ""}by ${a.by || "?"}${a.who ? ` (${a.who})` : ""} · ${a.kind || "?"} · `,
           a.run ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(a.run)}`, text: a.run }) : "no run",
-          ` · ${a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
+          ` · ${a.outcome === "started" ? "running" : a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
         ["limit", h("span", { class: `assign-limit${limited ? " reached" : ""}`,
           text: `given to an agent ${givenCount(p.clicks, " times")}${limited ? `: ${p.blocked_why || "the limit is reached"}` : ""}` })],
         ["note", startable ? text : ""],
@@ -5180,6 +5253,7 @@
       replace(rest,
         testingPanel(layer, load),
         reviewPolicyPanel(layer, load),
+        toolchainPanel(layer, load),
         (data.promotions || []).length ? h("div", { class: "card promotions-section" },
           h("div", { class: "card-head" }, h("h3", { text: "Promotions" }), h("span", { class: "dim", text: "a stage moves into the next once people accept it" }),
             h("span", { class: "spacer" }), h("span", { class: "promotion-note", role: "status" })),
@@ -5419,6 +5493,10 @@
     const choicesPart = h("div", { hidden: true }, h("h4", { text: "Detected choices" }),
       h("div", { class: "dim", text: "what al author will declare, each with the fact that supports it; change any before you confirm" }), choicesSlot);
     let form = null;
+    // create, adopt, reauthor: which agent CLI runs scout and author (claude-code, pi on a local model, grok)
+    const AGENT_NOTE = { "claude-code": "Claude Code (claude CLI)", pi: "pi — a local model (Qwen4 by default)", grok: "grok CLI" };
+    const agentSelect = preview.author_agents ? h("select", { "aria-label": "author agent", "data-role": "author-agent" },
+      preview.author_agents.map((id) => h("option", { value: id, text: AGENT_NOTE[id] || id, selected: id === preview.author_agent }))) : null;
     const confirm = h("button", { type: "button", class: "btn primary", "data-role": "confirm", text: "Confirm", disabled: !!preview.job });
     const cancel = h("button", { type: "button", class: "btn", "data-role": "cancel", text: "Cancel", onclick: close });
     confirm.addEventListener("click", async () => {
@@ -5428,6 +5506,7 @@
         if (preview.placement) body.placement = preview.placement.name;   // the one that was previewed
         const changed = form ? form.changed() : {};
         if (Object.keys(changed).length) body.choices = changed;
+        if (agentSelect && agentSelect.value !== preview.author_agent) body.agent = agentSelect.value;
         const answer = await api.post("/api/action", body);
         close();
         done(answer.job);
@@ -5443,6 +5522,8 @@
       preview.placement ? h("div", { class: "placement-line", "data-role": "placement" }, "placement: ",
         h("strong", { text: PLACEMENT_LABEL[preview.placement.name] || preview.placement.name }), " → ",
         h("span", { class: "mono", text: preview.placement.path })) : null,
+      agentSelect ? h("div", { class: "agent-line", "data-role": "agent" }, "agent: ", agentSelect,
+        h("span", { class: "dim", text: " — runs scout and author; the commands below show the default" })) : null,
       h("h4", { text: "It runs" }), h("div", { class: "commands" }, preview.commands.map((line) => h("code", { class: "cmd", text: line }))),
       typed.request ? h("div", { class: "typed-request", "data-role": "typed-request" }, "request: ", h("q", { text: typed.request })) : null,
       typed.snapshot ? h("div", { class: "typed-snapshot", "data-role": "typed-snapshot" }, "snapshot: ", h("span", { class: "mono", text: typed.snapshot })) : null,

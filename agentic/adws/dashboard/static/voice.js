@@ -707,7 +707,11 @@
       } else {
         for (let b = 0; b < 5; b += 1) bands[b] *= 0.8;
       }
-      st.level = target >= st.level ? target : Math.max(target, st.level * 0.7);
+      // decay by time, not by frame: x0.7 per 60 Hz frame, so a busy page that drops frames still goes quiet on time
+      const now = performance.now();
+      const frames = st.measuredAt ? Math.min(60, (now - st.measuredAt) / (1000 / 60)) : 1;
+      st.measuredAt = now;
+      st.level = target >= st.level ? target : Math.max(target, st.level * 0.7 ** frames);
       if (st.level < 0.005) st.level = 0;
     }
 

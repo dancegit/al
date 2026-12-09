@@ -1113,6 +1113,22 @@
                  #rx"#:visibility: expected one of: public, private, got secret")
   (check-true (string-contains? (reference-text) "#:visibility")))
 
+(test-case "forge: push-identities"
+  (define (forge-of clause) (hash-ref (compile-layer-datum (layer plan simple-adw clause)) 'forge))
+  ;; the default equals identity_guard.DEFAULT on every kind with a push path
+  (define default
+    '("^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$" "^adw@localhost$" "^noreply@github\\.com$"))
+  (check-equal? (hash-ref (forge-of '(forge none)) 'pushIdentities) default)
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop")) 'pushIdentities) default)
+  (check-equal? (hash-ref (forge-of '(forge forgejo #:host "https://forge.example.org" #:repo "acme/webshop"))
+                          'pushIdentities)
+                default)
+  ;; a fixture layer sets its own
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop" #:push-identities ("^fixture@example\\.com$")))
+                          'pushIdentities)
+                '("^fixture@example\\.com$"))
+  (check-true (string-contains? (reference-text) "#:push-identities")))
+
 (test-case "stage: frozen periods"
   (define ir (compile-layer-datum (layer plan simple-adw '(delivery sprint)
                                          '(stage sprint #:branch "sprint/{cycle}" #:from main #:frozen ("2026-12-21..2027-01-03")))))
@@ -2246,3 +2262,77 @@
   (check-true (string-contains? ref "(show KIND"))
   (check-true (string-contains? ref "### demo.rkt"))
   (check-true (string-contains? ref "### `demo-rule`")))
+
+;; A check command's environment: #:interpreter (a repository directory or (host-tool NAME)),
+;; #:env, #:umask, #:workers-max, #:data-paths and #:data-exclude compile to the IR fields
+;; cmdenv and testing read; left at their defaults they are not in the IR.
+(define (env-layer . cmds)
+  `(agentic-layer #:name "t" (codebase #:root "." #:languages (python) ,@cmds) ,plan ,simple-adw))
+(define (env-cmd ir) (car (hash-ref (hash-ref ir 'codebase) 'commands)))
+(define cmd-env-keys '(interpreter hostTool env umask workersMax dataPaths exclude))
+
+(test-case "cmd environment: each keyword compiles to the IR and round-trips"
+  (define ir (compile-layer-datum
+              (env-layer '(cmd test "pytest -q {excluded}" #:interpreter ".venv/bin" #:env (("LC_ALL" "C.UTF-8"))
+                               #:umask "027" #:workers-max 8 #:data-paths (("tests/test_big.py" ("data/big")))
+                               #:data-exclude "--deselect {test}"))))
+  (define c (env-cmd ir))
+  (check-equal? (hash-ref c 'interpreter) ".venv/bin")
+  (check-equal? (hash-ref c 'env) (list (hasheq 'name "LC_ALL" 'value "C.UTF-8")))
+  (check-equal? (hash-ref c 'umask) "027")
+  (check-equal? (hash-ref c 'workersMax) 8)
+  (check-equal? (hash-ref c 'dataPaths) (list (hasheq 'tests "tests/test_big.py" 'needs '("data/big"))))
+  (check-equal? (hash-ref c 'exclude) "--deselect {test}")
+  (check-false (hash-has-key? c 'dataExclude))
+  (check-equal? (string->jsexpr (json-pretty ir)) ir))
+
+(test-case "cmd environment: (host-tool NAME) compiles to hostTool"
+  (define c (env-cmd (compile-layer-datum (env-layer '(cmd test "pytest" #:interpreter (host-tool python3.12))))))
+  (check-equal? (hash-ref c 'hostTool) "python3.12")
+  (check-false (hash-has-key? c 'interpreter))
+  (define s (env-cmd (compile-layer-datum (env-layer '(cmd test "go test ./..." #:interpreter (host-tool "go"))))))
+  (check-equal? (hash-ref s 'hostTool) "go")
+  (check-false (hash-has-key? s 'interpreter)))
+
+(test-case "cmd environment: a cmd without the keywords has the IR of before"
+  (define (no-env-keys c)
+    (for ([k (in-list cmd-env-keys)])
+      (check-false (hash-has-key? c k) (format "~a in ~s" k (hash-ref c 'name)))))
+  (define minimal (dynamic-require (build-path examples "minimal.rkt") 'layer-spec))
+  (for-each no-env-keys (hash-ref (hash-ref minimal 'codebase) 'commands))
+  (for-each no-env-keys (hash-ref (hash-ref (compile-layer-datum (layer plan simple-adw)) 'codebase) 'commands))
+  (no-env-keys (env-cmd (compile-layer-datum
+                         (env-layer '(cmd test "pytest" #:umask "" #:workers-max 0 #:env ()))))))
+
+(test-case "cmd environment: rejected values"
+  (define (with . kws) (env-layer `(cmd test "pytest" ,@kws)))
+  (check-rejects (with '#:umask "999") #rx"#:umask")
+  (check-rejects (with '#:umask "22") #rx"#:umask")
+  (check-rejects (with '#:workers-max 1) #rx"#:workers-max")
+  (check-rejects (with '#:workers-max -2) #rx"#:workers-max")
+  (check-rejects (with '#:interpreter '(host-tools py)) #rx"host-tool")
+  (check-rejects (with '#:interpreter '(host-tool)) #rx"host-tool")
+  (check-rejects (with '#:interpreter '(host-tool a b)) #rx"host-tool")
+  (check-rejects (with '#:interpreter '(host-tool "Bad Name")) #rx"host-tool")
+  (check-rejects (with '#:interpreter 42) #rx"host-tool")
+  (check-rejects (with '#:interpreter "/opt/py/bin") #rx"relative to the repository root.*host-tool")
+  (check-rejects (with '#:interpreter "../py") #rx"relative to the repository root.*host-tool")
+  (check-rejects (with '#:env '(("1BAD" "x"))) #rx"not a variable name")
+  (check-rejects (with '#:data-paths '(("t" ("d"))) '#:data-exclude "--deselect x") #rx"\\{test\\}")
+  (check-rejects (with '#:data-exclude "--deselect {test}") #rx"#:data-paths")
+  (check-rejects (env-layer '(cmd test "pytest {excluded}")) #rx"\\{excluded\\}")
+  (check-rejects (with '#:data-paths '(("/abs" ("d")))) #rx"relative")
+  (check-rejects (with '#:data-paths '(("t" ("../d")))) #rx"relative")
+  (check-rejects (with '#:data-paths '(("t" ()))) #rx"needs"))
+
+(test-case "cmd environment: schema and reference"
+  (define commands (hash-ref (hash-ref (hash-ref (layer-schema) 'properties) 'codebase) 'properties))
+  (define item (hash-ref (hash-ref commands 'commands) 'items))
+  (define props (hash-ref item 'properties))
+  (for ([k (in-list cmd-env-keys)])
+    (check-true (hash-has-key? props k) (format "~a" k))
+    (check-false (member (symbol->string k) (hash-ref item 'required '()))))
+  (check-false (hash-has-key? props 'dataExclude))
+  (define ref (reference-text))
+  (for ([s '("`#:interpreter`" "`#:workers-max`" "`#:data-exclude`" "(host-tool NAME)")])
+    (check-true (string-contains? ref s) s)))

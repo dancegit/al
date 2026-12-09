@@ -818,6 +818,13 @@
       "status": "stable"
     },
     {
+      "glob": "kit/dashboard/shots/work-assign-*.png",
+      "id": "assign-shots",
+      "kind": "image",
+      "maxFiles": 24,
+      "status": "stable"
+    },
+    {
       "glob": "docs/showcase/*.png",
       "id": "showcase-stills",
       "kind": "image",
@@ -1628,6 +1635,11 @@
     "id": "github",
     "kind": "github",
     "pullRequests": false,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "dancegit/al",
     "status": "stable",
     "tokenEnv": "GITHUB_TOKEN",
@@ -1775,6 +1787,7 @@
         "log",
         "dashboard-shots",
         "run-shots",
+        "assign-shots",
         "dashboard-voice-clips",
         "showcase-stills",
         "showcase-clips",

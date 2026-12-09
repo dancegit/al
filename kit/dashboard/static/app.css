@@ -1076,6 +1076,11 @@ td.reason .proposal { color: var(--accent); margin-top: 2px; overflow-wrap: anyw
 .review-policy .limit-who { width: 130px; }
 .review-policy .limit-ignored { margin-top: 4px; }
 .review-policy .review-policy-note { font-size: 12px; }
+.toolchain-panel { margin-bottom: 12px; }
+.toolchain-panel .toolchain-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.toolchain-panel input.toolchain-name { width: 130px; }
+.toolchain-panel input.toolchain-dir { width: 320px; }
+.toolchain-panel .toolchain-note { font-size: 12px; }
 .review-policy .review-policy-note.error { color: var(--failed); }
 .review-policy .why { margin-top: 8px; }
 .size-stop { font-weight: 600; }

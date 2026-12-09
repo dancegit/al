@@ -143,6 +143,9 @@ API; with a bare remote it is a push from the worktree; purely locally the resul
 `al/ship/<default-branch>` for a one-line fast-forward. A github or forgejo forge declared with
 `#:pull-requests #f` is not used for pull requests: ship sees no forge (`delivery.ship_layer`), so it
 merges locally, and `delivery.after_ship` then pushes the stage branch to the forge, whose CI runs on it.
+When that push is refused (the target moved meanwhile, or the push failed), the run is not delivered: the
+local stage branch is put back at the remote's commit and the run is handed over
+(`ship-failed:delivery refused: the target moved (…)`) for `al integrate`.
 
 **The privacy gate.** Nothing leaves the machine before `privacy-scan` (`adw_modules/privacy.py`) looked at
 it: gitleaks and the owner's denylist (a file outside every repository) over the commits a push adds and
@@ -333,6 +336,27 @@ changed since that commit is unknown to the map).
 The protected gate counts exit codes only, so a targeted pass is exit 0 there; the depth is in the
 ledger, the summary, the report and `al explain`'s per-run guarantee. The pull request body built by
 the protected `ship.py` does not yet show the depth.
+
+### A command's environment
+
+A check, the gate's re-run and an evidence command run their cmd's line with the environment the cmd
+pins (`adw_modules/cmdenv.py`), never al's own. Six keywords of `(cmd …)` declare it and compile to the
+IR keys the runtime reads: `#:interpreter` → `interpreter` (a directory relative to the repository root,
+put first on PATH), `#:env` → `env` (exported variables), `#:umask` → `umask` (default 022),
+`#:workers-max` → `workersMax` (`${workers}` sized to the free CPUs, 2 to N), `#:data-paths` →
+`dataPaths` and `#:data-exclude` → `exclude` (tests deferred to forge CI when a sparse worktree lacks
+their data, `testing.defer_missing_data`). A keyword at its default is not emitted, so a layer that
+never says one keeps its IR byte for byte.
+
+`agentic.rkt` is committed, so it never names a directory of one machine: `#:interpreter (host-tool
+NAME)` compiles to `hostTool` instead, and NAME is resolved at execution from the layer's untracked
+`agents/settings/toolchain.json` (`{"tools": {NAME: "/abs/dir"}}`; `al check` flags a committed one, the
+dashboard's Toolchain card edits it). A configured directory must exist and be executable, or the check
+fails before it starts with an error naming the tool, the directory and the file; without an entry the
+command keeps the inherited PATH and `check.end`, the check record and the run log say "host tool NAME
+not configured". The resolved directory is recorded in those three, all host-local under `agents/`. The
+file is read only for a cmd with `hostTool`. Inside podman the directory is not mounted: it is resolved
+and validated on the host that runs the check.
 
 ## How work is delivered
 

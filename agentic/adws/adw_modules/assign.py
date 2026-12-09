@@ -35,10 +35,14 @@ Records:
                                 approvals: [{id, kind, text, path, by, at, via}]}
     events of the run          assign.attempt, assign.outcome, assign.approval
     (kit/dashboard/dashboard.py read_assign reads the same file; keep the two alike)
+    Every starter records its attempt here (record_attempt): assign.give, the stand-in's _perform
+    (integrate, restart, resume) and integrate.run (al integrate, integrate.after_run). `live` finds
+    the work under way on a run; integrate.eligible and the stand-in refuse a second start with it.
 
-Limits: a person gives a run to an agent MAX_CLICKS times (`--override` once more); the stand-in
-MAX_STAND_IN time, never counted as a click, and counted over a run and every run it replaces (a
-request that was started again is a new run; the stand-in does not start it a second time). A run
+Limits: a run is given to an agent MAX_CLICKS times, counting every attempt (cli, dashboard, decider;
+`--override` once more); the stand-in in addition at most MAX_STAND_IN times, counted over a run and
+every run it replaces (a request that was started again is a new run; the stand-in does not start
+it a second time). A run
 that stopped twice for the same reason stays with the person. The stand-in (`--by decider`) starts
 nothing unless its mode (decide.mode_for, read at the call) is `auto`.
 
@@ -443,7 +447,9 @@ def _attempt_outcome(layer: Any, run_id: str, attempt: Mapping[str, Any]) -> dic
     if state.get("status") == "running" and integrate.is_running(layer, started):
         return None
     found = stop(layer, state)
-    if kind in INTEGRATION_KINDS:
+    # an integration run is settled by the integration record; a stand-in `integrate` starts a plain
+    # workflow run, settled by its own status like a resume
+    if kind in INTEGRATION_KINDS and (state.get("adw") == integrate.ADW_NAME or state.get("integration")):
         record = integrate.read_record(layer, run_id) or {}
         mine = next((item for item in [record, *(record.get("previous") or [])]
                      if isinstance(item, dict) and item.get("run") == started), {})
@@ -481,6 +487,44 @@ def attempts(layer: Any, run_id: str, settle: bool = True) -> list[dict[str, Any
                    run=attempt.get("run"), outcome=attempt.get("outcome"), after=attempt.get("after"),
                    why=str(attempt.get("why") or "")[:500])
     return record["attempts"]
+
+
+def record_attempt(layer: Any, run_id: str, *, by: str, kind: str, run: str, who: str = "", reason: str = "",
+                   note: str = "", override: bool = False) -> dict[str, Any]:
+    """Record one attempt on the stopped run `run_id` (`run`: the run it started or resumed) in its
+    assign.json and emit `assign.attempt`; every starter calls this: give, the stand-in's actions
+    (standin._perform) and integrate.run. Returns the attempt."""
+    record = read_record(layer, run_id)
+    n = len(record["attempts"]) + 1
+    attempt = {"n": n, "at": _stamp(), "by": by, "who": " ".join(str(who or "").split())[:MAX_WHO], "kind": kind,
+               "note": note, "run": run, "reason": reason, "outcome": "started",
+               "after": "", "why": "", "failures": _failures(layer, run_id)}
+    record["attempts"].append(attempt)
+    _write_record(layer, run_id, record)
+    _event(layer, run_id, "assign.attempt", n=n, by=by, kind=kind, run=run, reason=reason, note=note,
+           override=bool(override))
+    return attempt
+
+
+def live(layer: Any, run_id: str, but: str = "") -> dict[str, Any] | None:
+    """{run, by, kind, why} of the work already under way on the stopped run `run_id` (an attempt
+    whose run is still going, or a running integration of it), other than run `but`; None when
+    there is none. Writes nothing (an attempt is never settled here)."""
+    for attempt in reversed(read_record(layer, run_id)["attempts"]):
+        started = str(attempt.get("run") or "")
+        if (attempt.get("outcome") != "started" or not started or started == but
+                or _attempt_outcome(layer, run_id, attempt) is not None):
+            continue
+        return {"run": started, "by": str(attempt.get("by") or ""), "kind": str(attempt.get("kind") or ""),
+                "why": f"run {run_id} is being worked on by run {started} ({attempt.get('kind')}, by "
+                       f"{attempt.get('by')}, attempt {attempt.get('n')})"}
+    record = integrate.read_record(layer, run_id) or {}
+    other = str(record.get("run") or "")
+    if (record.get("status") in ("queued", "running") and other and other != but
+            and integrate.is_running(layer, other)):
+        return {"run": other, "by": str(record.get("by") or ""), "kind": "integrate",
+                "why": f"run {run_id} is being integrated by {other}"}
+    return None
 
 
 def _same_reason(found: list[dict[str, Any]]) -> bool:
@@ -541,7 +585,7 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
         if original and _state(layer, original):      # an integration run: the plan is its original's
             run_id, state = original, _state(layer, original)
     found = attempts(layer, run_id, settle)
-    clicks = sum(1 for item in found if item.get("by") in ("cli", "dashboard"))
+    clicks = len(found)                        # every attempt counts: cli, dashboard and the stand-in
     stopped = stop(layer, state)
     adw = _base_adw(layer, state)
     out: dict[str, Any] = {
@@ -584,7 +628,8 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
                     why=f"run {run_id} is held by process {held.get('pid')}")
     if under_way is not None:
         return done("none", f"an agent is on it: run {under_way.get('run')}", blocked="running",
-                    why=f"attempt {under_way.get('n')} is under way: run {under_way.get('run')}")
+                    why=f"attempt {under_way.get('n')} is under way: run {under_way.get('run')}, "
+                        f"by {under_way.get('by')}")
     if record and record.get("status") in ("queued", "running") and integrate.is_running(layer, str(record["run"])):
         return done("none", f"an agent is on it: run {record['run']}", blocked="running",
                     why=f"run {run_id} is being integrated by {record['run']}")
@@ -811,7 +856,8 @@ def plan_lines(found: Mapping[str, Any]) -> list[str]:
         lines.append("attempts:")
         for item in found["attempts"]:
             lines.append(f"  {item.get('n')}. {item.get('at')} by {item.get('by')}: {item.get('kind')}"
-                         + (f", run {item['run']}" if item.get("run") else "") + f": {item.get('outcome')}"
+                         + (f", run {item['run']}" if item.get("run") else "")
+                         + f": {'running' if item.get('outcome') == 'started' else item.get('outcome')}"
                          + (f" ({item['why']})" if item.get("why") else ""))
     clicks = int(found.get("clicks", 0) or 0)
     limit = (f"limit:      {clicks} of {MAX_CLICKS} used" if clicks <= MAX_CLICKS else
@@ -1024,16 +1070,10 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
             raise AssignError("needs-a-person", f"the stand-in's mode is {mode} ({source}), not auto: run {run_id} "
                                                 "is not given to an agent without a person's answer; it stays with "
                                                 "a person")
-    record = read_record(layer, run_id)
-    n = len(record["attempts"]) + 1
     new_id = _new_id(layer_dir) if kind in INTEGRATION_KINDS else run_id if kind in RESUME_KINDS else ""
-    attempt = {"n": n, "at": _stamp(), "by": by, "who": " ".join(str(who or "").split())[:MAX_WHO], "kind": kind,
-               "note": found["note"], "run": new_id, "reason": found["stop"]["key"], "outcome": "started",
-               "after": "", "why": "", "failures": _failures(layer, run_id)}
-    record["attempts"].append(attempt)
-    _write_record(layer, run_id, record)
-    _event(layer, run_id, "assign.attempt", n=n, by=by, kind=kind, run=new_id, reason=attempt["reason"],
-           note=found["note"], override=bool(override and found["blocked"] == "limit"))
+    attempt = record_attempt(layer, run_id, by=by, kind=kind, run=new_id, who=who, reason=found["stop"]["key"],
+                             note=found["note"], override=bool(override and found["blocked"] == "limit"))
+    n = attempt["n"]
     result: dict[str, Any] = {"status": "started", "kind": kind, "run": run_id, "run_id": new_id, "attempt": n}
     was_dry = bool(_state(layer, run_id).get("dry_run"))
     try:
@@ -1049,7 +1089,7 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
                     "allow_protected": [d["path"] for d in found["decisions"] if d.get("approved") and d.get("path")]}}
             with contextlib.redirect_stdout(io.StringIO()) if quiet or detach else contextlib.nullcontext():
                 code = integrate.run(layer_dir, run_id, model_set=model_set, dry_run=dry_run or was_dry, detach=detach,
-                                     adw_id=new_id, by=by, spawn=spawn, **more)
+                                     adw_id=new_id, by=by, spawn=spawn, recorded=True, **more)
             if not detach:
                 result["exit"] = code
         elif kind in RESUME_KINDS:

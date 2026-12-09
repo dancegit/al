@@ -573,6 +573,60 @@ def _run_grok(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Pat
     return parse_stream_json_result(stdout, step, who="grok")
 
 
+# ---------------------------------------------------------------- the pi CLI (the layer's agent switch)
+
+PI_STREAM = Path(__file__).with_name("pi_stream.py")   # runs `pi --mode json`, prints Claude stream-json
+
+
+def require_pi(env_stack: Any, step: str, agent_from: str) -> None:
+    """A clear step error when the pi CLI the agent switch chose is not where the call runs: inside the
+    run's container (the image installs it, tools/al PI_CLI_VERSION) or on the host."""
+    if bool(getattr(env_stack, "agent_inside", False)):
+        try:
+            done = subprocess.run(env_stack.wrap_agent(["pi", "--version"]), capture_output=True, text=True,
+                                  timeout=60, check=False)
+            ok = done.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not in "
+                                   "the run's container: run `al gen` so the image installs it (it needs network "
+                                   "while it builds), or switch the agent back in the dashboard's Models panel")
+        return
+    if not shutil.which(os.environ.get("AL_PI_PROGRAM", "pi")):
+        raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not "
+                               "installed on this host (npm i -g @earendil-works/pi-coding-agent), or switch "
+                               "the agent back in the dashboard's Models panel")
+
+
+def pi_argv(agent: dict[str, Any], choice: models.Choice, prompt_path: Path, cwd: Path) -> list[str]:
+    """`python3 pi_stream.py …`: headless pi translated to Claude Code stream-json. The prompt is a file."""
+    argv = [sys.executable, str(PI_STREAM), "--cwd", str(cwd), "--prompt-file", str(prompt_path)]
+    if choice.model:
+        argv += ["--model", choice.model]
+    effort = choice.effort if choice.effort and choice.effort != "default" else os.environ.get("AL_PI_THINKING", "low")
+    argv += ["--thinking", effort]
+    if agent.get("safeMode") or isolated():
+        argv.append("--isolated")
+    return argv
+
+
+def _run_pi(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Path, env_stack: Any,
+            step: str, raw_path: Path) -> str:
+    tag = f"{step}-{uuid.uuid4().hex[:12]}"
+    argv = ["env", f"{CALL_TAG_ENV}={tag}", *pi_argv(agent, choice, raw_path.parent / "prompt.md", cwd)]
+    if getattr(env_stack, "agent_inside", False):
+        # the translator stays on the host (it needs only Python); pi itself runs in the run's container,
+        # as the run's sandbox identity, with the call tag so a stop reaches it there too
+        inner = env_stack.wrap_agent(agent_argv(env_stack, ["env", f"{CALL_TAG_ENV}={tag}", "pi"]))
+        argv += ["--pi-argv", json.dumps(inner)]
+    env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
+    env.update(env_stack.env)
+    stdout = _run_process(argv, cwd=cwd, env=env, stdin_text="", timeout=int(agent["timeout"]), step=step,
+                          raw_path=raw_path, result_tag=tag, env_stack=env_stack)
+    return parse_stream_json_result(stdout, step, who="pi")
+
+
 # ---------------------------------------------------------------- mock agent
 
 def find_mock_script(layer: Any, state: Any, agent: dict[str, Any], step_name: str) -> Path | None:
@@ -983,6 +1037,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     grok_hop = route.agent_from == "fallback"
     if kind == "grok":
         require_grok(env_stack, step_name, route.agent_from)   # before anything is recorded
+    if kind == "pi":
+        require_pi(env_stack, step_name, route.agent_from)     # before anything is recorded
     used = {"agent": str(agent["id"]), "agent_kind": kind, "model": "" if state.dry_run else choice.model}
     why = {"tier": choice.tier, "tier_from": choice.tier_from, "model_from": choice.model_from,
            "effort": choice.effort}
@@ -1118,7 +1174,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
 
 def _record_usage(layer: Any, state: Any, step_name: str, owner: str, raw_path: Path, kind: str) -> dict[str, Any]:
     """usage.record of a call; a grok transcript is not a Claude subscription report and is not read."""
-    if kind == "grok":
+    if kind in ("grok", "pi"):
         return {"billing": "", "api_key_source": None, "reports": []}
     return usage.record(layer, state, step_name, owner, raw_path)
 
@@ -1163,6 +1219,9 @@ def _call_agent(layer: Any, state: Any, agent: dict[str, Any], kind: str, step_n
     elif kind == "grok":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_grok(layer, agent, choice, cwd, env_stack, step_name, raw_path)
+    elif kind == "pi":
+        with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"):
+            output = _run_pi(layer, agent, choice, cwd, env_stack, step_name, raw_path)
     else:
         raise LayerError(f"Unknown agent kind: {kind!r}")
     result = process_output(layer, state, command, output, step_name)
