@@ -1036,8 +1036,70 @@
                 },
                 "type": "array"
               },
+              "dataPaths": {
+                "description": "Tests that need data a sparse worktree may leave out, e.g. ((\"tests/test_big.py\" (\"data/big\"))): while green forge CI is required before ship, such a test is deferred to forge CI when its data is not materialised.",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One (\"TESTS\" (\"PATH\" …)) entry of a cmd's #:data-paths.",
+                  "properties": {
+                    "needs": {
+                      "description": "Data paths relative to the repository root the tests need; at least one.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "tests": {
+                      "description": "Test glob relative to the repository root.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "needs",
+                    "tests"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
               "description": {
                 "description": "What the command proves.",
+                "type": "string"
+              },
+              "env": {
+                "description": "Environment variables exported for the command, e.g. ((\"LC_ALL\" \"C.UTF-8\")).",
+                "items": {
+                  "additionalProperties": false,
+                  "description": "One environment variable of a toolchain or a cmd, written (\"NAME\" \"VALUE\") inside #:env.",
+                  "properties": {
+                    "name": {
+                      "description": "Variable name: letters, digits and _, not starting with a digit.",
+                      "type": "string"
+                    },
+                    "value": {
+                      "description": "Value.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "value"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "exclude": {
+                "description": "How the full form leaves one deferred test out, with {test}, e.g. \"--deselect {test}\"; filled into {excluded} of #:run. Needs #:data-paths. Emitted as `exclude`.",
+                "type": "string"
+              },
+              "hostTool": {
+                "description": "Derived from #:interpreter (host-tool NAME): resolved at execution from agents/settings/toolchain.json.",
+                "pattern": "^[a-z0-9][a-z0-9._-]*$",
+                "type": "string"
+              },
+              "interpreter": {
+                "description": "Directory put first on PATH when the command runs: relative to the repository root (\".venv/bin\"), or (host-tool NAME) for a directory of this machine named in the layer's untracked agents/settings/toolchain.json ({\"tools\": {NAME: \"/abs/dir\"}}); never an absolute path, because agentic.rkt is committed. Without an entry for NAME the command runs with the inherited PATH and says so. \"\" = the inherited PATH.",
                 "type": "string"
               },
               "maxTargeted": {
@@ -1124,6 +1186,14 @@
               },
               "timeout": {
                 "description": "Seconds one run of the command may take; allow for several runs sharing the machine.",
+                "type": "integer"
+              },
+              "umask": {
+                "description": "Octal umask the command runs with, e.g. \"027\"; \"\" = 022.",
+                "type": "string"
+              },
+              "workersMax": {
+                "description": "At least 2: ${workers} in the command becomes the workers this host has free when it starts (CPUs minus the load), at least 2 and at most this. 0 = off.",
                 "type": "integer"
               }
             },
@@ -4443,7 +4513,7 @@
                 "description": "Environment variables, e.g. ((\"PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD\" \"1\")).",
                 "items": {
                   "additionalProperties": false,
-                  "description": "One environment variable of a toolchain, written (\"NAME\" \"VALUE\") inside #:env.",
+                  "description": "One environment variable of a toolchain or a cmd, written (\"NAME\" \"VALUE\") inside #:env.",
                   "properties": {
                     "name": {
                       "description": "Variable name: letters, digits and _, not starting with a digit.",
