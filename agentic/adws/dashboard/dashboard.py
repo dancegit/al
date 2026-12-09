@@ -109,9 +109,10 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 # mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
-AGENT_CHOICES = ("claude-code", "grok")
+AGENT_CHOICES = ("claude-code", "grok", "pi")
 AGENT_FILE = "agents/settings/agent.json"   # the layer's local agent setting (which CLI runs claude-code agents)
 GROK_TIERS = {"base": "grok-4.7-build-fast", "heavy": "grok-4.7"}
+PI_TIERS = {"base": "qwen4-local/qwen4-35b-a3b", "heavy": "qwen4-local/qwen4-35b-a3b"}
 AGENT_SOURCES = ("--agent", "AL_AGENT", "local setting")
 TIER_RX = re.compile(r"^[a-z][a-z0-9-]*$")
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
@@ -225,7 +226,9 @@ WORKSPACE_REPO_CAP = 500       # repositories listed
 WORKSPACE_GIT_TIMEOUT = 5      # seconds per git call of the scan
 JOB_ID = re.compile(r"^[0-9a-f]{8}$")
 JOB_HEARTBEAT = 5              # seconds between a job runner's heartbeats
-ACTION_KEYS = {"repo", "action", "confirm", "choices", "placement", "network"} | {"snapshot", "request"}
+ACTION_KEYS = {"repo", "action", "confirm", "choices", "placement", "network", "agent"} | {"snapshot", "request"}
+# the agents the create, adopt and reauthor actions may run scout and author with (`agent` of POST /api/action)
+AUTHOR_AGENTS = ("claude-code", "pi", "grok")
 PLACEMENT_ACTIONS = ("create", "adopt")   # the actions that take a `placement`
 NETWORK_ACTIONS = PLACEMENT_ACTIONS       # the actions whose scout step may be given `--network` (`network`: true)
 # a layer's snapshot records (al snapshot, tools/al_snapshot.py SNAPSHOT_DIR and ID_RX; a tools test keeps them equal)
@@ -1797,6 +1800,12 @@ class Layer:
             for row in tiers:
                 if row["tier"] in claude_tiers:
                     row["grok"] = grok_model(self.ir, row["tier"], local.get(row["tier"]))
+        if agent == "pi":
+            claude_tiers = {t for a in agents if a.get("kind") == "claude-code"
+                            for t in (agent_tiers(a) or {"base": {}, "heavy": {}})}
+            for row in tiers:
+                if row["tier"] in claude_tiers:
+                    row["pi"] = pi_model(self.ir, row["tier"], local.get(row["tier"]))
         writable, why = settings_writable(self, read_only)
         return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error,
                 "agent": agent, "agent_source": "local setting" if (self.path / AGENT_FILE).is_file() else "default",
@@ -2203,6 +2212,26 @@ def write_agent(layer_dir: Path, agent: str) -> Path:
 def is_grok_model(model: Any) -> bool:
     """mirror of kit/runtime/adw_modules/models.py: a grok model id (`grok-…`)"""
     return isinstance(model, str) and model.startswith("grok-")
+
+
+def is_pi_model(model: Any) -> bool:
+    """mirror of kit/runtime/adw_modules/models.py: a pi model id (`provider/model`)"""
+    return isinstance(model, str) and "/" in model and not model.startswith("/")
+
+
+def pi_model(ir: dict[str, Any], tier: str, local: str | None) -> str:
+    """The model a pi call of `tier` uses without run flags (the rule of models.pi_choice, AL_PI_MODEL
+    aside): the local model when it is a pi id, else that tier (else heavy, else base) of the layer's
+    declared `pi` agent of kind pi, else PI_TIERS (an unknown tier: heavy)."""
+    if is_pi_model(local):
+        return str(local)
+    declared = next((a for a in ir.get("agents") or [] if isinstance(a, dict) and a.get("id") == "pi"), None)
+    if declared is not None and declared.get("kind") == "pi":
+        tiers = agent_tiers(declared) or {}
+        for name in (tier, "heavy", "base"):
+            if (tiers.get(name) or {}).get("model"):
+                return tiers[name]["model"]
+    return PI_TIERS.get(tier, PI_TIERS["heavy"])
 
 
 def grok_model(ir: dict[str, Any], tier: str, local: str | None) -> str:
@@ -7210,7 +7239,8 @@ class Model:
 
     def start_action(self, entry: RepoEntry, name: str, nonce: str | None,
                      choices: dict[str, str] | None = None, placement: str | None = None,
-                     snapshot: str = "", request: str = "", network: bool = False) -> tuple[int, dict[str, Any]]:
+                     snapshot: str = "", request: str = "", network: bool = False,
+                     agent: str = "") -> tuple[int, dict[str, Any]]:
         """Every guard, then a preview (a writing action without a confirmation) or a job. → (status, body).
         `choices` (create, adopt and reauthor, checked against CHOICE_RULES) go to the author step; `placement`
         (create and adopt only, one of PLACEMENTS, beside when absent) is where the new layer goes: it is
@@ -7246,7 +7276,10 @@ class Model:
             view = placement_view(Path(app), placement, self.ws_display)
             if not view["ok"]:
                 return 409, {"error": view["problem"]}
-        cfg = ActionConfig(self.al, self.author_flags, dict(choices or {}), placement, snapshot=snapshot, request=request,
+        # `agent` (create, adopt, reauthor; one of AUTHOR_AGENTS) replaces the page's author flags (and a mock's
+        # --mock) for this action only; like `choices` it is taken with the confirmation, not bound to the preview
+        flags = ["--agent", agent] if agent else self.author_flags
+        cfg = ActionConfig(self.al, flags, dict(choices or {}), placement, snapshot=snapshot, request=request,
                            layer=layer if action.param == "snapshot" else None, network=bool(network))
         typed = snapshot if action.param == "snapshot" else request if action.param == "request" else ""
         with self.action_lock:
@@ -7269,6 +7302,9 @@ class Model:
                                    for p in action.writes_paths(entry, cfg)]}
                     if action.definition:
                         body["placement"] = {"name": placement, "path": self.ws_display(layer)}
+                    if name in CHOICE_ACTIONS:
+                        body["author_agent"] = self.author_agent()
+                        body["author_agents"] = list(AUTHOR_AGENTS)
                     if action.preview:
                         body["job"] = self._spawn(entry, name, action.preview, cfg, layer, preview=True)
                     return 200, body
@@ -7293,7 +7329,7 @@ class Model:
         steps = build(entry, cfg, docs)
         app = os.path.realpath(entry.path)
         now = utc_stamp()
-        agent_flag = ["--agent", self.author_agent()] if "--agent" in self.author_flags[:-1] else []
+        agent_flag = _agent_flag(cfg)
         job = {"version": 1, "id": job_id, "repo": entry.key, "repo_name": entry.name, "repo_path": app,
                "repo_dir": self.ws_display(Path(app)), "action": name, "preview": preview, "status": "running",
                "pid": None, "host": socket.gethostname(), "created": now, "heartbeat": now, "started": None,
@@ -13540,6 +13576,7 @@ class Handler(BaseHTTPRequestHandler):
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
         usage = ('expected {"repo": KEY, "action": NAME}, and "confirm": NONCE to confirm a preview, for create, adopt '
+                 'or reauthor "agent": claude-code | pi | grok (the agent of scout and author), for create, adopt '
                  'or reauthor "choices": {KEY: VALUE}, for create or adopt "placement": "beside" | "inside", for '
                  'restore "snapshot": ID and for improve "request": TEXT, for create or adopt "network": true to let '
                  "scout's build and test use the network; nothing else")
@@ -13570,6 +13607,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(400, usage)
             if request["action"] not in NETWORK_ACTIONS:
                 return self._error(400, f"network is for {' and '.join(NETWORK_ACTIONS)} only")
+        agent = request.get("agent")
+        if agent is not None:
+            if request["action"] not in CHOICE_ACTIONS:
+                return self._error(400, f"agent is for {', '.join(CHOICE_ACTIONS[:-1])} and {CHOICE_ACTIONS[-1]} only")
+            if agent not in AUTHOR_AGENTS:
+                return self._error(400, f"agent: one of {', '.join(AUTHOR_AGENTS)}")
         param = ACTIONS[request["action"]].param
         snapshot = request.get("snapshot")
         if snapshot is not None and param != "snapshot":
@@ -13599,7 +13642,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "unknown repository")
         status, answer = model.start_action(entry, request["action"], request.get("confirm") or None, choices,
                                              placement, snapshot=snapshot or "", request=wanted or "",
-                                             network=bool(network))
+                                             network=bool(network), agent=agent or "")
         return self._json(answer, status)
 
     def _retry(self) -> None:
@@ -13681,7 +13724,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "note": note, "models": view})
 
     def _set_agent(self, request: dict[str, Any]) -> None:
-        """POST /api/models {"layer", "agent": claude-code|grok, "confirm": true}: which CLI runs the
+        """POST /api/models {"layer", "agent": claude-code|grok|pi, "confirm": true}: which CLI runs the
         layer's claude-code agent steps in runs started from now on (agents/settings/agent.json). Nothing
         is written without `confirm`."""
         if not set(request) <= {"layer", "agent", "confirm"} or request.get("agent") not in AGENT_CHOICES:
@@ -15779,7 +15822,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="where actions are recorded (default $XDG_STATE_HOME/al/dashboard-jobs)")
     parser.add_argument("--al", type=Path, default=None, metavar="PATH",
                         help="the al tool the actions run (default: tools/al beside the kit, else al on PATH)")
-    parser.add_argument("--author-agent", choices=("claude-code", "mock"), default="claude-code",
+    parser.add_argument("--author-agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code",
                         help="the agent `al author` uses in the create and adopt actions (default claude-code)")
     parser.add_argument("--author-mock", type=Path, default=None, metavar="FILE",
                         help="`al author --agent mock --mock FILE` in the create and adopt actions (tests)")
