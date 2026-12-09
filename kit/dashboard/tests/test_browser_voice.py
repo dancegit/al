@@ -34,14 +34,30 @@ pytestmark = pytest.mark.browser
 WIDTHS = {1280: (1280, 900), 390: (390, 844)}
 REQUEST = "start a plan for adding a search box"
 RUN_DIR = re.compile(r"^[0-9a-f]{8}$")
+# seconds to wait for the helper's spoken reply to a typed line: each reply runs the layer's launcher as a new
+# process, measured at 3–11.6 s under `-n 6` at load 33–60 and over 20 s at load 86; only a deadline for a hang
+REPLY = 60
 
 # The page records every data-state the panel takes (with performance.now()) and every microphone
 # stream it opens, so a test can check the order of states and that a closed microphone's track ended.
+# It also counts the 16 kHz samples the capture worklet posts (window.__captured), which is what endHold
+# collects while the button is held.
 WATCH = """
 (() => {
   window.__voiceStates = [];
   window.__streams = [];
   window.__micOpened = [];
+  window.__captured = 0;
+  if (window.AudioWorkletNode) {
+    const Original = window.AudioWorkletNode;
+    window.AudioWorkletNode = class extends Original {
+      constructor(...args) {
+        super(...args);
+        // voice.js sets port.onmessage, which starts the port: both listeners see every frame in the same task
+        this.port.addEventListener('message', (e) => { if (e.data && e.data.pcm) window.__captured += e.data.pcm.length; });
+      }
+    };
+  }
   const watch = () => {
     const panel = document.querySelector('.voice-panel');
     if (!panel) { setTimeout(watch, 20); return; }
@@ -293,7 +309,14 @@ class Voice:
         })()""")
 
     def hold(self, seconds: float = 1.5, key: bool = False, during=None) -> None:
-        """Hold the talk button (or Space with the focus in the panel) for `seconds`."""
+        """Hold the talk button (or Space with the focus in the panel) for `seconds` of captured audio,
+        counted from when the panel records.
+
+        The microphone opens late on a busy host and endHold drops a recording under 0.3 s, so the hold
+        starts when the panel is `listening`, not at the press. It lasts `seconds` of audio the capture
+        worklet delivered, not wall time: measured under `-n 6` at load 57–84, up to 2.6 s from press to
+        recording, and 2.4–4.2 s of wall clock for 2 s of audio. The 60 s ceilings are only a deadline for
+        a hang; each wait ends as soon as its condition holds."""
         page = self.page
         if key:
             page.focus(".voice-talk")
@@ -302,11 +325,11 @@ class Voice:
             box = page.locator(".voice-talk").bounding_box()
             page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
             page.mouse.down()
-        end = time.monotonic() + seconds
+        self.wait_state("listening", timeout=60)       # the panel records (st.holding)
+        start = page.evaluate("window.__captured")
         if during is not None:
             during()
-        while time.monotonic() < end:
-            time.sleep(0.05)
+        until(page, f"window.__captured - {start} >= {int(seconds * 16000)}", timeout=60000)
         if key:
             page.keyboard.up(" ")
         else:
@@ -464,6 +487,29 @@ def test_speech_without_a_yes_never_starts(voice):
     assert said[-4:] == lines
 
 
+# The microphone opens 1.5 s late, as on a busy host (WATCH's wrapper is installed first and stays in the chain).
+SLOW_MIC = """
+(() => {
+  if (!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia)) return;
+  const original = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  navigator.mediaDevices.getUserMedia = async (constraints) => {
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    return original(constraints);
+  };
+})();
+"""
+
+
+def test_a_late_microphone_still_hears_the_whole_hold(voice):
+    page = voice.open(1280, transcripts=[REQUEST], mic=SPEECH, init=SLOW_MIC)
+    voice.hold(1.0)
+    until(page, f"document.querySelector('.voice-caption-person').textContent === {json.dumps(REQUEST)}", timeout=20000)
+    voice.card("proposed")
+    assert "Too short" not in page.inner_text(".voice-note")
+    order = voice.states()
+    assert order.index("listening") < order.index("thinking"), order
+
+
 def test_always_listen_cuts_an_utterance(voice):
     page = voice.open(1280, transcripts=["what is running right now"], mic=TURNS)
     page.check(".voice-mode-always")
@@ -511,8 +557,25 @@ def test_speaking_during_playback_stops_it(voice, width):
     assert order.index("speaking") < order.index("interrupted"), order
 
 
-def test_synthesizer_follows_the_audio(voice):
-    page = voice.open(1280)
+# The page at 30 frames a second: a callback runs only on a frame 33 ms after the last one that ran,
+# else it asks for the next frame. All callbacks of one frame share `last`, so a test's sampler and the
+# page's own frame() stay on the same frames.
+FPS_30 = """
+(() => {
+  const raf = window.requestAnimationFrame.bind(window);
+  let last = -Infinity;
+  const gate = (cb) => (t) => {
+    if (t === last || t - last >= 33) { last = t; cb(t); } else { raf(gate(cb)); }
+  };
+  window.requestAnimationFrame = (cb) => raf(gate(cb));
+})();
+"""
+DECAY = 10     # animation frames into a silence before the meter counts as quiet
+
+
+@pytest.mark.parametrize("fps", [0, 30])
+def test_synthesizer_follows_the_audio(voice, fps):
+    page = voice.open(1280, init=FPS_30 if fps else "")
     page.evaluate("""(() => {
       window.__samples = [];
       const canvas = document.querySelector('canvas.voice-synth');
@@ -527,13 +590,13 @@ def test_synthesizer_follows_the_audio(voice):
       requestAnimationFrame(tick);
     })()""")
     voice.type_("count slowly")
-    voice.seen("speaking", timeout=20)
+    voice.seen("speaking", timeout=REPLY)
     until(page, "window.__voiceStates.filter(([s]) => s === 'speaking').length >= 1 && "
                 "document.querySelector('.voice-panel').dataset.state === 'idle'", timeout=30000)
     trace = page.evaluate("window.alVoice.trace")
     samples = page.evaluate("window.__samples")
     loud: list[tuple[float, float]] = []
-    quiet: list[tuple[float, float]] = []
+    silent: list[tuple[float, float]] = []
     for item in trace:
         env = item["envelope"]
         if not env:
@@ -545,15 +608,32 @@ def test_synthesizer_follows_the_audio(voice):
             before, after = env[max(0, i - 12):i], env[i + 1:i + 3]
             if value > 0.8 and all(v > 0.8 for v in before[-5:] + after):
                 loud.append((start, start + step))
-            elif value < 0.02 and len(before) >= 8 and all(v < 0.02 for v in before[-8:] + after):
-                quiet.append((start, start + step))
-    assert loud and quiet, (len(loud), len(quiet))
+        # every run of at least 8 values below 0.02, from its first value to two before its end
+        i = 0
+        while i < len(env):
+            if env[i] >= 0.02:
+                i += 1
+                continue
+            j = i
+            while j < len(env) and env[j] < 0.02:
+                j += 1
+            if j - i >= 8:
+                silent.append((item["start"] + i * step, item["start"] + (j - 2) * step))
+            i = j
+    assert loud and silent, (len(loud), len(silent))
 
     def inside(spans, t):
         return any(a <= t < b for a, b in spans)
 
+    def span_of(t):
+        return next((k for k, (a, b) in enumerate(silent) if a <= t < b), None)
+
     loud_s = [(lv, px) for t, lv, px in samples if inside(loud, t)]
-    quiet_s = [(lv, px) for t, lv, px in samples if inside(quiet, t)]
+    # quiet: this sample and the DECAY before it (consecutive animation frames) all inside one silent span;
+    # measure() decays the level ×0.7 per frame, and 0.7¹⁰ = 0.028 < 0.05
+    spans = [span_of(t) for t, _lv, _px in samples]
+    quiet_s = [(lv, px) for j, (_t, lv, px) in enumerate(samples)
+               if j >= DECAY and spans[j] is not None and all(s == spans[j] for s in spans[j - DECAY:j])]
     assert loud_s and quiet_s, (len(loud_s), len(quiet_s))
     loud_level = sorted(lv for lv, _ in loud_s)[len(loud_s) // 2]
     quiet_level = sorted(lv for lv, _ in quiet_s)[len(quiet_s) // 2]
@@ -566,7 +646,7 @@ def test_synthesizer_follows_the_audio(voice):
 def test_panel_says_which_engine_spoke(voice):
     page = voice.open(1280)
     voice.type_("hello there")
-    voice.seen("speaking", timeout=20)
+    voice.seen("speaking", timeout=REPLY)
     until(page, "document.querySelector('.voice-panel').dataset.state === 'idle'", timeout=30000)
     assert page.locator(".voice-engine").inner_text() == "Spoken by the test engine"
     assert page.locator(".voice-panel[data-engine='fake']").count() == 1
@@ -591,7 +671,7 @@ def test_reduced_motion_uses_a_level_bar(voice):
       requestAnimationFrame(tick);
     })()""")
     voice.type_("count slowly")
-    voice.seen("speaking", timeout=20)
+    voice.seen("speaking", timeout=REPLY)
     time.sleep(1.0)
     shot(page, "voice-reduced-motion-1280.png")
     until(page, "document.querySelector('.voice-panel').dataset.state === 'idle'", timeout=30000)
