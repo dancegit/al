@@ -882,7 +882,8 @@
 
   const modelNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the block is rebuilt
 
-  /** One layer's block of the "Models" panel: which model each tier means, why, and a switch. */
+  /** One layer's block of the "Models" panel: which agent CLI runs its claude-code agents (with a
+   * confirmation), which model each tier means, why, and a switch. */
   function modelsPanel(layer) {
     const m = layer.models || { tiers: [], known: [], writable: false, why: "", error: "" };
     const last = modelNotes.get(layer.key);
@@ -910,6 +911,27 @@
         button.disabled = false;
       }
     };
+    {
+      const current = m.agent || "claude-code";
+      const select = h("select", { "aria-label": "agent CLI", disabled: !m.writable },
+        (m.agents || ["claude-code", "grok"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
+      const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
+      apply.addEventListener("click", async () => {
+        const value = select.value;
+        if (value === current) return;
+        const yes = await confirmDialog(`Run ${layer.name || layer.key}'s agent steps on ${value}?`,
+          value === "grok"
+            ? "Runs started from now on run every claude-code agent step on the grok CLI. Runs in flight keep theirs. The usage-limit fallback is unchanged."
+            : "Runs started from now on use the claude CLI again.",
+          "Switch");
+        if (yes) await send({ agent: value, confirm: true }, apply);
+      });
+      el.appendChild(h("div", { class: "tier-row", dataset: { tier: "agent" } },
+        h("span", { class: "tier", text: "agent" }),
+        h("span", { class: "current mono", text: current }),
+        h("span", { class: "source", text: m.agent_source || "default" }),
+        h("span", { class: "controls" }, select, apply)));
+    }
     for (const t of m.tiers || []) {
       const known = m.known || [];
       const custom = !known.includes(t.model);
@@ -927,6 +949,7 @@
       el.appendChild(h("div", { class: "tier-row", dataset: { tier: t.tier } },
         h("span", { class: "tier", text: t.tier }),
         h("span", { class: "current mono", text: t.model || "?" }),
+        t.grok ? h("span", { class: "grok-model mono", title: "the model a grok call of this tier uses", text: `→ ${t.grok}` }) : null,
         h("span", { class: "source", text: t.source || "unknown" }),
         h("span", { class: "controls" }, select, input, apply, reset)));
     }
@@ -934,7 +957,7 @@
     if (!m.writable && m.why) el.appendChild(h("div", { class: "why", text: m.why }));
     el.appendChild(note);
     el.appendChild(h("div", { class: "faint foot",
-      text: "Applies to runs started from now on; runs in flight keep their models. --model and AL_MODELS still win." }));
+      text: "Applies to runs started from now on; runs in flight keep their agent and models. --agent, AL_AGENT, --model and AL_MODELS still win." }));
     return el;
   }
 
@@ -2224,7 +2247,7 @@
       h("div", { class: "card-head" }, h("h2", { text: "Subscription usage" }), h("span", { class: "spacer" }),
         h("span", { class: "faint", text: "what the agent CLI last reported; not a live meter" })), usage,
       h("div", { class: "card-head" }, h("h2", { text: "Models" }), h("span", { class: "spacer" }),
-        h("span", { class: "faint", text: "which model each tier uses; a local setting of this machine" })), modelsBox,
+        h("span", { class: "faint", text: "which agent CLI and which model each tier uses; a local setting of this machine" })), modelsBox,
       h("div", { class: "card-head" }, h("h2", { text: "Stand-in" }), h("span", { class: "spacer" }),
         h("span", { class: "faint", text: "a strong model that proposes, or takes, the routine decisions a run waits on you for" })), standinBox,
       h("div", { class: "card-head", style: null }, h("h2", { text: "Slots and ports" })), pools,
@@ -4227,7 +4250,7 @@
           kv([["spent", `${fmt.cost(b.spent)}${b.run !== null && b.run !== undefined ? ` of ${fmt.cost(b.run)} run limit` : ""}${b.run_from && b.run_from !== "layer" ? ` (${b.run_from})` : ""}`],
             ["limits", `run ${limit(b.run)} · per agent call ${limit(b.step)} · per day ${limit(b.day)}`],
             ["why it stopped", stop ? stop.reason : ""],
-            ["no cost reported", (b.unreported || []).length ? `${b.unreported.join(", ")} (counted as $0)` : ""]])));
+            ["no cost reported", (b.unreported || []).length ? `${b.unreported.join(", ")} (cost unknown)` : ""]])));
       }
       if (detail.usage && detail.usage.stopped) {
         const stop = detail.usage.stopped;
@@ -4487,6 +4510,7 @@
         const ok = record.discipline.ok;
         panel.appendChild(h("div", { class: `discipline ${ok ? "good" : "warn"}`, text: record.discipline.text }));
       }
+      if (record.agent) panel.appendChild(h("div", { class: `agent-used${record.agent.chosen ? " chosen" : ""}`, title: record.agent.from ? `chosen by: ${record.agent.from}` : "the layer's declared agent", text: record.agent.text }));
       if (record.fallback) panel.appendChild(h("div", { class: "fallback warn", title: record.fallback.reason, text: record.fallback.text }));
       if (record.bash_limit) panel.appendChild(h("div", { class: "bash-limit", title: "the longest one Bash call of this step's agent may run, and the limit of a call that names none", text: record.bash_limit.text }));
       if (type === "review" && detail.review && detail.review.rounds.length) {
@@ -5218,7 +5242,9 @@
         h("div", { class: "run-head" }, h("div", {}, h("div", { class: "line1" }, h("h1", { text: layer.name }), h("span", { class: "dim mono", text: layer.dir })),
           h("div", { class: "prompt open", text: layer.description || "" }), h("div", { class: "piter" }, explain,
             h("a", { class: "toggle", href: `/files/${enc(key)}/agentic-layer.json`, target: "_blank", rel: "noopener", text: "agentic-layer.json" }),
-            h("a", { class: "toggle", href: routeHash(["runs"], { layer: key }), text: "all runs" }))),
+            h("a", { class: "toggle", href: routeHash(["runs"], { layer: key }), text: "all runs" }),
+            h("span", { class: "badge layer-agent", title: "the agent CLI this layer's claude-code steps run on; switch it in the Models panel on Now",
+              text: `agent ${(layer.models || {}).agent || "claude-code"} (${(layer.models || {}).agent_source || "default"})` }))),
           h("div", { class: "figures" }, [["runs", st.count], ["pass rate", fmt.pct(st.pass_rate)], ["total cost", fmt.cost(st.cost_total)], ["median time", fmt.dur(st.duration_median)]]
             .map(([label, value]) => h("div", { class: "stat" }, h("div", { class: "label", text: label }), h("div", { class: "value", text: value }))))));
       replace(rest,

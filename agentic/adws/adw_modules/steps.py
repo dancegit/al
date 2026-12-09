@@ -18,6 +18,7 @@ from . import cmdenv
 from . import coverage_map
 from . import delivery
 from . import events
+from . import gitsafe
 from . import journal as journal_module
 from . import models
 from . import skips
@@ -866,6 +867,23 @@ def _before_review(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, 
         evidence.prepare_context(layer, state, adw, step, env_stack)
 
 
+def _import_sandboxed_head(env_stack: Any, step_name: str) -> None:
+    """Bring the commit a sandboxed run's worktree HEAD names into the app's object store.
+
+    The worktree's HEAD (`<app>/.git/worktrees/<id>/HEAD`) is a reachability root for every host
+    git command in the app repository (fetch, fsck, gc), so it must never name a commit that only
+    the run's quarantine has. A step may have moved it (a commit in the container, commit_pending,
+    a review round, a freshen merge): import what it needs through gitsafe, strictly, as ship does."""
+    sandbox = getattr(env_stack, "sandbox", None)
+    if sandbox is None or not Path(sandbox.worktree).is_dir():
+        return
+    head = gitsafe.run(sandbox, ["rev-parse", "--verify", "--end-of-options", "HEAD^{commit}"],
+                       step_name).stdout.strip()
+    if gitsafe.run_app(sandbox, ["rev-list", "--single-worktree", "--quiet", "--objects", head, "--not", "--all"],
+                       step_name, check=False).returncode != 0:
+        gitsafe.import_objects(sandbox, head, step_name)
+
+
 def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], env_stack: Any) -> None:
     name, kind = str(step.get("name", "")), str(step.get("kind", ""))
     record = state.step_record(name, kind)
@@ -903,7 +921,12 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
         _freshen(layer, state, adw, env_stack, "ship")
     if kind == "review":
         _before_review(layer, state, adw, step, env_stack)
-    _run_recorded(layer, state, name, kind, lambda: _execute_step(layer, state, adw, step, env_stack), step)
+
+    def work() -> None:
+        _execute_step(layer, state, adw, step, env_stack)
+        _import_sandboxed_head(env_stack, name)
+
+    _run_recorded(layer, state, name, kind, work, step)
     if _plans(layer, step):
         _prove(layer, state, adw, env_stack)
 

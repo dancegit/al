@@ -547,3 +547,14 @@ def test_tool_clean_removes_only_a_finished_run(world):
     assert link.tool(layer, "build-1", "runs")["runs"] == []
     with pytest.raises(hostlink.HostSilent):
         link.tool(layer, "build-1", "pull", "../../etc", stdin="{}", raw=True)
+
+
+def test_pushed_state_is_the_saved_state_json(tmp_path):
+    # the pushed state is what ADWState.save wrote (empty optional keys dropped), not every dataclass field
+    layer = type("Layer", (), {"layer_dir": tmp_path / "layer", "app_root": tmp_path / "app"})()
+    state = state_module.ADWState("5ab5c0f7", "test", prompt="pushed", klass="chore", delivery={})
+    selfrun._write_pushed_state(layer, state)
+    run_dir = state_module.run_dir(layer.layer_dir, state.adw_id)
+    pushed = json.loads((run_dir / selfrun.PUSHED_STATE).read_text(encoding="utf-8"))
+    assert pushed["state"] == json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+    assert pushed["layer_dir"] == str(layer.layer_dir) and pushed["app_root"] == str(layer.app_root)

@@ -272,7 +272,7 @@ def test_agents_that_report_no_cost_count_as_zero_and_the_summary_says_so(make_l
     assert main("demo", layer_dir, ["x", "--adw-id", ADW_ID]) == 0
     data = _state(layer_dir)
     assert data["cost"] == {"total": 0.0, "calls": 2, "unreported": ["mock (mock)"]}
-    assert "reports no cost, counted as $0: mock (mock)" in capsys.readouterr().out
+    assert "cost unknown (reports no cost, not counted against the limits): mock (mock)" in capsys.readouterr().out
 
 
 def _past_run(layer_dir: Path, adw_id: str, cost: float, started: datetime, with_state_cost: bool = True) -> None:

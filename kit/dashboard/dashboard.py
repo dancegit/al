@@ -108,6 +108,11 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
                 "gpt-5.4-mini")
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
+# mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
+AGENT_CHOICES = ("claude-code", "grok")
+AGENT_FILE = "agents/settings/agent.json"   # the layer's local agent setting (which CLI runs claude-code agents)
+GROK_TIERS = {"base": "grok-4.7-build-fast", "heavy": "grok-4.7"}
+AGENT_SOURCES = ("--agent", "AL_AGENT", "local setting")
 TIER_RX = re.compile(r"^[a-z][a-z0-9-]*$")
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
 WRITE_HEADER = "X-AL-Dashboard"   # a plain HTML form cannot send it: every POST requires it
@@ -1782,8 +1787,20 @@ class Layer:
                 source = "built-in default" if model else ""
             tiers.append({"tier": tier, "model": model, "source": source, "local": local.get(tier),
                           "agents": [str(a.get("id") or "") for a in declaring]})
+        try:
+            agent = read_agent(self.path)
+        except ValueError as exc:
+            agent, error = "claude-code", "; ".join(e for e in (error, str(exc)) if e)
+        if agent == "grok":
+            claude_tiers = {t for a in agents if a.get("kind") == "claude-code"
+                            for t in (agent_tiers(a) or {"base": {}, "heavy": {}})}
+            for row in tiers:
+                if row["tier"] in claude_tiers:
+                    row["grok"] = grok_model(self.ir, row["tier"], local.get(row["tier"]))
         writable, why = settings_writable(self, read_only)
-        return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error}
+        return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error,
+                "agent": agent, "agent_source": "local setting" if (self.path / AGENT_FILE).is_file() else "default",
+                "agents": list(AGENT_CHOICES)}
 
     def testing_view(self, read_only: bool = False, runs: list[dict[str, Any]] | None = None,
                      batch: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2161,6 +2178,74 @@ def write_settings(layer_dir: Path, mapping: dict[str, str]) -> Path:
         Path(handle.name).unlink(missing_ok=True)
         raise
     return path
+
+
+def render_agent(agent: str) -> str:
+    """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
+    return json.dumps({"agent": agent, "version": 1}, indent=2, sort_keys=True) + "\n"
+
+
+def read_agent(layer_dir: Path) -> str:
+    """mirror of kit/runtime/adw_modules/models.py (ValueError instead of LayerError)"""
+    path = Path(layer_dir) / AGENT_FILE
+    fix = "fix or remove it (the dashboard's Models panel)"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "claude-code"
+    except OSError as exc:
+        raise ValueError(f"{path}: cannot read it ({exc.strerror}); {fix}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not JSON ({exc.msg}); {fix}") from exc
+    agent = data.get("agent") if isinstance(data, dict) else None
+    if agent not in AGENT_CHOICES:
+        raise ValueError(f'{path}: expected {{"agent": one of {", ".join(AGENT_CHOICES)}, "version": 1}}; {fix}')
+    return str(agent)
+
+
+def write_agent(layer_dir: Path, agent: str) -> Path:
+    """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
+    if agent not in AGENT_CHOICES:
+        raise ValueError(f"agent must be one of {', '.join(AGENT_CHOICES)}, got {agent!r}")
+    path = Path(layer_dir) / AGENT_FILE
+    if agent == "claude-code":
+        path.unlink(missing_ok=True)
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False,
+                                         prefix=".agent.", suffix=".tmp")
+    try:
+        with handle:
+            handle.write(render_agent(agent))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def is_grok_model(model: Any) -> bool:
+    """mirror of kit/runtime/adw_modules/models.py: a grok model id (`grok-…`)"""
+    return isinstance(model, str) and model.startswith("grok-")
+
+
+def grok_model(ir: dict[str, Any], tier: str, local: str | None) -> str:
+    """The model a grok call of `tier` uses without run flags (the rule of models.grok_choice): the local
+    model when it is a grok id, else that tier (else heavy, else base) of the layer's `grok` agent when
+    it is not claude-code or mock and has a model, else GROK_TIERS (an unknown tier: heavy)."""
+    if is_grok_model(local):
+        return str(local)
+    declared = next((a for a in ir.get("agents") or [] if isinstance(a, dict) and a.get("id") == "grok"), None)
+    if declared is not None and declared.get("kind") not in ("claude-code", "mock"):
+        tiers = agent_tiers(declared) or {}
+        for name in (tier, "heavy", "base"):
+            if (tiers.get(name) or {}).get("model"):
+                return tiers[name]["model"]
+    return GROK_TIERS.get(tier, GROK_TIERS["heavy"])
 
 
 def settings_writable(layer: "Layer", read_only: bool, command: str = "al models LAYER --set TIER=ID") -> tuple[bool, str]:
@@ -5322,6 +5407,21 @@ def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
                     f"({MODEL_NAMES.get(source, source)} usage limit)"}
 
 
+def agent_view(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The step page's neutral line naming the agent a step ran on: {id, kind, model, from, chosen, text};
+    None for a record without an agent. `chosen` when the layer's agent switch (agent_from: --agent,
+    AL_AGENT or local setting) sent the step to it; a fallback has its own note (fallback_view)."""
+    agent = str(record.get("agent") or "")
+    if not agent:
+        return None
+    kind, model, source = str(record.get("agent_kind") or ""), str(record.get("model") or ""), str(record.get("agent_from") or "")
+    chosen = source in AGENT_SOURCES
+    text = f"agent {agent}" + (f" ({kind})" if kind else "") + (f", model {model}" if model else "")
+    if chosen:
+        text += f"; the layer's chosen agent ({source})"
+    return {"id": agent, "kind": kind, "model": model, "from": source, "chosen": chosen, "text": text}
+
+
 def bash_limit_view(record: dict[str, Any]) -> dict[str, Any] | None:
     """The step page's note on the Bash time limit a step's Claude Code agent ran with (the step
     record's `bashLimit`, written by agents.run_prompt): {max_min, default_min, max_from, default_from,
@@ -6531,6 +6631,7 @@ class RunModel:
         steps_detail = {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
                                "status": step_status(data, name), "started": parse_time(r.get("started")),
                                "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
+                               "agent": agent_view(r),
                                "fallback": fallback_view(r),
                                "bash_limit": bash_limit_view(r),
                                "skipped": _state_skipped(state, name),
@@ -7968,7 +8069,7 @@ class Model:
         the gate's capability line, the layer definition, the batch ledger, the misses, the suite timings, the Automatic
         switch and the delivery requests. A change republishes the layers."""
         requests = layer.path / REQUESTS_DIR
-        return (tuple(stat_sig(layer.path / name) for name in (SETTINGS_FILE, TESTING_FILE, BATCHES_FILE, MISSES_FILE,
+        return (tuple(stat_sig(layer.path / name) for name in (SETTINGS_FILE, AGENT_FILE, TESTING_FILE, BATCHES_FILE, MISSES_FILE,
                                                                  SUITES_FILE, ASSIGN_AUTO_FILE, REVIEW_FILE,
                                                                  REVIEW_GATE_FILE, TOOLCHAIN_FILE, "agentic.rkt"))
                 + (stat_sig(requests),)
@@ -10167,6 +10268,10 @@ class Jobs:
         verdict = job_liveness(job, now)
         if verdict and verdict["died"]:
             directory = self.dir(str(job.get("id") or ""))
+            # read again now that the runner is gone: it may have recorded its end after `job` was read
+            fresh = read_json(directory / "job.json") if directory else None
+            if isinstance(fresh, dict) and fresh.get("status") != "running":
+                return fresh
             job = {**job, "status": "interrupted", "ended": utc_stamp(now),
                    "reason": "its runner is gone (the machine restarted or the process was killed)",
                    "steps": [{**s, "status": "interrupted" if s.get("status") == "running" else s.get("status")}
@@ -13623,7 +13728,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(answer, status)
 
     def _set_models(self) -> None:
-        """POST /api/models {"layer", "tier", "model"} or {"layer", "tier"|null, "reset": true}."""
+        """POST /api/models {"layer", "tier", "model"}, {"layer", "tier"|null, "reset": true} or
+        {"layer", "agent", "confirm": true} (the layer's agent switch, see _set_agent)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -13631,13 +13737,16 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
+        shapes = 'expected {"layer", "tier", "model"}, {"layer", "tier", "reset": true} or {"layer", "agent", "confirm": true}'
         if not isinstance(request, dict) or not isinstance(request.get("layer"), str):
-            return self._error(400, 'expected {"layer", "tier", "model"} or {"layer", "tier", "reset": true}')
+            return self._error(400, shapes)
+        if "agent" in request:
+            return self._set_agent(request)
         reset = request.get("reset") is True
         tier, model = request.get("tier"), request.get("model")
         if reset and not (tier is None or isinstance(tier, str)) or not reset and not (
                 isinstance(tier, str) and isinstance(model, str)):
-            return self._error(400, 'expected {"layer", "tier", "model"} or {"layer", "tier", "reset": true}')
+            return self._error(400, shapes)
         model_ = self.server.model
         with model_.lock:
             layer = model_.layers.get(request["layer"])
@@ -13674,6 +13783,35 @@ class Handler(BaseHTTPRequestHandler):
             model_.settings_sigs[layer.key] = model_.settings_sig(layer)
         model_.hub.publish("layers", model_.layer_list())
         return self._json({"ok": True, "note": note, "models": view})
+
+    def _set_agent(self, request: dict[str, Any]) -> None:
+        """POST /api/models {"layer", "agent": claude-code|grok, "confirm": true}: which CLI runs the
+        layer's claude-code agent steps in runs started from now on (agents/settings/agent.json). Nothing
+        is written without `confirm`."""
+        if not set(request) <= {"layer", "agent", "confirm"} or request.get("agent") not in AGENT_CHOICES:
+            return self._error(400, f"agent is one of {', '.join(AGENT_CHOICES)}; "
+                                    'expected {"layer", "agent", "confirm": true}; nothing else')
+        agent = str(request["agent"])
+        model_ = self.server.model
+        with model_.lock:
+            layer = model_.layers.get(request["layer"])
+        if layer is None:
+            return self._error(404, "unknown layer")
+        writable, why = settings_writable(layer, self.server.read_only)
+        if not writable:
+            return self._error(409, why)
+        if request.get("confirm") is not True:
+            return self._error(409, f"confirm required: the next agent step of this layer runs on {agent}")
+        try:
+            write_agent(layer.path, agent)
+        except OSError as exc:
+            return self._error(409, f"cannot write {AGENT_FILE}: {exc.strerror or exc}")
+        view = layer.models_view(self.server.read_only)
+        with model_.lock:
+            model_.settings_sigs[layer.key] = model_.settings_sig(layer)
+        model_.hub.publish("layers", model_.layer_list())
+        return self._json({"ok": True, "note": f"saved; agent steps of runs started from now on use {agent}",
+                           "models": view})
 
     def _set_testing(self) -> None:
         """POST /api/testing {"layer", "level": light|standard|heavy} or {"layer", "reset": true}: the

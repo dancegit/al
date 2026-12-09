@@ -91,7 +91,8 @@ HOST_TOOLS = {"git": ("git", "AL_GIT"), "uv": ("uv", "AL_UV"), "racket": ("racke
 NOT_FOUND = "not found (looked at the setting, the login PATH and the per-user folders)"
 
 # agent kind -> (CLI, credentials file under the home directory, variables that replace a login).
-# Mirrors kit/runtime/adw_modules/envs.py: CREDENTIALS (a test keeps the two equal).
+# Mirrors kit/runtime/adw_modules/envs.py: CREDENTIALS (a test keeps the two equal), less its grok row:
+# the runtime offers grok's login to agent-inside runs, and no declared agent requires it.
 AGENT_LOGIN = {"claude-code": ("claude", ".claude/.credentials.json", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
                "codex": ("codex", ".codex/auth.json", ["OPENAI_API_KEY"])}
 MIN_FREE_GB = 5
