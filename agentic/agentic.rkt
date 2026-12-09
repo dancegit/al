@@ -124,8 +124,9 @@
   ;; sees only the run's worktree. It carries what this repository's suites need: Racket, uv and git.
   (environment podman #:id sandbox #:base-image "docker.io/library/python:3.12-slim"
                #:packages ("git" "curl" "ca-certificates" "libatomic1" "racket" "chromium" "fonts-liberation" "fonts-dejavu-core" "ffmpeg" "espeak-ng" "libsndfile1")
+               ;; claude (and the switch's grok and pi) come from the kit: the pinned, sha256-checked agent CLIs
+               ;; of tools/al CLI_PINS, so no #:setup line installs them here
                #:setup ("pip install --no-cache-dir uv"
-                        "HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude"
                         ;; gitleaks for the privacy gate (privacy-scan) of the runs the suites start in here: a pinned
                         ;; release, verified against the sha256 of the release's own checksums file before it is unpacked
                         "cd /tmp && curl -fsSL -O https://github.com/gitleaks/gitleaks/releases/download/v8.21.2/gitleaks_8.21.2_linux_x64.tar.gz && echo '5bc41815076e6ed6ef8fbecc9d9b75bcae31f39029ceb55da08086315316e3ba  gitleaks_8.21.2_linux_x64.tar.gz' | sha256sum -c - && tar -xzf gitleaks_8.21.2_linux_x64.tar.gz -C /usr/local/bin gitleaks && rm gitleaks_8.21.2_linux_x64.tar.gz")
