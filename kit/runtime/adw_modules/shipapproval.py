@@ -388,6 +388,11 @@ def perform(layer: Any, run_id: str, found: Mapping[str, Any], who: str, via: st
                     with contextlib.redirect_stdout(io.StringIO()):     # their progress lines are a run's
                         if state.delivery:
                             delivery.after_ship(layer, state)
+                        if state.delivery and (state.delivery.get("push_refused") or {}):
+                            state.save(layer.layer_dir)
+                            refused = state.delivery["push_refused"]
+                            raise StepFailed("ship", f"delivery refused: {refused['why']}: "
+                                                     f"{str(refused['error'])[:200]}")
                         batch.after_landing(layer, state)
                     state.save(layer.layer_dir)
                     write_settlement(layer, run_id, "landed", commit, who, via, note)

@@ -143,6 +143,9 @@ API; with a bare remote it is a push from the worktree; purely locally the resul
 `al/ship/<default-branch>` for a one-line fast-forward. A github or forgejo forge declared with
 `#:pull-requests #f` is not used for pull requests: ship sees no forge (`delivery.ship_layer`), so it
 merges locally, and `delivery.after_ship` then pushes the stage branch to the forge, whose CI runs on it.
+When that push is refused (the target moved meanwhile, or the push failed), the run is not delivered: the
+local stage branch is put back at the remote's commit and the run is handed over
+(`ship-failed:delivery refused: the target moved (…)`) for `al integrate`.
 
 **The privacy gate.** Nothing leaves the machine before `privacy-scan` (`adw_modules/privacy.py`) looked at
 it: gitleaks and the owner's denylist (a file outside every repository) over the commits a push adds and
