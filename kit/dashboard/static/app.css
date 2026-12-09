@@ -1183,3 +1183,18 @@ td.next .approve-cell { margin: 4px 0; }
   border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .host-row .host-name { min-width: 90px; font-weight: 600; color: var(--text); }
 .host-row.silent .host-name { color: var(--lost); }
+
+/* ---------------------------------------------------------------- login page (/login, a password is configured) */
+.login-page { display: flex; align-items: center; justify-content: center; min-height: 100%; overflow-y: auto; }
+.login-box { width: 320px; max-width: calc(100vw - 32px); margin: 0; padding: 22px 22px 18px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; gap: 16px; }
+#login-form { display: flex; flex-direction: column; gap: 8px; }
+#login-form label { color: var(--text-2); font-size: 12px; }
+#login-form input { background: var(--panel-2); color: var(--text); border: 1px solid var(--border-2); border-radius: 5px;
+  padding: 6px 8px; font: inherit; color-scheme: dark; }
+#login-form input:focus { outline: none; border-color: var(--accent); }
+#login-form button { margin-top: 4px; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-weight: 600;
+  border: 1px solid rgba(110, 168, 254, .55); background: rgba(110, 168, 254, .18); color: var(--text); }
+#login-form button:disabled { opacity: .6; cursor: default; }
+#login-form .why { margin: 4px 0 0; }
+#logout-button { width: auto; border-radius: 13px; padding: 0 10px; font-size: 12px; }

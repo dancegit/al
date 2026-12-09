@@ -550,7 +550,9 @@ while the run is still building: open the run, then Documents, then **Download**
 open the `plan-feature` step and follow its document link).
 
 To watch several codebases at once: `al dashboard ~/code` (finds every layer under that folder;
-`al dashboard ~/code --read-only` for a page that changes nothing). To run it in its own locked-down
+`al dashboard ~/code --read-only` for a page that changes nothing).
+`al dashboard ~/code --password-file ~/.config/al/dashboard.pw` puts a login in front of it (see the
+dashboard's README, Access). To run it in its own locked-down
 container, declare `(dashboard podman)` in `agentic.rkt`; to turn it off, `(dashboard none)`. It listens
 on your own machine only; exposing it elsewhere requires naming a token variable with `#:token-env`.
 
