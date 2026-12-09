@@ -8,6 +8,9 @@ Everything on the page is synthetic: the directory is the test's temporary direc
 from __future__ import annotations
 
 import os
+import re
+import shutil
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -23,9 +26,22 @@ PROOF = Path(__file__).resolve().parents[3] / ".al-proof"   # the runtime create
 ROW = ".toolchain-panel tr[data-tool='py']"
 
 
+def personal_path_in(text: str) -> bool:
+    """True when text holds the home directory or a path with the user name as a segment or part of one
+    (e.g. /home/USER/…, /tmp/pytest-of-USER/…)."""
+    user = os.environ.get("USER") or ""
+    if str(Path.home()) in text:
+        return True
+    if not user:
+        return False
+    word = re.compile(rf"(?:^|[-_.]){re.escape(user)}(?:$|[-_.])")
+    return any(word.search(segment)
+               for token in text.split() if "/" in token
+               for segment in token.split("/"))
+
+
 def no_personal_paths(page) -> None:
-    text = page.evaluate("document.body.innerText")
-    assert str(Path.home()) not in text and f"/{os.environ.get('USER', chr(0))}/" not in text
+    assert not personal_path_in(page.evaluate("document.body.innerText"))
 
 
 def shot(page, name: str) -> None:
@@ -61,34 +77,43 @@ def tpage(browser, tmp_path):  # noqa: F811
 def test_toolchain_card_sets_and_resets_an_entry(tpage, tmp_path):
     page, site = tpage
     setting = site["layer"] / d.TOOLCHAIN_FILE
-    tool = tmp_path / "tool"
-    tool.mkdir()
-    open_(page, f"/layer/{tf.NAME}")
-    page.wait_for_selector(ROW)
-    card = page.locator(".toolchain-panel")
-    assert "Toolchain" in card.inner_text()
-    text = page.locator(ROW).inner_text()
-    assert "py" in text and "not configured" in text and "test" in text
-    assert page.locator(f"{ROW} button.toolchain-reset").count() == 0
-    no_personal_paths(page)
-    card.scroll_into_view_if_needed()
-    shot(page, "toolchain-unset.png")
+    tool = Path(tempfile.mkdtemp(prefix="al-tool-", dir="/tmp"))
+    try:
+        open_(page, f"/layer/{tf.NAME}")
+        page.wait_for_selector(ROW)
+        card = page.locator(".toolchain-panel")
+        assert "Toolchain" in card.inner_text()
+        text = page.locator(ROW).inner_text()
+        assert "py" in text and "not configured" in text and "test" in text
+        assert page.locator(f"{ROW} button.toolchain-reset").count() == 0
+        no_personal_paths(page)
+        card.scroll_into_view_if_needed()
+        shot(page, "toolchain-unset.png")
 
-    apply = page.locator(".toolchain-panel button.toolchain-apply")
-    assert apply.is_disabled()
-    page.fill(".toolchain-panel input.toolchain-name", "py")
-    page.fill(".toolchain-panel input.toolchain-dir", "relative/bin")
-    assert apply.is_disabled()                     # a directory of this machine is absolute
-    page.fill(".toolchain-panel input.toolchain-dir", str(tool))
-    assert apply.is_enabled()
-    apply.click()
-    until(page, f"""(document.querySelector("{ROW} .toolchain-state") || {{}}).textContent === 'ok'""")
-    assert str(tool) in page.locator(ROW).inner_text()
-    assert d.read_toolchain_setting(site["layer"]) == {"py": str(tool)}
-    no_personal_paths(page)
-    page.locator(".toolchain-panel").scroll_into_view_if_needed()
-    shot(page, "toolchain-set.png")
+        apply = page.locator(".toolchain-panel button.toolchain-apply")
+        assert apply.is_disabled()
+        page.fill(".toolchain-panel input.toolchain-name", "py")
+        page.fill(".toolchain-panel input.toolchain-dir", "relative/bin")
+        assert apply.is_disabled()                     # a directory of this machine is absolute
+        page.fill(".toolchain-panel input.toolchain-dir", str(tool))
+        assert apply.is_enabled()
+        apply.click()
+        until(page, f"""(document.querySelector("{ROW} .toolchain-state") || {{}}).textContent === 'ok'""")
+        assert str(tool) in page.locator(ROW).inner_text()
+        assert d.read_toolchain_setting(site["layer"]) == {"py": str(tool)}
+        no_personal_paths(page)
+        page.locator(".toolchain-panel").scroll_into_view_if_needed()
+        shot(page, "toolchain-set.png")
 
-    page.click(f"{ROW} button.toolchain-reset")
-    until(page, f"""(document.querySelector("{ROW} .toolchain-dir") || {{}}).textContent === 'not configured'""")
-    assert not setting.exists()
+        page.click(f"{ROW} button.toolchain-reset")
+        until(page, f"""(document.querySelector("{ROW} .toolchain-dir") || {{}}).textContent === 'not configured'""")
+        assert not setting.exists()
+    finally:
+        shutil.rmtree(tool, ignore_errors=True)
+
+
+def test_personal_path_check_catches_pytest_user_directory(monkeypatch):
+    monkeypatch.setenv("USER", "someone")
+    assert personal_path_in("py /tmp/pytest-of-someone/pytest-17/popen-gw0/x/tool ok")
+    assert personal_path_in("/home/someone/bin")
+    assert not personal_path_in("py /tmp/al-tool-ab12cd/ ok agents/settings/toolchain.json")
