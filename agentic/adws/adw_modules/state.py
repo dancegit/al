@@ -60,7 +60,8 @@ class ADWState:
     host: str = ""
     heartbeat: str = ""
     fanout_parent: dict[str, Any] = field(default_factory=dict)  # {run, step, index} of a fan-out candidate
-    # --model-set / --model / --max-cost and their environment variables: {tier, models, max_cost, from}
+    # --model-set / --model / --max-cost / --agent and their environment variables: {tier, models, max_cost, from};
+    # `agent` ("grok") and `from.agent` (--agent, AL_AGENT, local setting) when the layer's agent switch is set
     overrides: dict[str, Any] = field(default_factory=dict)
     # {tier: {model, source}} of the ADW's agent, decided when the run started (local settings read then)
     models: dict[str, Any] = field(default_factory=dict)
@@ -68,6 +69,8 @@ class ADWState:
     # ranOnFallback: {from, to, reason[, agent]} when it ran on the fallback model after a usage limit (see
     # agents.run_prompt; `agent` for the Grok hop)}. The step record's ranOnFallback is that dict, or the
     # string "grok (opus usage limit)" (models.GROK_FALLBACK_NOTE) for the Grok hop.
+    # agent_from: --agent, AL_AGENT or local setting when the layer's agent switch sent the call to grok
+    # (models.route); such a call has no ranOnFallback. The step record carries it too.
     # bashLimit: {maxMs, defaultMs, maxFrom, defaultFrom} of a claude-code call (bashlimit.resolve); the step
     # record carries the last one
     agent_calls: list[dict[str, Any]] = field(default_factory=list)

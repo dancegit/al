@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import dataclasses
 import json
 import os
 import re
@@ -250,8 +249,9 @@ def _run_process(argv: list[str], *, cwd: Path, env: dict[str, str], stdin_text:
     return stdout
 
 
-def parse_stream_json_result(stdout: str, step: str) -> str:
-    """Final text of a `claude -p --output-format stream-json` run: the last result event."""
+def parse_stream_json_result(stdout: str, step: str, who: str = "claude-code") -> str:
+    """Final text of a `claude -p --output-format stream-json` run (or of `grok --output-format
+    streaming-messages-json`, the same shape): the last result event. `who` names the CLI in errors."""
     last: dict[str, Any] | None = None
     for line in stdout.splitlines():
         line = line.strip()
@@ -264,12 +264,12 @@ def parse_stream_json_result(stdout: str, step: str) -> str:
         if isinstance(event, dict) and event.get("type") == "result":
             last = event
     if last is None:
-        raise StepFailed(step, "claude-code output had no result event")
+        raise StepFailed(step, f"{who} output had no result event")
     if last.get("is_error") is True:
-        raise StepFailed(step, f"claude-code reported is_error: {str(last.get('result', ''))[:500]}")
+        raise StepFailed(step, f"{who} reported is_error: {str(last.get('result', ''))[:500]}")
     result = last.get("result")
     if not isinstance(result, str):
-        raise StepFailed(step, "claude-code result event has no string result")
+        raise StepFailed(step, f"{who} result event has no string result")
     return result
 
 
@@ -498,6 +498,79 @@ def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: 
     return _run_process(env_stack.wrap_agent(agent_argv(env_stack, ["bash", "-c", shell_command])), cwd=cwd,
                         env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]),
                         step=step, raw_path=raw_path)
+
+
+# ---------------------------------------------------------------- the grok CLI (the layer's agent switch)
+
+_grok_help: dict[str, str] = {}
+
+
+def grok_help(env_stack: Any = None) -> str:
+    """`grok --help` (stdout and stderr) where the call runs: inside the run's container when the agent
+    runs there, else on this machine. "" when the CLI is missing or fails; cached per place."""
+    inside = bool(getattr(env_stack, "agent_inside", False))
+    key = f"container:{id(env_stack)}" if inside else "host"
+    if key not in _grok_help:
+        argv = env_stack.wrap_agent(["grok", "--help"]) if inside else ["grok", "--help"]
+        try:
+            done = subprocess.run(argv, capture_output=True, text=True, timeout=60 if inside else 15, check=False)
+            _grok_help[key] = f"{done.stdout or ''}\n{done.stderr or ''}" if done.returncode == 0 else ""
+        except (OSError, subprocess.TimeoutExpired):
+            _grok_help[key] = ""
+    return _grok_help[key]
+
+
+def grok_supports(flag: str, env_stack: Any = None) -> bool:
+    """True when the installed grok CLI lists `flag` (older CLIs lack `--add-dir` and `--no-memory`)."""
+    return flag in grok_help(env_stack)
+
+
+def require_grok(env_stack: Any, step: str, agent_from: str) -> None:
+    """A clear step error when the grok CLI the agent switch chose is not where the call runs. A
+    sandboxed agent is never moved to the host."""
+    if grok_help(env_stack):
+        return
+    if getattr(env_stack, "agent_inside", False):
+        where, install = ("in the run's container", "install it and rebuild the sandbox image with `al gen` "
+                          "and a new run")
+    else:
+        where, install = "on this machine", "install it"
+    raise StepFailed(step, f"the agent of this layer is set to grok ({agent_from}), but the grok CLI is not "
+                           f"available {where}: {install}, or set the agent back to claude-code on the "
+                           "dashboard's Models panel")
+
+
+def grok_argv(layer: Any, agent: dict[str, Any], choice: models.Choice, prompt_path: Path, cwd: Path,
+              env_stack: Any = None) -> list[str]:
+    """Headless `grok` that prints Claude Code stream-json. The prompt is a file (a template's `---`
+    front matter must not be read as an option). Flags the installed CLI does not list are left off."""
+    argv = ["grok", "--output-format", "streaming-messages-json", "--verbatim", "--cwd", str(cwd),
+            "--permission-mode", str(agent["permissionMode"]), "--max-turns", str(agent["maxTurns"]),
+            "--prompt-file", str(prompt_path)]
+    if choice.model:
+        argv += ["--model", choice.model]
+    if choice.effort and choice.effort != "default":
+        argv += ["--effort", choice.effort]
+    if grok_supports("--add-dir", env_stack):
+        argv += ["--add-dir", str(layer.layer_dir)]
+    if (agent.get("safeMode") or isolated()) and grok_supports("--no-memory", env_stack):
+        argv.append("--no-memory")
+    return argv
+
+
+def _run_grok(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Path, env_stack: Any,
+              step: str, raw_path: Path) -> str:
+    tag = f"{step}-{uuid.uuid4().hex[:12]}"
+    # GROK_MEMORY is on the argv, not only in the environment: an agent inside the container does not
+    # inherit the subprocess environment
+    argv = ["env", f"{CALL_TAG_ENV}={tag}", *(["GROK_MEMORY=0"] if agent.get("safeMode") or isolated() else []),
+            *grok_argv(layer, agent, choice, raw_path.parent / "prompt.md", cwd, env_stack)]
+    env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
+    env.update(env_stack.env)
+    stdout = _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd, env=env, stdin_text="",
+                          timeout=int(agent["timeout"]), step=step, raw_path=raw_path, result_tag=tag,
+                          env_stack=env_stack)
+    return parse_stream_json_result(stdout, step, who="grok")
 
 
 # ---------------------------------------------------------------- mock agent
@@ -801,26 +874,10 @@ def with_rules(prompt: str, note: str = "") -> str:
     return prompt[:at] + rule + "\n" + extra + prompt[at:]
 
 
-# ---------------------------------------------------------------- the Grok limit fallback
+# ---------------------------------------------------------------- Grok keys (the agent switch and the limit fallback)
 
 GROK_KEY_NAMES = ("XAI_API_KEY", "GROK_API_KEY")
 REDACTED = "<redacted>"
-
-
-def limit_fallback_agent(layer: Any, model: str) -> dict[str, Any] | None:
-    """The declared agent a call routed to `model` is retried on after a limit
-    (models.LIMIT_FALLBACK_AGENTS), or None: the layer declares no such agent, it is a claude-code
-    or mock agent, or it has no non-empty model to run on."""
-    agent_id = models.LIMIT_FALLBACK_AGENTS.get(model)
-    if not agent_id:
-        return None
-    try:
-        agent = layer.option("agents", agent_id)
-    except LayerError:
-        return None
-    if str(agent.get("kind") or "") in ("claude-code", "mock") or not models.strongest_tier(agent):
-        return None
-    return agent
 
 
 def grok_env_file() -> Path:
@@ -880,18 +937,16 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     transcript are exactly those of run_agent. `directory` is where prompt.md, raw.jsonl and
     output.txt go (default: the step's directory in the run), for a call that has no run.
 
-    A Claude Code call routed to a model with a fallback (models.FALLBACK_MODELS: Fable → Opus 5.5)
-    that the CLI refuses at a usage or rate limit is retried once on the fallback (`fallback` is
-    set on that retry); a known reset time is remembered (usage.remember), so later calls go
-    straight to the fallback until then.
-
-    An Opus 5.5 call (the original route or the Fable fallback) refused at a limit is retried once
-    on the layer's declared agent named by models.LIMIT_FALLBACK_AGENTS (`grok`), on its strongest
-    tier (`fallback` then has `agent`; the run's model overrides are not applied to it). That call
-    is not a claude-code call, so it has no further fallback: a limit or any error on it stops the
-    step as before. Without a declared grok agent an Opus limit stops the run as before. The
-    values of the Grok keys are redacted from that call's error, raw.jsonl, stderr.log and
-    output.txt before anything is recorded.
+    Which agent, kind, tier and model the call runs on is models.route: the declared agent, or the
+    grok agent when the layer's agent switch (--agent, AL_AGENT, agents/settings/agent.json) chose it
+    for a claude-code agent, or the target of a limit fallback. A call the CLI refuses at a usage or
+    rate limit is retried once on what models.after_limit names (`fallback` is set on that retry):
+    Fable → Opus 5.5 (models.FALLBACK_MODELS; a known reset time is remembered with usage.remember,
+    so later calls go straight to the fallback until then), Opus 5.5 → the layer's declared `grok`
+    agent on its strongest tier (models.LIMIT_FALLBACK_AGENTS). A grok call, chosen or fallback, has
+    no further hop: a limit or any error on it stops the step. The values of the Grok keys are
+    redacted from a grok call's error, raw.jsonl, stderr.log and output.txt before anything is
+    recorded.
 
     A Claude Code call whose final result names a transient API error (TRANSIENT_API_ERRORS: a lost
     connection) is retried, at most TRANSIENT_RETRIES times, after a pause (TRANSIENT_BACKOFF, or
@@ -921,23 +976,22 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     raw_path = directory / "raw.jsonl"
     # A step may name its own agent (`#:agent`), e.g. a cheaper model for a commit step or a
     # different vendor for an independent look; otherwise the ADW's agent runs it.
-    agent = layer.option("agents", agent_id or layer.adw(state.adw)["agent"])
-    kind = "mock" if state.dry_run else agent["kind"]
-    grok_hop = bool(fallback and fallback.get("agent"))
-    choice = models.choose(agent, model_set, tier_from, None if grok_hop else state.overrides)
-    can_fall_back = kind == "claude-code"   # no fallback for the mock, codex or custom agents
-    if fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
-        held = usage.remembered(layer.layer_dir, choice.model)
-        if held is not None:
-            fallback = {"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
-                        "reason": str(held.get("reason") or ""), "until": str(held.get("until") or "")}
-    if fallback:
-        choice = dataclasses.replace(choice, model=fallback["to"], model_from=models.MODEL_FROM_FALLBACK)
+    declared = layer.option("agents", agent_id or layer.adw(state.adw)["agent"])
+    route = models.route(layer, declared, model_set, tier_from, state.overrides, dry_run=state.dry_run,
+                         fallback=fallback, remembered=lambda model: usage.remembered(layer.layer_dir, model))
+    agent, kind, choice, fallback = route.agent, route.kind, route.choice, route.fallback
+    grok_hop = route.agent_from == "fallback"
+    if kind == "grok":
+        require_grok(env_stack, step_name, route.agent_from)   # before anything is recorded
     used = {"agent": str(agent["id"]), "agent_kind": kind, "model": "" if state.dry_run else choice.model}
     why = {"tier": choice.tier, "tier_from": choice.tier_from, "model_from": choice.model_from,
            "effort": choice.effort}
+    if route.chosen:
+        why["agent_from"] = route.agent_from   # the layer's agent switch sent this call to grok
     owner = next((r for r in reversed(state.steps) if r.get("status") == "running"), None)
     if owner is not None:
+        if not route.chosen:
+            owner.pop("agent_from", None)
         owner.update(used, **why)  # the step record names the agent, the tier and the model actually used
     ran_on = {"from": fallback["from"], "to": fallback["to"], "reason": fallback["reason"]} if fallback else None
     if ran_on and grok_hop:
@@ -945,7 +999,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     if owner is not None and ran_on:
         owner["ranOnFallback"] = models.GROK_FALLBACK_NOTE if grok_hop else dict(ran_on)
     span = {"step": step_name, "owner": str(owner.get("name")) if owner else "", **used, "model_set": choice.tier, **why}
-    usage.before_call(layer, state, step_name)  # stops or waits at the layer's subscription usage threshold
+    if not route.chosen:   # a call the agent switch sent to grok does not use the Claude subscription
+        usage.before_call(layer, state, step_name)  # stops or waits at the layer's subscription usage threshold
     cap = budget.before_call(layer, state, step_name)  # raises when today's limit is reached: no call starts
     state.budget["cap_from"] = budget.cap_source(state, layer) if cap is not None else ""
     call = {"step": step_name, "owner": span["owner"], **used, **why, "status": "running", "cost": None}
@@ -981,12 +1036,12 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                              raw_path, directory, cap, bash_limit=limit, resume=session)
     except BaseException as exc:
         error, secrets = str(exc), ()
-        if grok_hop:
+        if route.on_grok:
             secrets = grok_secrets()
             _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
             error = _scrub(error, secrets)
         totals = transcript_totals(raw_path)
-        found = usage.record(layer, state, step_name, span["owner"], raw_path)
+        found = _record_usage(layer, state, step_name, span["owner"], raw_path, kind)
         call.update(status="failed", cost=totals.get("cost"), billing=found["billing"])
         events.emit("agent.end", **span, status="failed", seconds=round(time.monotonic() - started, 3),
                     error=error[:500], billing=found["billing"], **totals)
@@ -1017,11 +1072,14 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
                                       tier_from, args, directory, fallback=fallback,
                                       retry={"n": retries + 1, "session": again})
-            if limit and fallback is None and can_fall_back and choice.model in models.FALLBACK_MODELS:
-                # the model this call was routed to refused it at a limit: retry it once on the
-                # fallback (never below Opus 5.5); the refused call is still counted
+            hop = models.after_limit(layer, route, limit, state.overrides) if limit else None
+            if hop:
+                # the model this call was routed to refused it at a limit: retry it once on what the
+                # resolver names (Fable → Opus 5.5, Opus 5.5 → the layer's declared grok agent, the
+                # owner's exception to the Opus 5.5 floor); the refused call is still
+                # counted, and a reset time is remembered for a model hop only
                 budget.add_cost(state, agent, totals.get("cost"), found["billing"])
-                if hit and hit.get("resets_at"):
+                if "agent" not in hop and hit and hit.get("resets_at"):
                     usage.remember(layer.layer_dir, choice.model, str(hit["resets_at"]), limit, state.adw_id,
                                    step_name)
                 try:
@@ -1029,25 +1087,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                 except OSError:
                     pass  # the transcript is gone or cannot be moved; the retry writes its own
                 return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
-                                  tier_from, args, directory,
-                                  fallback={"from": choice.model, "to": models.FALLBACK_MODELS[choice.model],
-                                            "reason": limit})
-            if (limit and can_fall_back and choice.model in models.LIMIT_FALLBACK_AGENTS
-                    and (grok := limit_fallback_agent(layer, choice.model)) is not None):
-                # an Opus 5.5 call refused at a limit goes on, once, to the layer's grok agent on its
-                # strongest tier (the owner's exception to the Opus 5.5 floor); the
-                # refused call is still counted, and nothing is remembered for Opus
-                budget.add_cost(state, agent, totals.get("cost"), found["billing"])
-                try:
-                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
-                except OSError:
-                    pass
-                tier = models.strongest_tier(grok)
-                target = (models.agent_tiers(grok) or {}).get(tier, {}).get("model", "")
-                return run_prompt(layer, state, step_name, command, as_given, tier, env_stack, str(grok["id"]),
-                                  tier_from, args, directory,
-                                  fallback={"from": choice.model, "to": target, "reason": limit,
-                                            "agent": str(grok["id"])})
+                                  tier_from, args, directory, fallback=hop)
             if hit is not None:
                 # the CLI refused the call or cut it off at a subscription limit: that, not the
                 # agent error it ended with, is the reason a person needs to see
@@ -1063,17 +1103,24 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         if type(exc) is StepFailed and error != str(exc):   # a RunStopped keeps its type
             raise StepFailed(exc.step, _scrub(exc.reason, secrets)) from None
         raise
-    if grok_hop:
+    if route.on_grok:
         secrets = grok_secrets()
         _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
         result = _scrub(result, secrets)
     totals = transcript_totals(raw_path)
-    found = usage.record(layer, state, step_name, span["owner"], raw_path)
+    found = _record_usage(layer, state, step_name, span["owner"], raw_path, kind)
     call.update(status="passed", cost=totals.get("cost"), billing=found["billing"])
     events.emit("agent.end", **span, status="passed", seconds=round(time.monotonic() - started, 3),
                 billing=found["billing"], **totals)
     budget.after_call(state, step_name, agent, totals.get("cost"), billing=found["billing"])
     return result
+
+
+def _record_usage(layer: Any, state: Any, step_name: str, owner: str, raw_path: Path, kind: str) -> dict[str, Any]:
+    """usage.record of a call; a grok transcript is not a Claude subscription report and is not read."""
+    if kind == "grok":
+        return {"billing": "", "api_key_source": None, "reports": []}
+    return usage.record(layer, state, step_name, owner, raw_path)
 
 
 def _stopped_by_cap(raw_path: Path, cap: float | None) -> bool:
@@ -1113,6 +1160,9 @@ def _call_agent(layer: Any, state: Any, agent: dict[str, Any], kind: str, step_n
     elif kind == "custom":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_custom(agent, prompt, choice, cwd, env_stack, step_name, raw_path)
+    elif kind == "grok":
+        with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
+            output = _run_grok(layer, agent, choice, cwd, env_stack, step_name, raw_path)
     else:
         raise LayerError(f"Unknown agent kind: {kind!r}")
     result = process_output(layer, state, command, output, step_name)
