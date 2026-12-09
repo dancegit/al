@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw_modules import agents, envs, gitsafe
+from adw_modules import agents, envs, gitsafe, steps
 from adw_modules.agents import run_agent
 from adw_modules.ir import load
 from adw_modules.state import ADWState
@@ -225,3 +225,105 @@ def test_commit_prompt_explains_the_sandbox_only_for_an_agent_inside_the_contain
         assert prompt == agents.NO_BACKGROUND_RULE + "\n" + agents.SANDBOXED_COMMIT_NOTE + "\n" + rendered, name
     assert NOTE_HEADING not in written("text-inside")
     assert written("text-inside") == written("text")
+
+
+def host_env() -> dict[str, str]:
+    """Host git in the app: no GIT_* variable (the suite may itself run inside a sandboxed run)."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+
+def host_git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(cwd), *args], env=host_env(), capture_output=True, text=True,
+                          timeout=60, check=False)
+
+
+def bare_remote_ahead(app: Path, where: Path) -> Path:
+    """A bare clone of the app with one more commit on main."""
+    bare = where / "remote.git"
+    assert host_git(where, "clone", "-q", "--bare", str(app), str(bare)).returncode == 0
+    tree = host_git(bare, "rev-parse", "main^{tree}").stdout.strip()
+    made = subprocess.run(["git", "-C", str(bare), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree,
+                           "-p", "main", "-m", "upstream"], env=host_env(), capture_output=True, text=True,
+                          timeout=60, check=True).stdout.strip()
+    assert host_git(bare, "update-ref", "refs/heads/main", made).returncode == 0
+    return bare
+
+
+BUILD = {"name": "build", "kind": "script"}
+
+
+def test_a_sandboxed_step_that_commits_leaves_the_host_repository_connected(sandbox, monkeypatch, tmp_path):
+    sb, stack = sandbox
+    app = sb.app_git.parent
+    bare = bare_remote_ahead(app, tmp_path)
+    base = git(sb, "rev-parse", "HEAD").stdout.strip()
+
+    def committing(layer, state, adw, step, env_stack):
+        done = agent_commit(sb)
+        assert done.returncode == 0, done.stderr
+
+    monkeypatch.setattr(steps, "_execute_step", committing)
+    steps.run_step(stack.layer, stack.state, {"steps": [BUILD]}, BUILD, stack)
+
+    head = git(sb, "rev-parse", "HEAD").stdout.strip()
+    assert head and head != base
+    assert host_git(app, "cat-file", "-e", head).returncode == 0
+    fetched = host_git(app, "fetch", str(bare), "main")
+    assert fetched.returncode == 0, fetched.stderr
+    checked = host_git(app, "fsck", "--connectivity-only")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    gitsafe.verify(sb)
+    assert git(sb, "cat-file", "-e", head).returncode == 0
+    assert (sb.quarantine / head[:2] / head[2:]).is_file()                       # still in the quarantine too
+    assert re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", (sb.admin / "HEAD").read_text().strip())  # still detached
+
+
+def test_import_after_a_step_runs_only_for_new_commits_through_gitsafe(sandbox, monkeypatch):
+    sb, stack = sandbox
+    real_import = gitsafe.import_objects
+    calls: list[str] = []
+
+    def spy(sandbox_, commit, step):
+        calls.append(commit)
+        return real_import(sandbox_, commit, step)
+
+    monkeypatch.setattr(gitsafe, "import_objects", spy)
+
+    def committing(layer, state, adw, step, env_stack):
+        done = agent_commit(sb)
+        assert done.returncode == 0, done.stderr
+
+    monkeypatch.setattr(steps, "_execute_step", committing)
+    steps.run_step(stack.layer, stack.state, {"steps": [BUILD]}, BUILD, stack)
+    head = git(sb, "rev-parse", "HEAD").stdout.strip()
+    assert calls == [head]
+
+    monkeypatch.setattr(steps, "_execute_step", lambda layer, state, adw, step, env_stack: None)
+    idle = {"name": "test", "kind": "script"}
+    steps.run_step(stack.layer, stack.state, {"steps": [BUILD, idle]}, idle, stack)
+    assert calls == [head]
+
+
+def test_an_unsandboxed_step_never_imports(make_layer, monkeypatch):
+    layer = load(make_layer())
+    run_state = ADWState("a1b2c3d4", "demo", prompt="plain run", klass="bug")
+    stack = envs.build(layer, run_state, ["worktree"])
+    stack.setup()
+    assert stack.sandbox is None
+
+    def refuse(*args, **kwargs):
+        raise AssertionError("gitsafe used for an unsandboxed run")
+
+    for name in ("run", "run_app", "import_objects"):
+        monkeypatch.setattr(gitsafe, name, refuse)
+
+    def committing(layer_, state, adw, step, env_stack):
+        tree = Path(env_stack.cwd)
+        (tree / "plain.txt").write_text("plain\n", encoding="utf-8")
+        for args in (["add", "plain.txt"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "plain"]):
+            done = host_git(tree, *args)
+            assert done.returncode == 0, done.stderr
+
+    monkeypatch.setattr(steps, "_execute_step", committing)
+    steps.run_step(layer, run_state, {"steps": [BUILD]}, BUILD, stack)
+    assert run_state.step_record("build", "script").get("status") == "passed"
