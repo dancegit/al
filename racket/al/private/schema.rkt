@@ -71,6 +71,19 @@
 (define (step name kind) (rec name #:extra (hash-set name-prop 'kind (hasheq 'const kind))))
 (define (array-of s) (hasheq 'type "array" 'items s))
 
+;; A cmd: the keywords of its environment are in the IR only when given, (host-tool NAME) becomes
+;; `hostTool`, and #:data-exclude is emitted as `exclude`, the key testing reads.
+(define (cmd-schema)
+  (define s
+    (rec 'cmd
+         #:extra (hash-set name-prop 'hostTool
+                           (hasheq 'type "string" 'pattern "^[a-z0-9][a-z0-9._-]*$"
+                                   'description "Derived from #:interpreter (host-tool NAME): resolved at execution from agents/settings/toolchain.json."))
+         #:optional '(needsHome interpreter hostTool env umask workersMax dataPaths dataExclude)))
+  (define props (hash-ref s 'properties))
+  (hash-set s 'properties
+            (hash-set (hash-remove props 'dataExclude) 'exclude (hash-ref props 'dataExclude))))
+
 (define (layer-schema)
   (define props
     (for/fold ([h (hasheq
@@ -80,7 +93,7 @@
                    'llmTxt (hasheq 'type "string")
                    'codebase
                    (rec 'codebase
-                        #:extra (hasheq 'commands (array-of (rec 'cmd #:extra name-prop #:optional '(needsHome)))
+                        #:extra (hasheq 'commands (array-of (cmd-schema))
                                         'paths (rec 'paths)
                                         'conditionalDocs (array-of (rec 'conditional-doc))))
                    'commands (array-of (rec 'command #:extra name-prop))
