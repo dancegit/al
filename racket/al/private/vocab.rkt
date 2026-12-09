@@ -112,7 +112,9 @@
 (define-kind forge none
   "No forge: branches stay local, review results are written to the layer."
   [remote string "" "Optional git remote to push to."]
-  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."]
+  [push-identities (list-of string) ("^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$" "^adw@localhost$" "^noreply@github\\.com$")
+   "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com."])
 (define-kind forge github
   "GitHub via the `gh` CLI."
   [repo string #:required "owner/name."]
@@ -120,7 +122,9 @@
   [token-env string "GITHUB_TOKEN" "Environment variable holding the token (falls back to gh auth)."]
   [bot-marker string "[ADW-BOT]" "Prefix on every comment the layer posts, so triggers ignore their own comments."]
   [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."]
-  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."]
+  [push-identities (list-of string) ("^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$" "^adw@localhost$" "^noreply@github\\.com$")
+   "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com."])
 (define-kind forge forgejo
   "Forgejo / Gitea via the REST API (v1)."
   [host string #:required "Base URL, e.g. https://forgejo.example.org."]
@@ -128,7 +132,9 @@
   [token-env string "FORGEJO_TOKEN" "Environment variable holding the API token."]
   [bot-marker string "[ADW-BOT]" "Prefix on every comment the layer posts."]
   [pull-requests boolean #t "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it."]
-  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."])
+  [visibility (enum public private) public "public: the privacy gate (privacy-scan: gitleaks and the private denylist) runs before every push and every pull request, issue or comment al writes, and a finding or a scanner that cannot run refuses it; private: the layer declares that this forge and its remote are private, and the gate is skipped and recorded as skipped."]
+  [push-identities (list-of string) ("^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$" "^adw@localhost$" "^noreply@github\\.com$")
+   "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com."])
 (define-kind forge gitlab #:status planned
   "GitLab via `glab`."
   [repo string #:required "group/name."]

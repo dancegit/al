@@ -1336,6 +1336,11 @@
     "id": "forgejo",
     "kind": "forgejo",
     "pullRequests": true,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "acme/webshop",
     "status": "stable",
     "tokenEnv": "FORGEJO_TOKEN",

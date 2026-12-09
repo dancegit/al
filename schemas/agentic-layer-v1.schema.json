@@ -2466,6 +2466,13 @@
             "kind": {
               "const": "none"
             },
+            "pushIdentities": {
+              "description": "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "remote": {
               "description": "Optional git remote to push to.",
               "type": "string"
@@ -2485,6 +2492,7 @@
           "required": [
             "id",
             "kind",
+            "pushIdentities",
             "remote",
             "status",
             "visibility"
@@ -2513,6 +2521,13 @@
               "description": "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it.",
               "type": "boolean"
             },
+            "pushIdentities": {
+              "description": "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "repo": {
               "description": "owner/name.",
               "type": "string"
@@ -2539,6 +2554,7 @@
             "id",
             "kind",
             "pullRequests",
+            "pushIdentities",
             "repo",
             "status",
             "tokenEnv",
@@ -2568,6 +2584,13 @@
               "description": "#t: runs and promotions bring changes in through pull requests on the forge; #f: they merge locally as without a forge (PR.md, approval.md, al decide) and then push the branch they moved to the forge, whose CI runs on it.",
               "type": "boolean"
             },
+            "pushIdentities": {
+              "description": "Regular expressions (Python `re`, full match) of the author and committer emails a push may add; the identity guard refuses a push that adds a commit whose email matches none of them, and `al check` reports an entry that does not compile. Default: GitHub's noreply addresses, al's own adw@localhost and noreply@github.com.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
             "repo": {
               "description": "owner/name.",
               "type": "string"
@@ -2594,6 +2617,7 @@
             "id",
             "kind",
             "pullRequests",
+            "pushIdentities",
             "repo",
             "status",
             "tokenEnv",

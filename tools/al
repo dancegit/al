@@ -2575,6 +2575,21 @@ def read_toolchain(layer: Path) -> dict[str, str]:
     return dict(tools)
 
 
+def push_identity_problems(ir: dict) -> list[str]:
+    """One problem per `forge.pushIdentities` entry that Python's `re` (the runtime's engine) cannot
+    compile; the message describes the regular expression, never an identity."""
+    problems: list[str] = []
+    for number, entry in enumerate((ir.get("forge") or {}).get("pushIdentities") or [], start=1):
+        if not isinstance(entry, str):
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: not a string")
+            continue
+        try:
+            re.compile(entry)
+        except re.error as e:
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: {e}")
+    return problems
+
+
 def command_env_problems(ir: dict, app: Path, layer: Path | None = None) -> list[str]:
     """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
     an `interpreter` that is not a string or not an accessible directory (absolute, or relative to
@@ -2629,6 +2644,7 @@ def check_layer(layer: Path) -> list[str]:
     ir = json.loads((layer / "agentic-layer.json").read_text())
     if ir != compile_layer(layer):
         problems.append("agentic-layer.json is stale: run `al gen`")
+    problems += push_identity_problems(ir)
     need = [f"commands/{c['name']}.md" for c in ir["commands"]] + [f"hops/{h['name']}.md" for h in ir["hops"]]
     need += [f"adws/adw_{a['name']}.py" for a in ir["adws"]] + ["adws/adw_modules/runner.py", "adws/dispatch.py", "adws/standin.py", "AL-DSL.llms.txt"]
     need += ["adws/integrate.py", "adws/verify_batch.py", "adws/assign.py"] + ([] if declares_kit_command(ir) else [f"commands/{KIT_COMMAND}.md"])

@@ -1635,6 +1635,11 @@
     "id": "github",
     "kind": "github",
     "pullRequests": false,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "dancegit/al",
     "status": "stable",
     "tokenEnv": "GITHUB_TOKEN",

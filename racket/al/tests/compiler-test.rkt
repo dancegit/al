@@ -1113,6 +1113,22 @@
                  #rx"#:visibility: expected one of: public, private, got secret")
   (check-true (string-contains? (reference-text) "#:visibility")))
 
+(test-case "forge: push-identities"
+  (define (forge-of clause) (hash-ref (compile-layer-datum (layer plan simple-adw clause)) 'forge))
+  ;; the default equals identity_guard.DEFAULT on every kind with a push path
+  (define default
+    '("^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$" "^adw@localhost$" "^noreply@github\\.com$"))
+  (check-equal? (hash-ref (forge-of '(forge none)) 'pushIdentities) default)
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop")) 'pushIdentities) default)
+  (check-equal? (hash-ref (forge-of '(forge forgejo #:host "https://forge.example.org" #:repo "acme/webshop"))
+                          'pushIdentities)
+                default)
+  ;; a fixture layer sets its own
+  (check-equal? (hash-ref (forge-of '(forge github #:repo "acme/webshop" #:push-identities ("^fixture@example\\.com$")))
+                          'pushIdentities)
+                '("^fixture@example\\.com$"))
+  (check-true (string-contains? (reference-text) "#:push-identities")))
+
 (test-case "stage: frozen periods"
   (define ir (compile-layer-datum (layer plan simple-adw '(delivery sprint)
                                          '(stage sprint #:branch "sprint/{cycle}" #:from main #:frozen ("2026-12-21..2027-01-03")))))

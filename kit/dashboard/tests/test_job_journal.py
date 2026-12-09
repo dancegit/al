@@ -194,7 +194,8 @@ def test_a_retried_step_starts_its_files_afresh(ws, tmp_path, workspace_server):
     wf.fake_al(al, streams={"author": wf.job_stream("author-finished", ws)})
     status, body = post(running, {"job": job_id, "from": "author"}, "/api/job/retry")
     assert status == 202, body
-    assert wait_job(running, job_id)["status"] == "passed"
+    view = wait_job(running, job_id)
+    assert view["status"] == "passed", json.loads((tmp_path / "jobs" / job_id / "job.json").read_text())
     assert b"error_max_turns" not in (steps / "author.log").read_bytes()
     assert "error_max_turns" not in (steps / "author.journal.jsonl").read_text()
     assert (steps / "author.log").read_bytes() == wf.job_stream("author-finished", ws).read_bytes()
