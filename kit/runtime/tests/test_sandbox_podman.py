@@ -252,6 +252,41 @@ def test_claude_login_folder_is_writable_by_the_run_user(make_layer, sandbox_ima
             _podman("rm", "-f", stack.run_name)
 
 
+@pytest.mark.parametrize("login", ["grok", "claude"])
+def test_login_folders_are_owned_by_the_run_user_with_mode_0700(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                                login) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    relpath = envs.CREDENTIALS[login][0]
+    (fake_home / relpath).parent.mkdir(parents=True)
+    (fake_home / relpath).write_text(json.dumps({"login": "placeholder"}), encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [
+        worktree, {**box, "agentInside": True, "credentials": ["claude"] if login == "claude" else []}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt=f"{login} folder owner", klass="chore")
+    if login == "grok":
+        state.overrides = {"agent": "grok"}   # the run's switch chose grok: only then does grok's login reach it
+    folder = f'"$HOME/{Path(relpath).parent.as_posix()}"'
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, f"stat -c '%u:%g %a' {folder}")
+        assert code == 0, output
+        assert output.strip().splitlines()[-1] == f"{os.getuid()}:{os.getgid()} 700", output
+        code, output = _inside(stack, "set -e; "
+                               f'test -r "$HOME/{relpath}"; '
+                               f'if ( echo x > "$HOME/{relpath}" ) 2>/dev/null; then exit 3; fi; '
+                               f'echo s > {folder}/session.json')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
+
+
 def test_end_to_end_sandboxed_mock_run(make_layer, app_repo, sandbox_image, monkeypatch) -> None:
     monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
     adw_id = "5c" + secrets.token_hex(3)

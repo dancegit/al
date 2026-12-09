@@ -2,7 +2,6 @@
 FROM docker.io/library/python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir uv
-RUN (a=$(uname -m) && case "$a" in x86_64) s=73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd;; aarch64) s=235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13;; *) exit 1;; esac && mkdir -p /opt/grok/bin && curl -fsSL -o /opt/grok/bin/grok.download "https://x.ai/cli/grok-1.0.106-linux-$a" && echo "$s  /opt/grok/bin/grok.download" | sha256sum -c - && mv /opt/grok/bin/grok.download /opt/grok/bin/grok && chmod 0755 /opt/grok/bin/grok && ln -sfn /opt/grok/bin/grok /usr/local/bin/grok) || (rm -f /opt/grok/bin/grok.download; echo 'al: the grok CLI was not installed in this image; the agent switch cannot use grok here')
 ENV HOME=/tmp/home
 RUN mkdir -p /tmp/home && chmod 1777 /tmp/home
 WORKDIR /work

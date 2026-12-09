@@ -1253,7 +1253,8 @@ AGENT_CLI_INSTALL = {
 }
 # a #:setup line that contains the marker already installs that CLI
 AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
-# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
+# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets
+# each the layer can use: grok only when the layer declares a `grok` agent or its local agent setting is grok
 SANDBOX_CLIS = ("claude-code", "grok")
 
 
@@ -1831,14 +1832,28 @@ if __name__ == "__main__":
         setup = self.setup_text(option_id)
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id) if AGENT_CLI_MARK[k] not in setup]
 
+    def grok_reachable(self) -> bool:
+        """Whether the layer can run on grok: it declares an agent with the id `grok` that is not a
+        claude-code or mock agent (the limit fallback's target, as models.declared_grok_agent), or its
+        local agent switch (agents/settings/agent.json) selects grok at `al gen`."""
+        if any(a.get("id") == "grok" and a.get("kind") not in ("claude-code", "mock") for a in self.ir["agents"]):
+            return True
+        try:
+            setting = json.loads((self.layer / "agents/settings/agent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(setting, dict) and setting.get("agent") == "grok"
+
     def switch_cli_lines(self, option_id: str) -> list[str]:
         """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
-        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent; none a #:setup line installs."""
-        if "claude-code" not in self.agent_kinds(option_id):
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent, only when the layer can use
+        grok (grok_reachable); none a #:setup line or agent_cli_lines (a kind-grok agent) already installs."""
+        kinds = self.agent_kinds(option_id)
+        if "claude-code" not in kinds or not self.grok_reachable():
             return []
         setup = self.setup_text(option_id)
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
-                if k != "claude-code" and AGENT_CLI_MARK[k] not in setup]
+                if k != "claude-code" and k not in kinds and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.

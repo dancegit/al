@@ -71,6 +71,8 @@ FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
 # A call routed to a key model that is refused at a limit is retried once on the layer's declared
 # agent with that id, on that agent's strongest tier (strongest_tier); never selected by normal routing.
 LIMIT_FALLBACK_AGENTS = {"claude-opus-5-5": GROK_AGENT}
+UNPRICED_FALLBACK_REFUSED = ("no grok fallback after the Opus limit: grok reports no cost, and this run has a cost "
+                             "limit (#:run-usd / #:step-usd / #:day-usd / --max-cost)")
 GROK_FALLBACK_NOTE = "grok (opus usage limit)"   # the step record's ranOnFallback for the Grok hop
 MODEL_FROM_FALLBACK = "fallback"
 SOURCES = ("--model", "AL_MODELS", "local setting", "layer", "built-in default")
@@ -535,7 +537,8 @@ def after_limit(layer: Any, routed: Route, reason: str, over: Mapping[str, Any] 
     """What a call refused at a usage or rate limit is retried on, once: Fable → Opus 5.5
     (FALLBACK_MODELS), Opus 5.5 → the layer's declared grok agent on its strongest tier
     (LIMIT_FALLBACK_AGENTS), else None. A call that is not claude-code (grok, chosen or reached by
-    the fallback) has no further hop: grok is the end of the chain."""
+    the fallback) has no further hop: grok is the end of the chain. The grok hop is refused under a
+    cost limit (refused_fallback), because grok reports no cost to count against it."""
     if routed.kind != "claude-code":
         return None
     model = routed.choice.model
@@ -543,7 +546,19 @@ def after_limit(layer: Any, routed: Route, reason: str, over: Mapping[str, Any] 
         return {"from": model, "to": FALLBACK_MODELS[model], "reason": reason}
     if model in LIMIT_FALLBACK_AGENTS:
         target = declared_grok_agent(layer)
-        if target is not None:
+        if target is not None and not refused_fallback(layer, routed, over):
             hop = grok_choice(target, routed.choice.tier, routed.choice.tier_from, over, strongest=True)
             return {"from": model, "to": hop.model, "reason": reason, "agent": str(target["id"])}
     return None
+
+
+def refused_fallback(layer: Any, routed: Route, over: Mapping[str, Any] | None = None) -> str:
+    """Why the grok hop of after_limit is refused for this call (UNPRICED_FALLBACK_REFUSED), or "": a
+    claude-code call on a LIMIT_FALLBACK_AGENTS model of a layer with a declared grok agent, in a run
+    with any cost limit, since grok reports no cost to count against it (as check_overrides)."""
+    if routed.kind != "claude-code" or routed.choice.model not in LIMIT_FALLBACK_AGENTS:
+        return ""
+    if declared_grok_agent(layer) is None:
+        return ""
+    from . import budget   # here, not at the top: budget → usage → models
+    return UNPRICED_FALLBACK_REFUSED if budget.any_limit(budget.limits(layer, over or {})) else ""

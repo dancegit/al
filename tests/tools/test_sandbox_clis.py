@@ -1,6 +1,8 @@
 """The CLIs an agent-inside sandbox image gets for the layer's agent switch (SANDBOX_CLIS): an image of
-a claude-code workflow also installs the grok CLI (a non-fatal line), unless a #:setup line already
-does; an image whose agent runs on the host, or of a codex or mock-only workflow, does not. The image
+a claude-code workflow also installs the grok CLI (a non-fatal line) when the layer can use grok (it
+declares a `grok` agent or its local agent setting is grok), unless a #:setup line already does; an
+image of a claude-only layer, one whose agent runs on the host, or of a codex or mock-only workflow,
+does not. The image
 build is run against the fake podman (fake_podman.py): nothing is downloaded and no real podman runs."""
 from __future__ import annotations
 
@@ -38,6 +40,7 @@ TOOL = _tool()
 GROK_LINE = f"RUN {TOOL.AGENT_CLI_INSTALL['grok']}"
 PLAIN = "(environment podman #:id sandbox #:agent-inside {inside})"
 SOURCED = '(environment podman #:id sandbox #:containerfile "Containerfile" #:agent-inside {inside})'
+GROK_AGENT = '(agent custom #:id grok #:command "grok" #:models ((heavy "grok-4.7")))'
 
 
 def _containerfile(layer: Path) -> str:
@@ -56,11 +59,27 @@ def test_grok_is_a_sandbox_cli_with_an_install_line():
 @pytest.mark.parametrize("options", [PLAIN, SOURCED], ids=["plain", "containerfile"])
 def test_agent_inside_image_of_a_claude_code_layer_installs_grok(tmp_path, options):
     app = env_fixtures.build(tmp_path, "tarn")
-    layer = layer_for(app, options.format(inside="#t"), agent="(agent claude-code)")
+    layer = layer_for(app, options.format(inside="#t"), agent=f"(agent claude-code)\n  {GROK_AGENT}")
     gen(layer)
     text = _containerfile(layer)
     assert text.count(GROK_LINE) == 1
     assert text.index(GROK_LINE) < text.index("ENV HOME=/tmp/home")
+
+
+@pytest.mark.parametrize("case", ["claude-only", "declared-grok", "local-setting-grok"])
+def test_grok_is_installed_only_when_the_layer_can_use_it(tmp_path, case):
+    app = env_fixtures.build(tmp_path, "tarn")
+    agent = f"(agent claude-code)\n  {GROK_AGENT}" if case == "declared-grok" else "(agent claude-code)"
+    layer = layer_for(app, PLAIN.format(inside="#t"), agent=agent)
+    if case == "local-setting-grok":
+        (layer / "agents/settings").mkdir(parents=True)
+        (layer / "agents/settings/agent.json").write_text('{"agent": "grok", "version": 1}')
+    gen(layer)
+    text = _containerfile(layer)
+    if case == "claude-only":
+        assert TOOL.AGENT_CLI_MARK["grok"] not in text
+    else:
+        assert text.count(GROK_LINE) == 1
 
 
 @pytest.mark.parametrize("options,agent", [
@@ -90,7 +109,8 @@ def test_a_setup_line_that_installs_grok_is_not_repeated(tmp_path, options):
 def test_the_image_build_gets_the_grok_line_with_a_mocked_engine(app, tmp_path):
     pins = tmp_path / "pins"
     pins.mkdir()
-    text = PROVISION_LAYER.replace("  (environment podman)\n", "  (agent claude-code)\n  (environment podman #:agent-inside #t)\n")
+    text = PROVISION_LAYER.replace("  (environment podman)\n", f"  (agent claude-code)\n  {GROK_AGENT}\n"
+                                   "  (environment podman #:agent-inside #t)\n")
     text = text.replace("    #:input (tasklist) #:trigger (cron webhook)",
                         "    #:input (tasklist) #:trigger (cron webhook) #:environment (worktree podman)")
     layer = gen_provision_layer(app, test_pins(pins), text)

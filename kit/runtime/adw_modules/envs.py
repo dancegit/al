@@ -139,12 +139,15 @@ NAME_ONLY_CREDENTIALS = frozenset({"grok"})
 # A file mount's parent is created root:root 0755. The container runs as the host uid, so it can
 # read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
 # any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.
+# The folder is owned by the run user (the host uid/gid, which --userns=keep-id makes the
+# container user) with mode 0700, so no other user in the container can write it.
 CREDENTIAL_HOME_TMPFS_SIZE = "1g"
 
 
 def credential_home_tmpfs(relpath: str) -> str:
     """`--tmpfs` spec for the directory that holds one login file (`/.grok`, `/.claude`)."""
-    return f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,mode=1777,size={CREDENTIAL_HOME_TMPFS_SIZE}"
+    return (f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,uid={os.getuid()},gid={os.getgid()},"
+            f"mode=0700,size={CREDENTIAL_HOME_TMPFS_SIZE}")
 
 
 DEFAULT_PIDS_LIMIT = 2048
