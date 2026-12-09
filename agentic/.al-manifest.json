@@ -96,7 +96,7 @@
   "adws/voice/models.json": "c21f2511140b8abcf4e75e89bc4c267ea4b79ad8961a9d6c532c9a745975f817",
   "adws/voice/say.py": "dfd40128fb5bce7df0e693b4022208b9f9c0a49ea086dfe99250cf3234c23444",
   "adws/voice/serve.py": "74f737eb9f44ced142b3090f0204d9e96617816e1345ad9c13040f709b82999a",
-  "agentic-layer.json": "3d82b8e78fe3b40d03bbedaa41b17455df303dfeed1d9cc0be41c92150190c05",
+  "agentic-layer.json": "4f0b1e397951ac765dd1d0cc7848bf4c1b08d55729c820e891bc3e0bdafa3530",
   "commands/classify.md": "c52e6bb5a3e21a8815569f62c1100c4b3ef89c4cbce6b43d5757b23e8cd72eeb",
   "commands/commit.md": "3c7fc6536d8f12c7abce202bb7d312eb02d427774a61f0a9af7c690eac413834",
   "commands/document.md": "b6ab53311da8b1a9c8cade60211ea6dab95e4998536eb3bc2d68fbaa020bbb7d",
