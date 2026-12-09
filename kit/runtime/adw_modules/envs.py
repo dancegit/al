@@ -144,6 +144,12 @@ NAME_ONLY_CREDENTIALS = frozenset({"grok"})
 CREDENTIAL_HOME_TMPFS_SIZE = "1g"
 
 
+def pasta_forward(ports: list[int]) -> str:
+    """pasta options forwarding the container's loopback `ports` to the host's (one `-T` per port: podman
+    splits the option string on commas, so `-T,8080,11434` would hand pasta a stray `11434`)."""
+    return ",".join(f"-T,{port}" for port in ports)
+
+
 def credential_home_tmpfs(relpath: str) -> str:
     """`--tmpfs` spec for the directory that holds one login file (`/.grok`, `/.claude`)."""
     return f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,mode=1777,size={CREDENTIAL_HOME_TMPFS_SIZE}"
@@ -469,7 +475,7 @@ class EnvStack:
             from . import pi_stream
             ports = pi_stream.local_ports()
             if ports:
-                network = ["--network", "pasta:-T," + ",".join(str(port) for port in ports)]
+                network = ["--network", "pasta:" + pasta_forward(ports)]
         publish = [flag for container_port, host_port in zip(option.get("publish") or [], self.state.ports)
                    for flag in ("-p", f"127.0.0.1:{host_port}:{container_port}")]
         return ["--userns=keep-id", *network, *publish]

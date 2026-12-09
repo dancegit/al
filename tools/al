@@ -1230,9 +1230,11 @@ GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df53
                    "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
 
 
-# curl (and its certificates) for the downloads of the agent CLIs: a slim base image has neither
-ENSURE_CURL = ("(command -v curl >/dev/null || (apt-get update && apt-get install -y --no-install-recommends curl "
-               "ca-certificates xz-utils && rm -rf /var/lib/apt/lists/*))")
+# curl, its certificates and xz (Node's archive) for the downloads of the agent CLIs: a slim base image has
+# none of them, and a layer's #:packages may bring curl without xz
+ENSURE_CURL = ("((command -v curl && command -v xz && [ -e /etc/ssl/certs/ca-certificates.crt ]) >/dev/null 2>&1 "
+               "|| (apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils "
+               "&& rm -rf /var/lib/apt/lists/*))")
 # The pi coding agent CLI (a local model such as Qwen4 through the agent switch) and the Node.js it needs
 # (pi needs node >= 22.19; Debian stable has 20). Node comes from https://nodejs.org/dist/<version>/, checked
 # against its SHASUMS256.txt; the version and the sums are raised together.

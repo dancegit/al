@@ -123,3 +123,9 @@ def test_local_server_check_ignores_other_providers(monkeypatch):
     pi_stream.ensure_local_server("openrouter/some-model")
     pi_stream.ensure_local_server("")
     assert called == []
+
+
+def test_pasta_forward_has_one_T_per_port():
+    from adw_modules import envs
+    assert envs.pasta_forward([8080]) == "-T,8080"
+    assert envs.pasta_forward([11434, 8080]) == "-T,11434,-T,8080"
