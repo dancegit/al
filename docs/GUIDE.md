@@ -1094,7 +1094,9 @@ f0000012  person       skipped: needs-a-person: 1 item of run f0000012 only a pe
 
 The limits. You can give one run to an agent twice; after that `al assign` refuses with `limit` until
 you say `--override`, which allows one more (the preview then counts `limit:      2 of 2 used, and 1
-more by --override`). Every attempt is kept with its outcome (in
+more by --override`). Every attempt counts toward the two: yours, the dashboard's and the stand-in's.
+A run that another run is already integrating, resuming or restarting is refused with `running`, and
+the refusal names that run (the preview lists its attempt as `running`). Every attempt is kept with its outcome (in
 `agents/<run>/assign.json`, in the run's events as `assign.attempt` and `assign.outcome`, and in the
 preview under `attempts:`). When two attempts stopped for the same reason, the refusal says so (`it
 stopped twice for the same reason (…): it stays with you`). A second blocker round continues from the

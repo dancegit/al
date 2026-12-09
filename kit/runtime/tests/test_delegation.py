@@ -357,7 +357,10 @@ def test_an_identical_failure_set_is_not_restarted(make_layer, tmp_path, monkeyp
     assert not any(f"- `{action}`:" in prompt for action in delegation.REPEATS)
     with pytest.raises(assign.AssignError) as caught:
         assign.give(layer_dir, new, by="decider", spawn=lambda *a, **k: pytest.fail("nothing starts"))
-    assert caught.value.reason == "limit" and delegation.LOOPING in caught.value.message
+    # the stand-in's restart is an attempt on the run it replaces: its one automatic attempt is spent
+    assert caught.value.reason == "limit" and caught.value.message == (
+        f"the stand-in gave run {ADW_ID}, which run {new} replaces, to an agent already; it stays with a person")
+    assert [a["by"] for a in assign.read_record(layer, ADW_ID)["attempts"]] == ["decider"]
     assert len(started) == 1
     # a different failing id is a different failure set: it may be tried again
     failing_log(layer_dir, new, "FAILED tests/test_pay.py::test_other\n")

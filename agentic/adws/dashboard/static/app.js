@@ -3343,7 +3343,7 @@
         ["attempts", attempts.length ? h("ul", { class: "assign-attempts" }, attempts.map((a) => h("li", {},
           `${a.at ? `${fmt.time(Date.parse(a.at) / 1000)} · ` : ""}by ${a.by || "?"}${a.who ? ` (${a.who})` : ""} · ${a.kind || "?"} · `,
           a.run ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(a.run)}`, text: a.run }) : "no run",
-          ` · ${a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
+          ` · ${a.outcome === "started" ? "running" : a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
         ["limit", h("span", { class: `assign-limit${limited ? " reached" : ""}`,
           text: `given to an agent ${givenCount(p.clicks, " times")}${limited ? `: ${p.blocked_why || "the limit is reached"}` : ""}` })],
         ["note", startable ? text : ""],

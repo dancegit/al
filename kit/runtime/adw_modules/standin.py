@@ -1277,6 +1277,17 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
     decision.pop("started", None)
     if action == "approve":
         return _approve(layer, state, decision, who, via, resume)
+    reason = ""
+    if action in ("integrate", "restart", "resume", "resume-with"):
+        from . import assign, integrate   # lazily: assign imports decide at its top
+
+        found = assign.live(layer, state.adw_id)
+        if found:                          # another run already works on this one: start no second
+            raise ApplyError(found["why"])
+        reason = assign.stop(layer, integrate._state(layer, state.adw_id))["key"]
+
+        def attempt(kind: str, run: str) -> None:
+            assign.record_attempt(layer, state.adw_id, by="decider", who=who, kind=kind, run=run, reason=reason)
     if action == "bugfix":
         run = _start_bugfix(layer, state, decision, count)
         decision.update(status="applied", bugfix_run=run, started=run)
@@ -1285,10 +1296,12 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
         if who == "stand-in":
             decision["rounds"] = int(decision.get("rounds", 0) or 0) + 1
         decide.prepare_resume(state, _adw_of(layer, state), decision, extra=extra, layer_dir=layer.layer_dir)
+        attempt("resume", state.adw_id)
         return f"resuming from {decision.get('from_step') or decision.get('stopped_at') or '?'}", resume, None
     if action == "restart":
         run = _launch(layer, state, _with_decision(_request_text(layer, state), decision, extra, who),
                       f"standin-{state.adw_id}-{count}", state.adw_id)
+        attempt("start-again", run)
         decision.update(status="applied", started=run)
         return f"started {run}", None, None
     if action == "answer":
@@ -1306,6 +1319,7 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
         prompt = (f"Integrate the work of run {state.adw_id} (branch {state.branch or '?'}) onto the current {target} "
                   f"and make every check pass.\n\nThe original request:\n\n{_request_text(layer, state)}")
         run = _launch(layer, state, _with_decision(prompt, decision, extra, who), f"standin-int-{state.adw_id}-{count}", "")
+        attempt("integrate", run)
         decision.update(status="applied", started=run)
         return f"integration run {run} started", None, None
     if action == "land":

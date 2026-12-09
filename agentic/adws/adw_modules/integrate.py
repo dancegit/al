@@ -594,6 +594,11 @@ def eligible(layer: Any, run: str, *, me: str = "", mode: str = "conflict", sour
     record = read_record(layer, run_id)
     if record and record.get("run") != me and is_running(layer, str(record["run"])):
         raise IntegrateError("already-integrating", f"run {run_id} is being integrated by {record['run']}")
+    from . import assign   # lazily: assign imports this module at its top
+
+    found = assign.live(layer, run_id, but=me)
+    if found:
+        raise IntegrateError("already-integrating", found["why"])
     return Original(id=run_id, state=state, adw=adw, branch=branch, tip=tip, target=target,
                     klass=str(state.get("klass") or "chore"), title=first_line(state.get("prompt")),
                     reasons=reasons, target_head=target_head, mode=mode, source=source,
@@ -1433,9 +1438,12 @@ def finish(layer: Any, original_id: str, integration_id: str) -> dict[str, Any]:
 
 def run(layer_dir: Path, run: str, *, model_set: str = "", dry_run: bool = False, detach: bool = False,  # noqa: A002
         resume: bool = False, adw_id: str = "", by: str = "cli", as_json: bool = False, spawn: Any = _spawn,
-        mode: str = "conflict", extra: Mapping[str, Any] | None = None) -> int:
+        mode: str = "conflict", extra: Mapping[str, Any] | None = None, recorded: bool = False) -> int:
     """Start (or, with resume, continue) the integration of `run`; returns the run's exit code
     (0 landed or handed over, 1 failed, 75 waiting). IntegrateError when it is refused.
+
+    A top-level start (this process writes the skeleton) records its attempt in the original's
+    assign.json (assign.record_attempt), unless `recorded`: assign.give recorded it already.
 
     `mode` and `extra` (EXTRA_KEYS) are given by assign.give for a run whose review rejected it. A
     detached start keeps them in the skeleton's definition, where the child process reads them."""
@@ -1493,6 +1501,12 @@ def run(layer_dir: Path, run: str, *, model_set: str = "", dry_run: bool = False
             fh.write(prompt + "\n")
         skeleton = _skeleton(layer, adw_id, prompt, klass, definition, dry_run, by)
         skeleton.save(layer_dir)
+    if skeleton is not None and not resume and not recorded:
+        from . import assign   # lazily: assign imports this module at its top
+
+        assign.record_attempt(layer, original_id, by=by if by in assign.BYS else "cli",
+                              kind="integrate" if mode == "conflict" else mode, run=adw_id,
+                              reason=assign.stop(layer, _state(layer, original_id))["key"])
     target = str(definition["integration"].get("target") or "")
     if detach:
         argv = [sys.executable, str(layer_dir / SCRIPT), "run", original_id, "--adw-id", adw_id, *flags, "--by", by]
