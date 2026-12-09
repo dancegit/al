@@ -622,6 +622,34 @@
 
   const pageVoiceSlots = new Set();   // the in-page slots (layer page, repository panel): refreshed when the dock opens or closes
 
+  /** The page the person is on, as the voice helper is told about it: the route (view, layer, run, step,
+   * repository), the list's filter, the selected row and the selected text (not text inside the dock). The
+   * server builds what the helper sees from its own data; nothing of the page itself is sent. */
+  function pageDescriptor() {
+    const route = parseRoute();
+    const parts = route.parts;
+    const view = route.view;
+    let selection = "";
+    try {
+      const sel = window.getSelection();
+      const dock = document.getElementById("voice-dock");
+      const inDock = sel && sel.anchorNode && dock && dock.contains(sel.anchorNode);
+      selection = sel && !inDock ? String(sel).slice(0, 1000) : "";
+    } catch (_error) { selection = ""; }
+    const params = {};
+    for (const [key, value] of Object.entries(route.params || {})) if (value) params[key] = String(value).slice(0, 200);
+    return {
+      view,
+      layer: view === "layer" || view === "run" ? parts[1] || "" : view === "runs" ? params.layer || "" : "",
+      run: view === "run" ? parts[2] || "" : "",
+      step: view === "run" && parts[3] === "step" ? parts[4] || "" : "",
+      repo: view === "repo" ? parts[1] || "" : "",
+      params,
+      selected: current && current.pageState ? current.pageState().selected || "" : "",
+      selection,
+    };
+  }
+
   /** The voice panel of a page: mounts once per (layer, repository) and survives the page's re-renders.
    * A page slot (not `docked`) stands back while the voice dock is open, so one panel is live (and holds
    * the microphone) at a time; `refresh()` shows again what was last asked for. */
@@ -630,8 +658,8 @@
     let mounted = null, mountedKey = "", last = null;
     const slot = {
       host,
-      show(voice, layerKey, repoKey, sure) {
-        last = [voice, layerKey, repoKey, sure];
+      show(voice, layerKey, repoKey, sure, page) {
+        last = [voice, layerKey, repoKey, sure, page];
         // a function repository (the dock's) is read on every turn: it does not remount the panel
         const keyed = typeof repoKey === "function" ? "" : repoKey;
         const wanted = (!docked && voiceDock.isOpen()) ? "" : voiceShown(voice) ? `${layerKey}|${keyed || ""}` : "";
@@ -640,9 +668,11 @@
         mounted = null;
         mountedKey = wanted;
         clear(host);
-        if (wanted) mounted = window.alVoice.panel(host, { layer: layerKey, repo: repoKey || "", sure });
+        // the dock's panel says an opening line about each page it opens on; a page's own panel does not
+        if (wanted) mounted = window.alVoice.panel(host, { layer: layerKey, repo: repoKey || "", sure, page: page || pageDescriptor, opening: docked });
       },
       refresh() { if (last) slot.show(...last); },
+      pageChanged() { if (mounted && mounted.pageChanged) mounted.pageChanged(); },
       destroy() { if (mounted) mounted.destroy(); mounted = null; mountedKey = ""; last = null; pageVoiceSlots.delete(slot); },
     };
     if (!docked) pageVoiceSlots.add(slot);
@@ -650,9 +680,11 @@
   }
 
   /** The voice helper in a dock, reachable from the top bar's microphone button on every page (key `v`).
-   * The dock is not part of a view, so it survives navigation; it opens the layer's conversation (the one the
-   * layer page uses) with the page's repository, read on every turn, else the server uses the layer's own
-   * repository; and it tells the panel whether the person chose that layer. While it is open the page slots stand back: one live panel. */
+   * The dock is not part of a view, so it survives navigation. It opens in General (layer "*": every layer,
+   * the server's host lends its voice) whenever the server offers it; else, or when the person picks a layer,
+   * the layer's conversation (the one the layer page uses) with the page's repository, read on every turn,
+   * else the server uses the layer's own repository; and it tells the panel whether the person chose that
+   * layer. It tells the panel when the page changes. While it is open the page slots stand back: one live panel. */
   const voiceDock = (() => {
     const LAYER_KEY = "al.voice.layer";
     const button = document.getElementById("voice-button");
@@ -663,8 +695,12 @@
 
     // voice.js loads after this file: window.alVoice is read here, at event time, never at load
     function layers() { return window.alVoice ? store.layers.filter((l) => l.voice && l.voice.declared) : []; }
+    /** General mode as the server offers it ({enabled, host, why}). */
+    function general() { return (window.alVoice && store.voiceGeneral) || { enabled: false }; }
+    const GENERAL = "*";
 
     function pick(list) {
+      if (general().enabled) { sure = true; return GENERAL; }   // General is the default mode
       const has = (key) => !!key && list.some((l) => l.key === key);
       const route = parseRoute();
       const onPage = (route.view === "layer" || route.view === "run") ? route.parts[1] : "";
@@ -682,13 +718,15 @@
 
     function render() {
       const list = layers();
-      if (!list.some((l) => l.key === chosen)) chosen = pick(list);
-      const layer = list.find((l) => l.key === chosen);
-      if (!layer) return;
+      const g = general().enabled;
+      if (!(chosen === GENERAL ? g : list.some((l) => l.key === chosen))) chosen = pick(list);
+      const layer = chosen === GENERAL ? null : list.find((l) => l.key === chosen);
+      if (chosen !== GENERAL && !layer) return;
+      const options = [...(g ? [{ value: GENERAL, text: "General" }] : []), ...list.map((l) => ({ value: l.key, text: l.key }))];
       let chooser;
-      if (list.length > 1) {
+      if (options.length > 1) {
         chooser = h("select", { class: "voice-dock-layer", "aria-label": "Layer" },
-          list.map((l) => h("option", { value: l.key, text: l.key, selected: l.key === chosen })));
+          options.map((o) => h("option", { value: o.value, text: o.text, selected: o.value === chosen })));
         chooser.value = chosen;
         chooser.addEventListener("change", () => {
           chosen = chooser.value;
@@ -699,14 +737,17 @@
           if (again) again.focus();
         });
       } else {
-        chooser = h("span", { class: "mono dim", text: chosen });
+        chooser = h("span", { class: "mono dim", text: chosen === GENERAL ? "General" : chosen });
       }
       const head = h("div", { class: "voice-dock-head" }, h("h3", { text: "Voice helper" }), chooser, h("span", { class: "spacer" }),
         h("button", { type: "button", class: "toggle voice-dock-close", "aria-label": "Close the voice helper", text: "close  esc", onclick: () => close() }));
-      shown = voiceShown(layer.voice);
+      shown = chosen === GENERAL || voiceShown(layer.voice);
       let body;
-      if (shown) {
-        slot.show(layer.voice, chosen, pageRepo, () => sure);   // the helper asks "which layer" when the dock picked it
+      if (chosen === GENERAL) {           // the panel reads General's own status (/api/voice/status?layer=*)
+        slot.show({ panel: true, available: true }, GENERAL, pageRepo, () => true, pageDescriptor);
+        body = slot.host;
+      } else if (shown) {
+        slot.show(layer.voice, chosen, pageRepo, () => sure, pageDescriptor);   // the helper asks "which layer" when the dock picked it
         body = slot.host;                // re-attached, not rebuilt: the mounted panel keeps its conversation
       } else {
         slot.show(null);
@@ -714,12 +755,12 @@
       }
       replace(dock, head, body);
       dock.dataset.layer = chosen;
-      listed = list.map((l) => l.key).join("|");
+      listed = options.map((o) => o.value).join("|");
     }
 
     function openDock() {
       const list = layers();
-      if (open || !list.length) return;
+      if (open || !(list.length || general().enabled)) return;
       open = true;                       // before the page slots are refreshed: they stand back
       chosen = pick(list);
       render();
@@ -747,14 +788,20 @@
 
     function sync() {
       const list = layers();
-      button.hidden = !list.length;
+      const g = general().enabled;
+      button.hidden = !(g || list.length);
       if (!open) return;
       const layer = list.find((l) => l.key === chosen);
-      if (!layer) { close(); return; }
-      if (list.map((l) => l.key).join("|") !== listed || voiceShown(layer.voice) !== shown) render();
+      if (chosen === GENERAL ? !g && !list.length : !layer) { close(); return; }
+      if (chosen === GENERAL && !g) { chosen = ""; render(); return; }
+      const keys = [...(g ? [GENERAL] : []), ...list.map((l) => l.key)].join("|");
+      if (keys !== listed || (layer && voiceShown(layer.voice) !== shown)) render();
     }
 
-    return { isOpen: () => open, open: openDock, close, toggle: () => (open ? close() : openDock()), sync, el: dock, button };
+    /** The person went to another page: the open panel tells the server (and says the opening about it). */
+    function pageChanged() { if (open) slot.pageChanged(); }
+
+    return { isOpen: () => open, open: openDock, close, toggle: () => (open ? close() : openDock()), sync, pageChanged, el: dock, button };
   })();
 
   const modelNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the block is rebuilt
@@ -1253,6 +1300,7 @@
       source.addEventListener("snapshot", (event) => {
         const snap = JSON.parse(event.data);
         store.layers = snap.layers;
+        store.voiceGeneral = snap.voice_general || { enabled: false };   // the voice dock's General mode
         store.heldLayers = null;                    // a whole snapshot is newer than a held "layers" event
         store.runs = new Map(snap.runs.map((run) => [run.key, decorate(run)]));
         store.slots = snap.slots || {};
@@ -1354,6 +1402,7 @@
     const group = route.view === "repo" ? "repos" : route.view;   // the Repos view keeps its list while a repository is selected
     if (current && current.name === group && current.accepts && current.accepts(route)) {
       current.route(route);
+      voiceDock.pageChanged();
       return;
     }
     if (current && current.destroy) current.destroy();
@@ -1366,6 +1415,7 @@
     current.name = group in { now: 1, runs: 1, run: 1, layers: 1, layer: 1, repos: 1, job: 1, generate: 1 } ? group : "now";
     main.focus({ preventScroll: true });
     window.scrollTo(0, 0);
+    voiceDock.pageChanged();           // the voice helper sees the page the person is on now
   }
 
   // =========================================================================== components: workflow graph
@@ -2772,6 +2822,7 @@
       destroy: off,
       accepts: () => false,
       searchInput: search,
+      pageState: () => ({ selected: selectedKey || "" }),   // the voice helper's page: the selected row
       move(delta) {
         const rows = [...table.querySelectorAll("tbody tr[data-key]")];
         if (!rows.length) return;
@@ -5066,7 +5117,7 @@
         return;
       }
       const layer = data.layer, st = data.stats;
-      voice.show(layer.voice || (store.layer(key) || {}).voice, key, "");
+      voice.show(layer.voice || (store.layer(key) || {}).voice, key, "", undefined, pageDescriptor);
       const sig = JSON.stringify(data);
       if (sig === shown) return;
       shown = sig;
@@ -5524,7 +5575,7 @@
           commands,
           h("div", { class: "why", text: action.available ? "" : action.why }));
       });
-      voice.show(layer && layer.voice, layer && layer.key, repo.key);
+      voice.show(layer && layer.voice, layer && layer.key, repo.key, undefined, pageDescriptor);
       replace(panelTop,
         h("div", { class: "card" },
           h("div", { class: "card-head" }, h("h2", { text: repo.name }), stateBadge(repo.state), h("span", { class: "mono dim", text: repo.branch }),

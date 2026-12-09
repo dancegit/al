@@ -684,6 +684,8 @@
           "collect": [
             "log",
             "screenshots",
+            "dashboard-shots",
+            "dashboard-voice-clips",
             "showcase-stills",
             "showcase-clips",
             "voice-shots",
@@ -825,6 +827,19 @@
     {
       "glob": "docs/showcase/*.mp4",
       "id": "showcase-clips",
+      "keyframes": 6,
+      "kind": "video",
+      "status": "stable"
+    },
+    {
+      "glob": "kit/dashboard/shots/*.png",
+      "id": "dashboard-shots",
+      "kind": "file",
+      "status": "stable"
+    },
+    {
+      "glob": "kit/dashboard/shots/voice-*.webm",
+      "id": "dashboard-voice-clips",
       "keyframes": 6,
       "kind": "video",
       "status": "stable"
@@ -1717,8 +1732,9 @@
       ],
       "artefacts": [
         "log",
-        "screenshots",
+        "dashboard-shots",
         "run-shots",
+        "dashboard-voice-clips",
         "showcase-stills",
         "showcase-clips",
         "voice-shots",

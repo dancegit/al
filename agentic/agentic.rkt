@@ -114,6 +114,12 @@
   (artefact image #:id run-shots #:glob "kit/dashboard/shots/run-*.png" #:max-files 24)
   (artefact image #:id showcase-stills #:glob "docs/showcase/*.png")
   (artefact video #:id showcase-clips #:glob "docs/showcase/*.mp4")
+  ;; test-dashboard-proof writes about 60 screenshots to kit/dashboard/shots: all of them are kept as files
+  ;; for the reviewers (dashboard-shots, no image limit, so a plan citing the whole folder can be proven),
+  ;; while the 12-image screenshots artefact stays on the check that runs it. The voice helper's
+  ;; recordings of a whole exchange (voice-exchange-{1280,390}.webm) are written there too.
+  (artefact file #:id dashboard-shots #:glob "kit/dashboard/shots/*.png")
+  (artefact video #:id dashboard-voice-clips #:glob "kit/dashboard/shots/voice-*.webm")
   ;; Proof of the voice helper: written by its validation commands into a git-ignored folder of the
   ;; run's worktree. Without these, reviewers got only the first twelve dashboard screenshots.
   (artefact image #:id voice-shots #:glob "kit/dashboard/shots-proof/voice-*.png" #:max-files 24)
@@ -127,7 +133,8 @@
           #:require-checks (test-compiler test-runtime) #:allowed-classes (chore bug feature))
   ;; Zero-touch: two reviewer agents and every suite must pass, then the change is merged without a person.
   ;; A change under a protected path, or a very large one, still goes to a person.
-  (review auto #:id zero-touch #:artefacts (log screenshots run-shots showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
+  ;; screenshots (12 images) is collected by zte's dashboard check; the review takes every shot as a file (dashboard-shots).
+  (review auto #:id zero-touch #:artefacts (log dashboard-shots run-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
           #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration) #:require affected
           #:allowed-classes (chore bug feature) #:max-diff-lines 10000)
   (dashboard local #:port 8770)   ; 8765 is often taken by other tools
@@ -255,7 +262,7 @@
       (check test-podman #:cmd test-podman #:in host-engine #:resolve resolve-test #:collect (log) #:when-affected #t
              #:forbid-skip-reason "podman is not installed")
       (check test-tools #:cmd test-tools #:resolve resolve-test #:collect (log) #:when-affected #t)
-      (check test-dashboard #:cmd test-dashboard-proof #:resolve resolve-test #:collect (log screenshots showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:when-affected #t)
+      (check test-dashboard #:cmd test-dashboard-proof #:resolve resolve-test #:collect (log screenshots dashboard-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:when-affected #t)
       (check test-integration #:cmd test-integration #:resolve resolve-test #:collect (log) #:when-affected #t)
       (run document #:command document #:args ("$plan"))
       (run commit #:command commit)
