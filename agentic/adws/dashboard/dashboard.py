@@ -1894,6 +1894,34 @@ class Layer:
         return {"options": options, "min": REVIEW_LIMIT_MIN, "max": REVIEW_LIMIT_MAX, "gate_reads": gate_reads,
                 "writable": writable, "why": why, "error": error}
 
+    def toolchain_view(self, read_only: bool = False) -> dict[str, Any]:
+        """The Toolchain card: this machine's tool directories (agents/settings/toolchain.json, never
+        committed) with their state, and the codebase cmds that use a host tool. A broken file is an
+        error and lists no tool. The home directory is shown as ~."""
+        error = ""
+        try:
+            tools = read_toolchain_setting(self.path)
+        except ValueError as exc:
+            tools, error = {}, str(exc)
+        home = str(Path.home())
+
+        def shown(directory: str) -> str:
+            return "~" + directory[len(home):] if home not in ("", "/") and (
+                directory == home or directory.startswith(home + "/")) else directory
+
+        def state(directory: str) -> str:
+            if not os.path.isdir(directory):
+                return "missing"
+            return "ok" if os.access(directory, os.X_OK) else "not executable"
+
+        commands = ((self.ir.get("codebase") or {}).get("commands") or []) if isinstance(self.ir.get("codebase"), dict) else []
+        used = [{"cmd": str(c.get("name") or ""), "tool": str(c["hostTool"]), "configured": str(c["hostTool"]) in tools}
+                for c in commands if isinstance(c, dict) and isinstance(c.get("hostTool"), str) and c["hostTool"]]
+        writable, why = settings_writable(self, read_only, "edit agents/settings/toolchain.json on the host")
+        return {"tools": [{"name": name, "dir": directory, "shown": shown(directory), "state": state(directory)}
+                          for name, directory in sorted(tools.items())],
+                "used": used, "writable": writable, "why": why, "error": error}
+
     @staticmethod
     def _typical_minutes(runs: list[dict[str, Any]], suites: dict[str, Any]) -> dict[str, float | None]:
         """Per level: the median check time of the last TYPICAL_RUNS finished runs at its depth, in minutes;
@@ -2339,6 +2367,79 @@ def write_testing_setting(layer_dir: Path, level: str | None) -> Path:
         Path(handle.name).unlink(missing_ok=True)
         raise
     return path
+
+
+# ---- the host tools (mirror of kit/runtime/adw_modules/cmdenv.py)
+#
+# A cmd declared #:interpreter (host-tool NAME) carries "hostTool" in the IR; at execution the runtime
+# looks NAME up in the layer's untracked agents/settings/toolchain.json ({"tools": {NAME: "/abs/dir"}}) and
+# puts the directory first on PATH. The Toolchain card shows and edits that file (its one write);
+# tests/tools/test_command_env.py holds the reader and writer equal to the runtime's.
+
+TOOLCHAIN_FILE = "agents/settings/toolchain.json"   # mirror of cmdenv.TOOLCHAIN_FILE: never committed
+TOOL_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]*$")   # mirror of cmdenv.TOOL_NAME
+TOOL_DIR_MAX = 1024
+TOOLCHAIN_KEYS = {"layer", "name", "dir", "reset"}
+
+
+def render_toolchain(tools: dict[str, str]) -> str:
+    """mirror of cmdenv.render_tools: the one format of toolchain.json."""
+    return json.dumps({"tools": dict(sorted(tools.items()))}, indent=2, sort_keys=True) + "\n"
+
+
+def read_toolchain_setting(layer_dir: Path) -> dict[str, str]:
+    """mirror of kit/runtime/adw_modules/cmdenv.py read_tools (ValueError instead of LayerError):
+    {NAME: DIR} of agents/settings/toolchain.json, {} without the file."""
+    path = Path(layer_dir) / TOOLCHAIN_FILE
+    if not path.exists():
+        return {}
+    problem = ValueError(f'{TOOLCHAIN_FILE}: expected {{"tools": {{NAME: "/abs/dir"}}}}; fix or remove it')
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise problem from None
+    tools = data.get("tools") if isinstance(data, dict) else None
+    if not isinstance(tools, dict):
+        raise problem
+    for name, directory in tools.items():
+        if not (isinstance(name, str) and TOOL_NAME.match(name)
+                and isinstance(directory, str) and os.path.isabs(directory)):
+            raise problem
+    return dict(tools)
+
+
+def write_toolchain_setting(layer_dir: Path, tools: dict[str, str]) -> Path:
+    """mirror of cmdenv.render_tools, written atomically (temporary file, fsync, rename); an empty
+    dict removes the file."""
+    path = Path(layer_dir) / TOOLCHAIN_FILE
+    if not tools:
+        path.unlink(missing_ok=True)
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False,
+                                         prefix=".toolchain.", suffix=".tmp")
+    try:
+        with handle:
+            handle.write(render_toolchain(tools))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def check_tool_entry(name: Any, directory: Any) -> None:
+    """One entry of toolchain.json: a host-tool name and an absolute directory of one line; else ValueError."""
+    if not isinstance(name, str) or not TOOL_NAME.match(name):
+        raise ValueError("name is lowercase letters, digits, ., _ and -, starting with a letter or digit")
+    if not isinstance(directory, str) or not os.path.isabs(directory):
+        raise ValueError("dir is an absolute directory of this machine, e.g. /path/to/python/bin")
+    if len(directory) > TOOL_DIR_MAX:
+        raise ValueError(f"dir is at most {TOOL_DIR_MAX} characters")
+    if any(ord(char) < 32 or ord(char) == 127 for char in directory):
+        raise ValueError("dir is one line without control characters")
 
 
 # ---- the ship-without-review limit (mirror of kit/runtime/adw_modules/reviewpolicy.py)
@@ -7490,6 +7591,7 @@ class Model:
                             "assign_auto": self.assign_auto_view(layer),
                             "testing": layer.testing_view(self.read_only, runs, batch_status(layer, self)),
                             "review_policy": layer.review_policy_view(self.read_only),
+                            "toolchain": layer.toolchain_view(self.read_only),
                             "hosts": self.layer_hosts(layer, runs),
                             "start": start_status(layer, self),
                             "voice": voice_status(layer, self),
@@ -8000,13 +8102,13 @@ class Model:
 
     @staticmethod
     def settings_sig(layer: Layer) -> tuple:
-        """What the layer-level panels read besides the IR: the local model, testing and review settings, the
-        gate's capability line, the layer definition, the batch ledger, the misses, the suite timings, the Automatic
+        """What the layer-level panels read besides the IR: the local model, testing, review and toolchain settings,
+        the gate's capability line, the layer definition, the batch ledger, the misses, the suite timings, the Automatic
         switch and the delivery requests. A change republishes the layers."""
         requests = layer.path / REQUESTS_DIR
         return (tuple(stat_sig(layer.path / name) for name in (SETTINGS_FILE, AGENT_FILE, TESTING_FILE, BATCHES_FILE, MISSES_FILE,
                                                                  SUITES_FILE, ASSIGN_AUTO_FILE, REVIEW_FILE,
-                                                                 REVIEW_GATE_FILE, "agentic.rkt"))
+                                                                 REVIEW_GATE_FILE, TOOLCHAIN_FILE, "agentic.rkt"))
                 + (stat_sig(requests),)
                 + tuple(stat_sig(path) for path in (sorted(requests.glob("*.json")) if requests.is_dir() else [])))
 
@@ -13504,6 +13606,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._set_testing()
             if path == "/api/review-limit":
                 return self._set_review()
+            if path == "/api/toolchain":
+                return self._set_toolchain()
             if path == "/api/batch":
                 return self._batch()
             if path == "/api/run-testing":
@@ -13847,6 +13951,55 @@ class Handler(BaseHTTPRequestHandler):
         model_.hub.publish("layers", layers)
         view = next((entry["review_policy"] for entry in layers if entry["key"] == layer.key), {})
         return self._json({"ok": True, "review_policy": view})
+
+    def _set_toolchain(self) -> None:
+        """POST /api/toolchain {"layer", "name", "dir": "/abs/dir"} or {"layer", "name", "reset": true}: one
+        entry of the layer's host tools on this machine (agents/settings/toolchain.json, never committed)."""
+        body = self._write_guard(MAX_WRITE_BODY)
+        if body is None:
+            return None
+        try:
+            request = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            return self._error(400, "expected a JSON object")
+        usage = 'expected {"layer", "name", "dir": "/abs/dir"} or {"layer", "name", "reset": true}; nothing else'
+        if not isinstance(request, dict) or not set(request) <= TOOLCHAIN_KEYS \
+                or not isinstance(request.get("layer"), str) or not isinstance(request.get("name"), str):
+            return self._error(400, usage)
+        reset, directory = request.get("reset"), request.get("dir")
+        if reset not in (None, True) or (reset is True) == ("dir" in request) \
+                or (reset is None and not isinstance(directory, str)):
+            return self._error(400, usage)
+        try:
+            check_tool_entry(request["name"], "/" if reset else directory)
+        except ValueError as exc:
+            return self._error(400, str(exc))
+        model_ = self.server.model
+        with model_.lock:
+            layer = model_.layers.get(request["layer"])
+        if layer is None:
+            return self._error(404, "unknown layer")
+        writable, why = settings_writable(layer, self.server.read_only, "edit agents/settings/toolchain.json on the host")
+        if not writable:
+            return self._error(409, why)
+        try:
+            tools = read_toolchain_setting(layer.path)
+        except ValueError as exc:
+            return self._error(409, str(exc))
+        if reset:
+            tools.pop(request["name"], None)
+        else:
+            tools[request["name"]] = directory
+        try:
+            write_toolchain_setting(layer.path, tools)
+        except OSError as exc:
+            return self._error(409, f"cannot write {TOOLCHAIN_FILE}: {exc.strerror or exc}")
+        with model_.lock:
+            model_.settings_sigs[layer.key] = model_.settings_sig(layer)
+        layers = model_.layer_list()
+        model_.hub.publish("layers", layers)
+        view = next((entry["toolchain"] for entry in layers if entry["key"] == layer.key), {})
+        return self._json({"ok": True, "toolchain": view})
 
     def _batch(self) -> None:
         """POST /api/batch {"layer", "stage"?}: "Run the full suites now", by the layer's own
@@ -15213,7 +15366,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._startable(query)
             if path in ("/api/start", "/api/models", "/api/promotion", "/api/settle", "/api/integrate", "/api/assign",
                         "/api/decider", "/api/decision", "/api/standin", "/api/voice/approve", "/api/testing", "/api/batch",
-                        "/api/run-testing", "/api/approve", "/api/approve-resume", "/api/approve-ship", "/api/review-limit") or path in VOICE_POST:
+                        "/api/run-testing", "/api/approve", "/api/approve-resume", "/api/approve-ship", "/api/review-limit",
+                        "/api/toolchain") or path in VOICE_POST:
                 return self._error(405, "POST only")
             if path == "/api/assign/preview":
                 return self._assign_preview(query)
