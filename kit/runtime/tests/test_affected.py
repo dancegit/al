@@ -347,6 +347,37 @@ def test_decide_never_reuses_for_a_cmd_with_reuse_off(make_layer, app_repo):
     assert gate.action == "run" and gate.tree == first.tree
 
 
+
+def test_recheck_reuses_a_pass_when_nothing_it_covers_changed_since(make_layer, app_repo):
+    """A recheck (a review round, a delivery's merge) carries the cmd's latest pass forward, at any
+    depth, when the paths that came in since are not under what it covers, even where rule 4
+    ("declared by several checks") would run everything. A covered path changed: it runs. An
+    in-run check keeps rule 4."""
+    commands = [{"name": "engine-suite", "run": "true", "covers": ["engine"], "always": False, "reuse": True},
+                {"name": "panel-suite", "run": "true", "covers": ["panel"], "always": False, "reuse": True},
+                {"name": "wide-suite", "run": "true", "covers": ["engine", "panel"], "always": False, "reuse": True}]
+    steps = [{"name": name, "kind": "check", "cmd": name, "whenAffected": True}
+             for name in ("engine-suite", "panel-suite", "wide-suite")]
+    layer, state, stack = _run(_layer(make_layer, commands=commands, steps=steps,
+                                      review={"requireChecks": []}), app_repo)
+    panel_step = layer.adw("demo")["steps"][1]
+    _git(app_repo, "checkout", "-q", "-b", "work")
+    _work(app_repo, {"panel/p.txt": "p\n"})
+    first = affected.decide(layer, state, stack, panel_step)
+    passed = affected.record(state, check="panel-suite", step="panel-suite", phase="check", outcome="passed",
+                             tree=first.tree, exit=0, log="agents/x/checks/panel-suite.1.log",
+                             definition=affected.definition(layer, state, {"run": "true panel/test_p"}, panel_step))
+    _work(app_repo, {"engine/e.txt": "e\n"})  # what a merge brought in
+    recheck = affected.decide(layer, state, stack, panel_step, command={"run": "true"}, phase="recheck")
+    assert recheck.action == "reuse" and recheck.source is passed
+    assert recheck.paths == ["engine/e.txt"] and recheck.reference == first.tree
+    assert recheck.why.startswith("nothing it covers changed since it passed on tree")
+    assert recheck.definition == affected.definition(layer, state, {"run": "true"}, panel_step)
+    # an in-run check keeps rule 4: engine/e.txt and panel/p.txt are declared by several checks
+    assert affected.decide(layer, state, stack, panel_step, command={"run": "true"}).action == "run"
+    _work(app_repo, {"panel/q.txt": "q\n"})
+    assert affected.decide(layer, state, stack, panel_step, command={"run": "true"}, phase="recheck").action == "run"
+
 def test_gate_decision_needs_the_committed_tree(make_layer, app_repo):
     """Uncommitted changes at the gate: what would ship is not what is in the worktree, so a pass
     is not reused and nothing is judged not affected, whatever the review option says."""
@@ -494,6 +525,23 @@ def test_summary_text():
     assert affected.summary_text({"cmd": "x", "exit": 0, "outcome": "not-affected", "why": "no covered path changed",
                                   "paths_total": 12}) == "not affected (no covered path changed; 12 paths compared)"
 
+
+
+def test_summary_text_of_a_pass_reused_from_an_earlier_tree():
+    state = ADWState(adw_id=ADW_ID, adw="demo")
+    earlier = affected.record(state, check="panel-suite", step="panel-suite", phase="check", outcome="passed",
+                              tree="a" * 40, definition="d1", exit=0, log="agents/x/checks/panel-suite.1.log")
+    carried = affected.record(state, check="panel-suite", step="panel-suite", phase="recheck", outcome="reused",
+                              tree="b" * 40, definition="d2", exit=0, log=earlier["log"],
+                              paths=["engine/e.txt"], paths_total=1, **{"from": earlier})
+    assert carried["from"] == {"step": "panel-suite", "phase": "check", "log": "agents/x/checks/panel-suite.1.log",
+                               "tree": "a" * 40}
+    assert affected.summary_text(carried) == ("reused from panel-suite, passed on tree aaaaaaaa; "
+                                              "nothing it covers changed since (1 paths compared)")
+    same = affected.record(state, check="panel-suite", step="gate", phase="gate", outcome="reused", tree="a" * 40,
+                           definition="d1", exit=0, log=earlier["log"], **{"from": earlier})
+    assert set(same["from"]) == {"step", "phase", "log"}
+    assert affected.summary_text(same) == "reused from panel-suite, same tree aaaaaaaa"
 
 def test_rows_are_per_check_the_latest_step_result_then_the_gate():
     table = affected.rows(None, _ledger_state())

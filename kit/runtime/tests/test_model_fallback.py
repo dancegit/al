@@ -3,7 +3,7 @@ refuses at a usage or rate limit is retried once on Opus 5.5 (models.FALLBACK_MO
 records `ranOnFallback`, a `model.fallback` event is written, and a known reset time is remembered
 in agents/model-limits.json (never in agents/settings/models.json) so later calls skip Fable until
 then. An Opus 5.5 call refused at a limit (the original route or the Fable fallback) is retried once
-on the layer's declared `grok` agent (models.LIMIT_FALLBACK_AGENTS, request 9747) on its strongest
+on the layer's declared `grok` agent (models.LIMIT_FALLBACK_AGENTS) on its strongest
 tier, recorded as `ranOnFallback: "grok (opus usage limit)"`; without a grok agent, or on a limit
 of the Grok call, the run stops as before, without a loop; an ordinary error on any hop fails as
 before. Git is real; the agents are a fake `claude` on PATH whose answer depends on `--model` and a
@@ -212,7 +212,7 @@ def test_an_opus_limit_is_retried_once_on_grok_and_recorded(make_layer, model_cl
 
 
 def test_an_opus_limit_after_the_fable_fallback_goes_on_to_grok(make_layer, model_claude, grok_cli):
-    # The project owner's explicit decision (request 9747): an Opus limit now goes on to Grok instead of
+    # The project owner's explicit decision: an Opus limit now goes on to Grok instead of
     # stopping; this replaces the [fable, opus] assertion of 3cf3a2a9, it does not weaken it — the stop
     # without a loop is kept below for a layer without a grok agent and for a Grok limit.
     layer_dir = _layer(make_layer, agents=[CLAUDE, GROK], steps_=STEPS[:1] + STEPS[2:])

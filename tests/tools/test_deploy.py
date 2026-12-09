@@ -164,7 +164,10 @@ def test_agent_login_table_mirrors_the_runtime():
         sys.path.remove(str(KIT / "runtime"))
     mirrored = {cli: (credentials, variables) for cli, credentials, variables in al_deploy.AGENT_LOGIN.values()}
     assert mirrored == {name: envs.CREDENTIALS[name] for name in ("claude", "codex")}
-    assert set(envs.CREDENTIALS) == set(mirrored)
+    # grok is the runtime's own row: offered to runs that can use grok (a declared grok agent or the
+    # switch), never a login al deploy requires
+    assert set(mirrored) == {"claude", "codex"}
+    assert set(envs.CREDENTIALS) == {"claude", "codex", "grok"}
 
 
 def test_safe_remote_url():

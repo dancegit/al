@@ -14,7 +14,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import convergence_fixtures as cf  # noqa: E402
 
-from adw_modules import affected, approvals, evidence, ir, proofplan  # noqa: E402
+from adw_modules import affected, approvals, events, evidence, ir, proofplan, testing  # noqa: E402
 from adw_modules.errors import StepFailed  # noqa: E402
 from adw_modules.state import ADWState  # noqa: E402
 
@@ -359,3 +359,74 @@ def test_old_review_rounds_archived_before_a_new_review(make_layer, app_repo):
     assert state.proof_plan["earlier_review"] == [earlier]
     assert subprocess.run(["git", "-C", str(app_repo), "status", "--porcelain"], capture_output=True, text=True,
                           check=True).stdout == ""
+
+
+def test_unselected_narrowed_row_reuses_the_checks_targeted_pass(make_layer, app_repo, tmp_path):
+    # Run A: a row that narrows the check's command by flags alone names no test; run, it is the
+    # whole suite. After the check's targeted pass on the same tree it runs nothing.
+    counter = tmp_path / "runs.txt"
+    fake = _counting_pytest(tmp_path, counter)
+    command = f"sh {fake} -q -rA"
+    rows = [_row(id="C1", command=command), _row(id="C2", command=command)]
+    layer, state, stack = _setup(make_layer, app_repo, rows, unit=f"sh {fake} -q")
+    _passed(layer, state, stack)
+    state.checks["unit"]["testing"] = {"depth": "targeted"}
+    pack = evidence.build_pack(layer, state, layer.adw(cf.ADW), stack)
+    assert not counter.exists()
+    for row in pack["rows"]:
+        assert (row["state"], row["check"]) == ("proven", "unit")
+        assert "names no test" in row["note"] and "targeted" in row["note"]
+
+
+def test_evidence_timeout_is_retried_once_then_stops(make_layer, app_repo, tmp_path, monkeypatch):
+    counter = tmp_path / "runs.txt"
+    layer_dir = cf.converge_layer(make_layer)
+    data = json.loads((layer_dir / "agentic-layer.json").read_text())
+    data["codebase"]["commands"].append({"name": "slow", "run": f"echo run >> '{counter}'; exit 124", "timeout": 30})
+    (layer_dir / "agentic-layer.json").write_text(json.dumps(data))
+    layer = ir.load(layer_dir)
+    state = ADWState(adw_id=RUN, adw=cf.ADW, worktree=str(app_repo))
+    state.proof_plan = {"table": "parsed", "rows": [_row(id=f"C{n}", command="slow") for n in range(1, 7)]}
+    stack = _stack(app_repo)
+    starts: list[int] = []
+    original = events.emit
+
+    def emit(kind, **fields):
+        if kind == "check.start":
+            starts.append(fields.get("attempt"))
+        return original(kind, **fields)
+
+    monkeypatch.setattr(events, "emit", emit)
+    with pytest.raises(StepFailed) as raised:
+        evidence.build_pack(layer, state, layer.adw(cf.ADW), stack)
+    assert str(raised.value.reason).startswith("evidence:timeout: cmd slow timed out twice")
+    assert counter.read_text().splitlines() == ["run", "run"]
+    assert starts == [1, 2]
+    assert state.proof_plan["stopped"]["party"] == "operator"
+
+
+def test_force_stale_timeout_is_retried_once_then_stops(make_layer, app_repo, tmp_path):
+    counter = tmp_path / "runs.txt"
+    layer, state, stack = _setup(make_layer, app_repo, [_row()], unit=f"echo run >> '{counter}'; exit 124")
+    _passed(layer, state, stack, tree="0" * 40)
+    adw = layer.adw(cf.ADW)
+    pack = evidence.build_pack(layer, state, adw, stack)
+    assert pack["rows"][0]["state"] == "stale"
+    with pytest.raises(StepFailed) as raised:
+        evidence._force_stale(layer, state, adw, stack, pack, set())
+    assert "evidence:timeout: check unit timed out twice" in str(raised.value.reason)
+    assert counter.read_text().splitlines() == ["run", "run"]
+
+
+def test_force_stale_runs_the_checks_own_depth(make_layer, app_repo, monkeypatch):
+    layer, state, stack = _setup(make_layer, app_repo, [_row()])
+    _passed(layer, state, stack, tree="0" * 40)
+    adw = layer.adw(cf.ADW)
+    pack = evidence.build_pack(layer, state, adw, stack)
+    assert pack["rows"][0]["state"] == "stale"
+    targeted = "echo 'tests/test_feature.py::test_feature PASSED' && echo '1 passed in 0.01s'"
+    plan = testing.CheckPlan("targeted", "targeted", {**layer.cmd("unit"), "run": targeted}, "", None, "tests", "")
+    monkeypatch.setattr(evidence.steps, "plan_for", lambda *args, **kwargs: plan)
+    assert evidence._force_stale(layer, state, adw, stack, pack, set()) == ["unit"]
+    assert state.checks["unit"]["cmd"] == targeted
+    assert state.checks["unit"]["cmd"] != layer.cmd("unit")["run"]

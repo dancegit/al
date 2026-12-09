@@ -1,0 +1,4 @@
+{"type": "system", "subtype": "init", "session_id": "00000000-0000-0000-0000-000000000000", "model": "grok-4.7", "cwd": "/work", "tools": ["Bash", "Read", "Edit"], "permissionMode": "acceptEdits"}
+{"type": "assistant", "session_id": "00000000-0000-0000-0000-000000000000", "message": {"role": "assistant", "model": "grok-4.7", "content": [{"type": "text", "text": "Reading the task."}]}}
+grok: diagnostic line that is not JSON
+{"type": "result", "subtype": "success", "is_error": false, "result": "grok says done", "num_turns": 2, "duration_ms": 1200}

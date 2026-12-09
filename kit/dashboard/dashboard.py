@@ -108,6 +108,11 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
                 "gpt-5.4-mini")
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
+# mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
+AGENT_CHOICES = ("claude-code", "grok")
+AGENT_FILE = "agents/settings/agent.json"   # the layer's local agent setting (which CLI runs claude-code agents)
+GROK_TIERS = {"base": "grok-4.7-build-fast", "heavy": "grok-4.7"}
+AGENT_SOURCES = ("--agent", "AL_AGENT", "local setting")
 TIER_RX = re.compile(r"^[a-z][a-z0-9-]*$")
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
 WRITE_HEADER = "X-AL-Dashboard"   # a plain HTML form cannot send it: every POST requires it
@@ -1782,8 +1787,20 @@ class Layer:
                 source = "built-in default" if model else ""
             tiers.append({"tier": tier, "model": model, "source": source, "local": local.get(tier),
                           "agents": [str(a.get("id") or "") for a in declaring]})
+        try:
+            agent = read_agent(self.path)
+        except ValueError as exc:
+            agent, error = "claude-code", "; ".join(e for e in (error, str(exc)) if e)
+        if agent == "grok":
+            claude_tiers = {t for a in agents if a.get("kind") == "claude-code"
+                            for t in (agent_tiers(a) or {"base": {}, "heavy": {}})}
+            for row in tiers:
+                if row["tier"] in claude_tiers:
+                    row["grok"] = grok_model(self.ir, row["tier"], local.get(row["tier"]))
         writable, why = settings_writable(self, read_only)
-        return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error}
+        return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error,
+                "agent": agent, "agent_source": "local setting" if (self.path / AGENT_FILE).is_file() else "default",
+                "agents": list(AGENT_CHOICES)}
 
     def testing_view(self, read_only: bool = False, runs: list[dict[str, Any]] | None = None,
                      batch: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -2133,6 +2150,74 @@ def write_settings(layer_dir: Path, mapping: dict[str, str]) -> Path:
         Path(handle.name).unlink(missing_ok=True)
         raise
     return path
+
+
+def render_agent(agent: str) -> str:
+    """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
+    return json.dumps({"agent": agent, "version": 1}, indent=2, sort_keys=True) + "\n"
+
+
+def read_agent(layer_dir: Path) -> str:
+    """mirror of kit/runtime/adw_modules/models.py (ValueError instead of LayerError)"""
+    path = Path(layer_dir) / AGENT_FILE
+    fix = "fix or remove it (the dashboard's Models panel)"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "claude-code"
+    except OSError as exc:
+        raise ValueError(f"{path}: cannot read it ({exc.strerror}); {fix}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"{path}: not JSON ({exc.msg}); {fix}") from exc
+    agent = data.get("agent") if isinstance(data, dict) else None
+    if agent not in AGENT_CHOICES:
+        raise ValueError(f'{path}: expected {{"agent": one of {", ".join(AGENT_CHOICES)}, "version": 1}}; {fix}')
+    return str(agent)
+
+
+def write_agent(layer_dir: Path, agent: str) -> Path:
+    """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
+    if agent not in AGENT_CHOICES:
+        raise ValueError(f"agent must be one of {', '.join(AGENT_CHOICES)}, got {agent!r}")
+    path = Path(layer_dir) / AGENT_FILE
+    if agent == "claude-code":
+        path.unlink(missing_ok=True)
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False,
+                                         prefix=".agent.", suffix=".tmp")
+    try:
+        with handle:
+            handle.write(render_agent(agent))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def is_grok_model(model: Any) -> bool:
+    """mirror of kit/runtime/adw_modules/models.py: a grok model id (`grok-…`)"""
+    return isinstance(model, str) and model.startswith("grok-")
+
+
+def grok_model(ir: dict[str, Any], tier: str, local: str | None) -> str:
+    """The model a grok call of `tier` uses without run flags (the rule of models.grok_choice): the local
+    model when it is a grok id, else that tier (else heavy, else base) of the layer's `grok` agent when
+    it is not claude-code or mock and has a model, else GROK_TIERS (an unknown tier: heavy)."""
+    if is_grok_model(local):
+        return str(local)
+    declared = next((a for a in ir.get("agents") or [] if isinstance(a, dict) and a.get("id") == "grok"), None)
+    if declared is not None and declared.get("kind") not in ("claude-code", "mock"):
+        tiers = agent_tiers(declared) or {}
+        for name in (tier, "heavy", "base"):
+            if (tiers.get(name) or {}).get("model"):
+                return tiers[name]["model"]
+    return GROK_TIERS.get(tier, GROK_TIERS["heavy"])
 
 
 def settings_writable(layer: "Layer", read_only: bool, command: str = "al models LAYER --set TIER=ID") -> tuple[bool, str]:
@@ -4086,8 +4171,9 @@ def _worktree_dir(layer_ir: dict[str, Any]) -> str:
 
 
 def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, repo: Path | None) -> tuple[str, str]:
-    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else (its branch,
-    agents/<id> and artefacts/<id> stay): `git worktree remove --force`; when git refuses, the directory
+    """A settled run gives back its worktree, <layer>/<worktree dir>/<id>, and nothing else here (its branch,
+    agents/<id> and artefacts/<id> stay; the large copies under agents/<id>/scratch go by release_scratch,
+    called after it): `git worktree remove --force`; when git refuses, the directory
     itself and then `git worktree prune`. The twin of the runtime's adw_modules/diskuse.py
     release_worktree (keep the two alike) → (the removed path relative to the layer, ""), ("", "")
     without a worktree, ("", why) when it is still there."""
@@ -4109,6 +4195,180 @@ def release_worktree(layer_dir: Path, layer_ir: dict[str, Any], run_id: str, rep
     if tree.exists() or tree.is_symlink():
         return "", (errors[0] if errors else f"{relative} could not be removed")
     return relative, ""
+
+
+SCRATCH_SETTING_FILE = "agents/settings/scratch.json"   # the layer's local setting, never committed: {"version": 1, "maxDirMB": N}
+SCRATCH_MAX_DIR_MB = 100                                # a directory under scratch/ over this many MB is a copy that goes
+SCRATCH_RECORD = "REMOVED.json"                         # agents/<id>/scratch/REMOVED.json: what went, and what was kept
+SCRATCH_KEPT_DIRS = ("keep", "stray", "left-out")       # al's own directories under scratch/, never removed
+
+
+def scratch_threshold(layer_dir: Path) -> int:
+    """The size in bytes over which a directory under agents/<id>/scratch is removed when its run is
+    settled or pruned: maxDirMB of agents/settings/scratch.json, SCRATCH_MAX_DIR_MB without the file.
+    ValueError (one line with a hint) for a file that is not JSON or a maxDirMB that is not a positive int."""
+    path = Path(layer_dir) / SCRATCH_SETTING_FILE
+    hint = "fix or remove it"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return SCRATCH_MAX_DIR_MB << 20
+    except OSError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: cannot read it ({exc.strerror}); {hint}") from exc
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{SCRATCH_SETTING_FILE}: not JSON; {hint}") from exc
+    mb = data.get("maxDirMB") if isinstance(data, dict) else None
+    if not isinstance(mb, int) or isinstance(mb, bool) or mb <= 0:
+        raise ValueError(f'{SCRATCH_SETTING_FILE}: expected {{"version": 1, "maxDirMB": N}} with N a positive integer; {hint}')
+    return mb << 20
+
+
+def _scratch_measure(path: Path, device: int) -> tuple[int, int, str]:
+    """Walk `path` without following a symlink → (apparent bytes of its regular files, entries, why it
+    must stay: another filesystem inside, a .git directory, or a .git file whose gitdir exists; "" otherwise).
+    The walk records the first why and goes on measuring, never entering a .git directory or another filesystem."""
+    root = Path(path)
+    total = files = 0
+    why = ""
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        try:
+            entries = list(os.scandir(current))
+        except OSError:
+            continue
+        for entry in entries:
+            rel = os.path.relpath(entry.path, root)
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue
+            if st.st_dev != device:
+                why = why or f"crosses a filesystem boundary at {rel}"
+                continue                       # neither counted nor entered
+            is_dir = entry.is_dir(follow_symlinks=False)
+            if not is_dir:
+                files += 1                     # a symlink counts, and is never followed
+            if entry.is_symlink():
+                continue
+            if is_dir:
+                if entry.name == ".git":
+                    why = why or f"contains a .git directory ({rel})"
+                    continue                   # never entered
+                stack.append(Path(entry.path))
+                continue
+            if entry.is_file(follow_symlinks=False):
+                total += st.st_size
+                if entry.name == ".git":
+                    text = read_text(Path(entry.path), cap=4096).strip()
+                    if text.startswith("gitdir:"):
+                        target = Path(text[len("gitdir:"):].strip())
+                        target = target if target.is_absolute() else Path(current) / target
+                        if target.exists():
+                            why = why or f"a registered git worktree (gitdir {target})"
+    return total, files, why
+
+
+def _registered_worktrees(repo: Path | None) -> list[Path]:
+    """The resolved worktree paths `git worktree list` gives for `repo`, [] without one."""
+    if repo is None:
+        return []
+    out = safe_git(repo, "worktree", "list", "--porcelain", timeout=WORKTREE_GIT_TIMEOUT)
+    paths: list[Path] = []
+    for line in (out or "").splitlines():
+        if line.startswith("worktree "):
+            with contextlib.suppress(OSError, RuntimeError):
+                paths.append(Path(line[len("worktree "):]).resolve())
+    return paths
+
+
+def release_scratch(layer_dir: Path, run_id: str, repo: Path | None = None, *, dry_run: bool = False,
+                    by: str = "") -> dict[str, Any]:
+    """A settled or pruned run gives back the large directory copies directly under agents/<id>/scratch
+    (an agent's copy of the tree or a baseline checkout): each directory over scratch_threshold goes,
+    listed in scratch/REMOVED.json. Kept: the files directly under scratch/, keep/, stray/ and left-out/,
+    a directory at or under the threshold, and one that is or holds a live git worktree, holds a .git
+    directory or crosses a filesystem boundary (listed as kept, with why). A symlink is never followed and
+    nothing outside scratch/ is touched. `dry_run` measures only. → {removed, kept, bytes, files, error}."""
+    result: dict[str, Any] = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": ""}
+    if not RUN_ID.match(run_id or ""):
+        result["error"] = "not a run id"
+        return result
+    scratch = Path(layer_dir) / "agents" / run_id / "scratch"
+    if scratch.is_symlink() or not scratch.is_dir():
+        return result
+    try:
+        threshold = scratch_threshold(layer_dir)
+    except ValueError as exc:
+        result["error"] = str(exc)
+        return result
+    device = scratch.lstat().st_dev
+    worktrees: list[Path] | None = None
+    with os.scandir(scratch) as listing:
+        entries = sorted(listing, key=lambda e: e.name)
+    for entry in entries:
+        if not entry.is_dir(follow_symlinks=False) or entry.name in SCRATCH_KEPT_DIRS:
+            continue
+        size, files, why = _scratch_measure(Path(entry.path), device)
+        if size <= threshold:
+            continue
+        if not why:
+            if worktrees is None:
+                worktrees = _registered_worktrees(repo)
+            here = Path(entry.path).resolve()
+            hit = next((w for w in worktrees if w == here or here in w.parents), None)
+            if hit is not None:
+                why = f"a registered git worktree ({hit})"
+        item: dict[str, Any] = {"name": entry.name, "bytes": size, "files": files}
+        if why:
+            result["kept"].append({**item, "why": why})
+            continue
+        if not dry_run:
+            assert Path(entry.path).parent == scratch
+            try:
+                shutil.rmtree(entry.path)
+            except OSError as exc:
+                result["kept"].append({**item, "why": f"could not be removed: {exc.strerror or exc}"})
+                continue
+        result["removed"].append(item)
+        result["bytes"] += size
+        result["files"] += files
+    if not dry_run and (result["removed"] or result["kept"]):
+        path = scratch / SCRATCH_RECORD
+        earlier = read_json(path)
+        earlier_removed = earlier.get("removed") if isinstance(earlier, dict) else None
+        stamp = utc_stamp()
+        record = {"version": 1,
+                  "removed": (earlier_removed if isinstance(earlier_removed, list) else [])
+                  + [{**r, "at": stamp, "by": by} for r in result["removed"]],
+                  "kept": result["kept"]}
+        _write_record(path, record)
+    return result
+
+
+def scratch_lines(result: dict[str, Any], run_id: str, dry_run: bool = False) -> list[str]:
+    """The lines `al settle` and `al runs … prune` print for a release_scratch result."""
+    def mb(n: int) -> str:
+        return f"{n / 2**20:.1f} MB"
+    base = f"agents/{run_id}/scratch"
+    lines: list[str] = []
+    removed = result.get("removed") or []
+    if removed:
+        n = len(removed)
+        noun = "copy" if n == 1 else "copies"
+        names = ", ".join(r["name"] for r in removed)
+        head = f"would remove {n} scratch {noun}" if dry_run else f"removed {n} scratch {noun}"
+        line = f"{head} ({mb(result.get('bytes', 0))}, {result.get('files', 0)} files) from {base}: {names}"
+        if not dry_run:
+            line += f"; listed in {base}/{SCRATCH_RECORD}"
+        lines.append(line)
+    for kept in result.get("kept") or []:
+        lines.append(f"kept {base}/{kept['name']} ({mb(kept['bytes'])}): {kept['why']}")
+    if result.get("error"):
+        lines.append(f"kept {base}: {result['error']}")
+    return lines
 
 
 def remove_settlement(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
@@ -5044,6 +5304,21 @@ def fallback_view(record: dict[str, Any]) -> dict[str, Any] | None:
     return {"from": source, "to": target, "reason": str(facts.get("reason") or ""),
             "text": f"ran on fallback model {MODEL_NAMES.get(target, target)} "
                     f"({MODEL_NAMES.get(source, source)} usage limit)"}
+
+
+def agent_view(record: dict[str, Any]) -> dict[str, Any] | None:
+    """The step page's neutral line naming the agent a step ran on: {id, kind, model, from, chosen, text};
+    None for a record without an agent. `chosen` when the layer's agent switch (agent_from: --agent,
+    AL_AGENT or local setting) sent the step to it; a fallback has its own note (fallback_view)."""
+    agent = str(record.get("agent") or "")
+    if not agent:
+        return None
+    kind, model, source = str(record.get("agent_kind") or ""), str(record.get("model") or ""), str(record.get("agent_from") or "")
+    chosen = source in AGENT_SOURCES
+    text = f"agent {agent}" + (f" ({kind})" if kind else "") + (f", model {model}" if model else "")
+    if chosen:
+        text += f"; the layer's chosen agent ({source})"
+    return {"id": agent, "kind": kind, "model": model, "from": source, "chosen": chosen, "text": text}
 
 
 def bash_limit_view(record: dict[str, Any]) -> dict[str, Any] | None:
@@ -6255,6 +6530,7 @@ class RunModel:
         steps_detail = {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
                                "status": step_status(data, name), "started": parse_time(r.get("started")),
                                "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
+                               "agent": agent_view(r),
                                "fallback": fallback_view(r),
                                "bash_limit": bash_limit_view(r),
                                "skipped": _state_skipped(state, name),
@@ -7691,7 +7967,7 @@ class Model:
         gate's capability line, the layer definition, the batch ledger, the misses, the suite timings, the Automatic
         switch and the delivery requests. A change republishes the layers."""
         requests = layer.path / REQUESTS_DIR
-        return (tuple(stat_sig(layer.path / name) for name in (SETTINGS_FILE, TESTING_FILE, BATCHES_FILE, MISSES_FILE,
+        return (tuple(stat_sig(layer.path / name) for name in (SETTINGS_FILE, AGENT_FILE, TESTING_FILE, BATCHES_FILE, MISSES_FILE,
                                                                  SUITES_FILE, ASSIGN_AUTO_FILE, REVIEW_FILE,
                                                                  REVIEW_GATE_FILE, "agentic.rkt"))
                 + (stat_sig(requests),)
@@ -7791,6 +8067,12 @@ class Model:
             worktree, _why = release_worktree(layer.path, layer.ir, run_id, app_repo(layer.path, layer.ir))
         except OSError:
             worktree = ""
+        scratch: dict[str, Any] | None = None
+        if request.get("keep_scratch") is not True:
+            try:   # nor because of its scratch copies
+                scratch = release_scratch(layer.path, run_id, app_repo(layer.path, layer.ir), by="dashboard")
+            except OSError as exc:
+                scratch = {"removed": [], "kept": [], "bytes": 0, "files": 0, "error": str(exc)}
         fresh = model.summary(self._extras(layer, run_id))
         with self.lock:
             self.summaries[key] = fresh
@@ -7799,7 +8081,7 @@ class Model:
         self.refresh_attention(layer)
         self.standin_note(layer, {"run": run_id, "kind": "settle", "action": "settle",
                                   "outcome": f"settled as {record['as']}"})
-        return 200, {"status": "settled", "record": record, "worktree": worktree}
+        return 200, {"status": "settled", "record": record, "worktree": worktree, "scratch": scratch}
 
     # ---------------------------------------------------------------- resolve with an agent
     def _run_of(self, layer_key: str, run_id: Any) -> tuple[Layer | None, int, str]:
@@ -9884,6 +10166,10 @@ class Jobs:
         verdict = job_liveness(job, now)
         if verdict and verdict["died"]:
             directory = self.dir(str(job.get("id") or ""))
+            # read again now that the runner is gone: it may have recorded its end after `job` was read
+            fresh = read_json(directory / "job.json") if directory else None
+            if isinstance(fresh, dict) and fresh.get("status") != "running":
+                return fresh
             job = {**job, "status": "interrupted", "ended": utc_stamp(now),
                    "reason": "its runner is gone (the machine restarted or the process was killed)",
                    "steps": [{**s, "status": "interrupted" if s.get("status") == "running" else s.get("status")}
@@ -13338,7 +13624,8 @@ class Handler(BaseHTTPRequestHandler):
         return self._json(answer, status)
 
     def _set_models(self) -> None:
-        """POST /api/models {"layer", "tier", "model"} or {"layer", "tier"|null, "reset": true}."""
+        """POST /api/models {"layer", "tier", "model"}, {"layer", "tier"|null, "reset": true} or
+        {"layer", "agent", "confirm": true} (the layer's agent switch, see _set_agent)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -13346,13 +13633,16 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
+        shapes = 'expected {"layer", "tier", "model"}, {"layer", "tier", "reset": true} or {"layer", "agent", "confirm": true}'
         if not isinstance(request, dict) or not isinstance(request.get("layer"), str):
-            return self._error(400, 'expected {"layer", "tier", "model"} or {"layer", "tier", "reset": true}')
+            return self._error(400, shapes)
+        if "agent" in request:
+            return self._set_agent(request)
         reset = request.get("reset") is True
         tier, model = request.get("tier"), request.get("model")
         if reset and not (tier is None or isinstance(tier, str)) or not reset and not (
                 isinstance(tier, str) and isinstance(model, str)):
-            return self._error(400, 'expected {"layer", "tier", "model"} or {"layer", "tier", "reset": true}')
+            return self._error(400, shapes)
         model_ = self.server.model
         with model_.lock:
             layer = model_.layers.get(request["layer"])
@@ -13389,6 +13679,35 @@ class Handler(BaseHTTPRequestHandler):
             model_.settings_sigs[layer.key] = model_.settings_sig(layer)
         model_.hub.publish("layers", model_.layer_list())
         return self._json({"ok": True, "note": note, "models": view})
+
+    def _set_agent(self, request: dict[str, Any]) -> None:
+        """POST /api/models {"layer", "agent": claude-code|grok, "confirm": true}: which CLI runs the
+        layer's claude-code agent steps in runs started from now on (agents/settings/agent.json). Nothing
+        is written without `confirm`."""
+        if not set(request) <= {"layer", "agent", "confirm"} or request.get("agent") not in AGENT_CHOICES:
+            return self._error(400, f"agent is one of {', '.join(AGENT_CHOICES)}; "
+                                    'expected {"layer", "agent", "confirm": true}; nothing else')
+        agent = str(request["agent"])
+        model_ = self.server.model
+        with model_.lock:
+            layer = model_.layers.get(request["layer"])
+        if layer is None:
+            return self._error(404, "unknown layer")
+        writable, why = settings_writable(layer, self.server.read_only)
+        if not writable:
+            return self._error(409, why)
+        if request.get("confirm") is not True:
+            return self._error(409, f"confirm required: the next agent step of this layer runs on {agent}")
+        try:
+            write_agent(layer.path, agent)
+        except OSError as exc:
+            return self._error(409, f"cannot write {AGENT_FILE}: {exc.strerror or exc}")
+        view = layer.models_view(self.server.read_only)
+        with model_.lock:
+            model_.settings_sigs[layer.key] = model_.settings_sig(layer)
+        model_.hub.publish("layers", model_.layer_list())
+        return self._json({"ok": True, "note": f"saved; agent steps of runs started from now on use {agent}",
+                           "models": view})
 
     def _set_testing(self) -> None:
         """POST /api/testing {"layer", "level": light|standard|heavy} or {"layer", "reset": true}: the
@@ -13561,7 +13880,9 @@ class Handler(BaseHTTPRequestHandler):
         """POST /api/settle {layer, run, as: landed|superseded|abandoned|shipped, by, note, who}: a person's
         record that a finished run needs nothing more (agents/<id>/settlement.json), behind every write guard
         (shipped: `by` is the pull request's URL or the commit; listed as landed once git shows it).
-        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any)."""
+        {layer, run, undo: true} takes the last settlement back (the one before it returns, if any).
+        The run's worktree goes, and so do the large directory copies under agents/<id>/scratch
+        (release_scratch; the answer's `scratch`) unless the body has keep_scratch: true (`scratch`: null)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -13569,7 +13890,7 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
-        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits"}
+        keys = {"layer", "run", "as", "by", "note", "who", "allow_no_commits", "keep_scratch"}
         if isinstance(data, dict) and "undo" in data:   # {"layer", "run", "undo": true}: the settlement goes
             if set(data) != {"layer", "run", "undo"} or data["undo"] is not True or not isinstance(data.get("layer"), str) \
                     or not isinstance(data.get("run"), str):

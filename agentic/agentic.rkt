@@ -28,12 +28,31 @@
     (cmd test-tools "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4"
          #:description "The al command itself works: eject, in-repo layers, al improve, dashboard generation"
          #:timeout 3600
-         #:covers ("tools" "tests/tools" "kit" "racket" "schemas" "meta") #:always #f)
+         #:covers ("tools" "tests/tools" "kit" "racket" "schemas" "meta") #:always #f
+         #:targeted "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest -q -n 4 {tests}"
+         #:smoke "env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest -q tests/tools/test_tools_found.py"
+         #:select (changed-tests path-map imports)
+         ;; A source pattern may be given once, so one test glob names several tests: tools/{name}.py
+         ;; reaches test_al_X*.py for tools/al_X.py, and test_dashboard_[eg]*.py is test_dashboard_e2e.py
+         ;; and test_dashboard_gen.py.
+         #:path-map (("tools/al_{name}.py" "tests/tools/test_{name}*.py")
+                     ("tools/{name}.py" "tests/tools/test_{name}*.py")
+                     ("kit/dashboard/static/{name}" "tests/tools/test_dashboard_[eg]*.py")
+                     ("kit/dashboard/static/voice{name}" "tests/tools/test_al_voice.py")))
     (cmd test-docs "if [ -f tests/tools/test_readme.py ]; then env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py tests/tools/test_generated_references.py -q; else echo 'this branch started before the README check existed: nothing to run'; fi"
          #:description "Links, images and commands shown in the README and the documents resolve, and the generated references are current"
          #:covers ("README.md" "docs" "kit/dashboard/README.md" "meta/README.md" "tests/README.md" "tests/tools/test_readme.py") #:always #f)
+    ;; No #:always #f: the sdlc and reviewed workflows still run it for every change.
     (cmd test-dashboard "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
-         #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser")
+         #:description "The dashboard's model and HTTP server work: unit and HTTP tests, no browser"
+         #:covers ("kit/dashboard" "kit/runtime")
+         #:test-root "kit/dashboard"
+         ;; test_[bs][re][or][wv]*.py is test_browser*.py and test_server.py (a source pattern may be given once).
+         #:targeted "(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})"
+         #:smoke "(cd kit/dashboard && uv run --with pytest pytest -q tests/test_server.py)"
+         #:select (changed-tests path-map imports)
+         #:path-map (("kit/dashboard/static/{name}" "kit/dashboard/tests/test_[bs][re][or][wv]*.py")
+                     ("kit/dashboard/static/voice{name}" "kit/dashboard/tests/test_voice_server.py")))
     ;; Declared because the repository documents it; not used as a workflow check: one browser test
     ;; is not deterministic (see LLM.txt, Unknowns).
     (cmd test-dashboard-browser "(cd kit/dashboard && uv run --with pytest --with playwright pytest -q tests)"
@@ -46,7 +65,13 @@
     (cmd test-dashboard-proof "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q tests -n 6 --dist loadfile)"
          #:timeout 2400
          #:description "The dashboard's unit, HTTP and real-browser tests, with screenshots of the page written to kit/dashboard/shots"
-         #:covers ("kit/dashboard" "kit/runtime") #:always #f)
+         #:covers ("kit/dashboard" "kit/runtime") #:always #f
+         #:test-root "kit/dashboard"
+         #:targeted "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright --with pytest-xdist pytest -q -n 6 --dist loadfile {tests})"
+         #:smoke "(cd kit/dashboard && rm -rf shots && AL_DASHBOARD_SHOTS=shots uv run --with pytest --with playwright pytest -q tests/test_server.py)"
+         #:select (changed-tests path-map imports)
+         #:path-map (("kit/dashboard/static/{name}" "kit/dashboard/tests/test_[bs][re][or][wv]*.py")
+                     ("kit/dashboard/static/voice{name}" "kit/dashboard/tests/test_voice_server.py")))
     (cmd test-integration "env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q"
          #:timeout 3600
          #:description "The default tier of full runs on the five pinned example repositories passes with the mock agent, and generated prompts equal the golden snapshots"
@@ -114,6 +139,12 @@
   (artefact image #:id run-shots #:glob "kit/dashboard/shots/run-*.png" #:max-files 24)
   (artefact image #:id showcase-stills #:glob "docs/showcase/*.png")
   (artefact video #:id showcase-clips #:glob "docs/showcase/*.mp4")
+  ;; test-dashboard-proof writes about 60 screenshots to kit/dashboard/shots: all of them are kept as files
+  ;; for the reviewers (dashboard-shots, no image limit, so a plan citing the whole folder can be proven),
+  ;; while the 12-image screenshots artefact stays on the check that runs it. The voice helper's
+  ;; recordings of a whole exchange (voice-exchange-{1280,390}.webm) are written there too.
+  (artefact file #:id dashboard-shots #:glob "kit/dashboard/shots/*.png")
+  (artefact video #:id dashboard-voice-clips #:glob "kit/dashboard/shots/voice-*.webm")
   ;; Proof of the voice helper: written by its validation commands into a git-ignored folder of the
   ;; run's worktree. Without these, reviewers got only the first twelve dashboard screenshots.
   (artefact image #:id voice-shots #:glob "kit/dashboard/shots-proof/voice-*.png" #:max-files 24)
@@ -127,7 +158,8 @@
           #:require-checks (test-compiler test-runtime) #:allowed-classes (chore bug feature))
   ;; Zero-touch: two reviewer agents and every suite must pass, then the change is merged without a person.
   ;; A change under a protected path, or a very large one, still goes to a person.
-  (review auto #:id zero-touch #:artefacts (log screenshots run-shots showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
+  ;; screenshots (12 images) is collected by zte's dashboard check; the review takes every shot as a file (dashboard-shots).
+  (review auto #:id zero-touch #:artefacts (log dashboard-shots run-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
           #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration) #:require affected
           #:allowed-classes (chore bug feature) #:max-diff-lines 10000)
   (dashboard local #:port 8770)   ; 8765 is often taken by other tools
@@ -139,8 +171,9 @@
          #:checks (test-docs test-compiler test-runtime test-tools test-dashboard test-integration))
   ;; Fast-forward: main becomes exactly the integration commit whose CI passed on GitHub. No version, no tag, no deploy.
   (promotion integration -> main #:approval human #:approvers 1 #:requires (checks acceptance forge-ci) #:method fast-forward)
-  ;; Per run: the checks a change affects, as before (no cmd has a #:targeted form). Per batch: the full
-  ;; suites on the integration head, after 5 landed changes or 24 hours.
+  ;; Per run: the checks a change affects; test-tools and the dashboard checks run the tests the change
+  ;; concerns (#:targeted, #:smoke when nothing they cover changed), the other cmds run in full.
+  ;; Per batch and per promotion: the full suites on the integration head, after 5 landed changes or 24 hours.
   ;; A red batch opens a fix run in zte (every workflow here takes any class).
   (testing targeted #:on-stage full #:batch ((every 5) (after-hours 24)) #:fix-adw zte)
 
@@ -256,7 +289,7 @@
       (check test-podman #:cmd test-podman #:in host-engine #:resolve resolve-test #:collect (log) #:when-affected #t
              #:forbid-skip-reason "podman is not installed")
       (check test-tools #:cmd test-tools #:resolve resolve-test #:collect (log) #:when-affected #t)
-      (check test-dashboard #:cmd test-dashboard-proof #:resolve resolve-test #:collect (log screenshots showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:when-affected #t)
+      (check test-dashboard #:cmd test-dashboard-proof #:resolve resolve-test #:collect (log screenshots dashboard-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:when-affected #t)
       (check test-integration #:cmd test-integration #:resolve resolve-test #:collect (log) #:when-affected #t)
       (run document #:command document #:args ("$plan"))
       (run commit #:command commit)

@@ -61,3 +61,14 @@ def test_a_retry_that_fails_normally_goes_to_the_resolve_agent(make_layer, app_r
     assert "exited 3" in record["detail"] and "timed out twice" not in record["detail"]
     assert (layer / "agents" / ADW_ID / "suite-resolve-1").is_dir()
     assert len(record["time_limit_retries"]) == 1
+
+
+def test_a_full_check_uses_the_measured_time_limit(make_layer, app_repo) -> None:
+    layer = _layer(make_layer, "echo working on it; sleep 30", timeout=1)
+    suites = layer / "agents" / "testing" / "suites.json"
+    suites.parent.mkdir(parents=True, exist_ok=True)
+    suites.write_text(json.dumps({"slow": {"seconds": 1}}))
+    assert main("demo", layer, ["Slow suite", "--adw-id", ADW_ID]) == 1
+    record = _record(layer)
+    assert record["status"] == "failed"
+    assert "timed out twice (2 s, then 4 s)" in record["detail"]

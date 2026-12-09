@@ -399,7 +399,7 @@ def test_a_run_in_a_container_on_a_host_keeps_the_isolation_rules(world, make_la
     for secret in ("sk-other-vendor", "registry-secret", str(tmp_path / "sources")):
         assert secret not in everything
     # and the check ran in that container
-    checks = [c for c in calls if c[0] == "exec" and c[-1] == "./test.sh"]
+    checks = [c for c in calls if c[0] == "exec" and c[-1] == "umask 022; ./test.sh"]   # the pinned environment (cmdenv) is a prefix
     assert checks and f"al-test-layer-{RUN}" in checks[0]
     assert [s["status"] for s in state["steps"]] == ["passed"] * 4
     assert rf.git(tmp_path / "sources" / "app.git", "show", f"{BRANCH}:feature.py") == "FEATURE = True"
@@ -547,3 +547,14 @@ def test_tool_clean_removes_only_a_finished_run(world):
     assert link.tool(layer, "build-1", "runs")["runs"] == []
     with pytest.raises(hostlink.HostSilent):
         link.tool(layer, "build-1", "pull", "../../etc", stdin="{}", raw=True)
+
+
+def test_pushed_state_is_the_saved_state_json(tmp_path):
+    # the pushed state is what ADWState.save wrote (empty optional keys dropped), not every dataclass field
+    layer = type("Layer", (), {"layer_dir": tmp_path / "layer", "app_root": tmp_path / "app"})()
+    state = state_module.ADWState("5ab5c0f7", "test", prompt="pushed", klass="chore", delivery={})
+    selfrun._write_pushed_state(layer, state)
+    run_dir = state_module.run_dir(layer.layer_dir, state.adw_id)
+    pushed = json.loads((run_dir / selfrun.PUSHED_STATE).read_text(encoding="utf-8"))
+    assert pushed["state"] == json.loads((run_dir / "state.json").read_text(encoding="utf-8"))
+    assert pushed["layer_dir"] == str(layer.layer_dir) and pushed["app_root"] == str(layer.app_root)

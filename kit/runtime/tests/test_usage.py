@@ -345,7 +345,7 @@ def test_the_summary_and_state_label_dollars_api_equivalent_for_subscription_cal
     _mock(layer_dir, "plan", cost=0.5)
     _mock(layer_dir, "build", files={"feature.txt": "x\n"})
     assert main("demo", layer_dir, ["x", "--adw-id", "5ab5c004"]) == 0
-    assert "cost:      $0.50; reports no cost, counted as $0: mock (mock)\n" in capsys.readouterr().out
+    assert "cost:      $0.50; cost unknown (reports no cost, not counted against the limits): mock (mock)\n" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------ a refused call
@@ -398,9 +398,9 @@ def test_a_claude_call_cut_off_at_the_limit_is_a_limit_stop(make_layer, transcri
     data = _state(layer_dir)
     plan = next(r for r in data["steps"] if r["name"] == "plan")
     assert REFUSED in plan["detail"] and "agent exited 1" not in plan["detail"]
-    # the Fable call is refused at the limit and retried once on Opus 5.5 (request 9706); the Opus call is refused
+    # the Fable call is refused at the limit and retried once on Opus 5.5; the Opus call is refused
     # too, so the run stops at the limit with exactly these two calls and no further retry; this layer declares
-    # no `grok` agent, so there is no Grok hop (request 9747)
+    # no `grok` agent, so there is no Grok hop
     assert [c.get("model") for c in data["agent_calls"]] == ["claude-fable-5-2", "claude-opus-5-5"]
     assert data["usage"]["stopped"]["cause"] == "reached"
     # a failed call whose transcript has no `rejected` report stays an ordinary agent error

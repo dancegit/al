@@ -396,3 +396,87 @@ def test_failing_tests_parsers():
     assert skips.failing_tests(jest_log) == ["src/a.test.ts", "test/c.spec.js"]
     assert skips.failing_tests("2 passed in 0.01s\n") == []
     assert skips.failing_tests("") == []
+
+
+# ---------------------------------------------------------------- full-fallback ci and the measured time limit
+
+def test_full_fallback_ci_defers_an_escalated_change(tmp_path, make_layer, monkeypatch):
+    monkeypatch.setattr(testing, "ci_gate", lambda layer, state: "")
+    repo = _python_repo(tmp_path)
+    (repo / "pkg" / "core.py").write_text("def total(p):\n    return 3\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    layer = _layer(make_layer, repo, cmd=_cmd(fullFallback="ci"), testing_ir={**_QUIET, "escalateOn": ["lockfile"]})
+    state, env = _run(repo)
+    plan = _plan(layer, state, env)
+    assert plan.depth == "deferred-to-ci"
+    assert plan.command["run"].startswith("pytest -q ") and "tests/test_core.py" in plan.command["run"]
+    assert "lockfile requirements.txt" in plan.why and "deferred to forge CI" in plan.why
+    only = _python_repo(tmp_path / "only")
+    (only / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    layer = _layer(make_layer, only, cmd=_cmd(fullFallback="ci"), testing_ir={**_QUIET, "escalateOn": ["lockfile"]})
+    state, env = _run(only)
+    plan = _plan(layer, state, env)
+    assert plan.depth == "deferred-to-ci" and plan.command["run"] == "pytest -q tests/test_core.py"
+
+
+def test_full_fallback_ci_without_a_ci_gate_runs_full(tmp_path, make_layer):
+    repo = _python_repo(tmp_path)
+    (repo / "pkg" / "core.py").write_text("def total(p):\n    return 3\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    layer = _layer(make_layer, repo, cmd=_cmd(fullFallback="ci"), testing_ir={**_QUIET, "escalateOn": ["lockfile"]})
+    state, env = _run(repo)
+    plan = _plan(layer, state, env)
+    assert plan.depth == "full" and plan.command["run"] == "pytest -q"
+    assert plan.why.endswith("full-fallback ci not used: the layer has no github or forgejo forge")
+
+
+def test_full_fallback_ci_yields_to_a_request_for_full(tmp_path, make_layer, monkeypatch):
+    monkeypatch.setattr(testing, "ci_gate", lambda layer, state: "")
+    repo = _python_repo(tmp_path)
+    (repo / "pkg" / "core.py").write_text("def total(p):\n    return 3\n", encoding="utf-8")
+    (repo / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    layer = _layer(make_layer, repo, cmd=_cmd(fullFallback="ci"), testing_ir={**_QUIET, "escalateOn": ["lockfile"]})
+    state, env = _run(repo)
+    state.testing["requested"] = "full"  # what --testing full sets
+    plan = _plan(layer, state, env)
+    assert plan.depth == "full" and plan.command["run"] == "pytest -q"
+
+
+def test_ci_gate_needs_a_forge_a_later_stage_and_a_ci_required_promotion(tmp_path, make_layer):
+    repo = _python_repo(tmp_path)
+    stages = json.loads((DATA / "delivery-sprint.json").read_text(encoding="utf-8"))["stages"]
+    layer = _layer(make_layer, repo, ship="merge", testing_ir={"depth": "full"}, extra={"stages": stages})
+    state, _env = _run(repo)
+    assert testing.ci_gate(layer, state) == "the layer has no github or forgejo forge"
+    layer.ir["forge"] = {"kind": "github"}
+    assert testing.ci_gate(layer, state) == "no promotion declares #:checks ci-required"
+    layer.ir["adws"].append({"name": "promote", "promotion": {"checks": "ci-required"}})
+    assert testing.ci_gate(layer, state) == ""  # class chore routes into sprint, which is not final
+    flat = _layer(make_layer, repo, ship="merge", testing_ir={"depth": "full"})
+    flat.ir["forge"] = {"kind": "github"}
+    flat.ir["adws"].append({"name": "promote", "promotion": {"checks": "ci-required"}})
+    assert testing.ci_gate(flat, state) == "the run delivers into the final stage, which no forge CI gate guards"
+
+
+def test_full_timeout_from_the_measured_full_run(tmp_path, make_layer):
+    repo = _python_repo(tmp_path)
+    layer = _layer(make_layer, repo, cmd=_cmd(timeout=3600))
+    cmd = layer.cmd("unit")
+    assert testing.full_timeout(layer, cmd) == (
+        3600, "time limit 3600 s: the configured #:timeout (no full run of unit has been measured on this host yet)")
+    testing._write_json(testing._suites_path(layer), {"unit": {"seconds": 5000}})
+    limit, note = testing.full_timeout(layer, cmd)
+    assert limit == 7500 and "took 83 min, plus 50%" in note  # _duration: 5000 s is under 90 min
+    state, env = _run(repo)
+    plan = _plan(layer, state, env)
+    assert plan.depth == "full" and plan.command["timeout"] == 7500 and plan.limit == note
+
+
+def test_accounting_text_deferred_to_ci(tmp_path, make_layer):
+    layer = _layer(make_layer, _python_repo(tmp_path), testing_ir={**_QUIET})
+    chosen = selection.Selection(tests=["tests/test_core.py"], by_strategy={"imports": 1})
+    plan = testing.CheckPlan(depth=testing.DEFERRED, asked="targeted", command={"run": "pytest"},
+                             why="escalated: lockfile requirements.txt; the full suite is deferred to forge CI",
+                             selection=chosen, units="test files")
+    text = testing.accounting_text(testing.accounting(plan, 3, "3 passed in 3.00s\n", "unit", layer))
+    assert text.startswith("deferred-to-ci (") and "ran" in text

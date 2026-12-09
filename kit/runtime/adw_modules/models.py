@@ -19,12 +19,20 @@ never committed file written by `al models LAYER --set TIER=ID` or the dashboard
 "local"); the last two are what the compiled IR says (model_from "agent"). Flags win over
 environment variables. A run records the source of each tier's model in state.json (`models`).
 
+Which agent runs a claude-code agent's calls: `--agent` > `AL_AGENT` > local setting
+(`agents/settings/agent.json`, read when a run starts) > the layer's declaration (claude-code).
+`grok` sends every call of a claude-code agent to the grok agent (`grok_agent`: the layer's declared
+`grok` agent, else a built-in agent that runs the `grok` CLI), on the grok model of the tier asked for
+(`grok_choice`). `route` decides, per call, the agent, its kind, the tier and the model; `after_limit`
+is the later hop of the same resolver: what a call refused at a usage limit is retried on, or nothing.
+
 A layer compiled before tiers existed has `modelBase` / `modelHeavy` on its agents; those are read
 as the tiers base and heavy. The mock agent (and an agent with no model information) accepts every
 tier and has no model id.
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -46,16 +54,23 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
 # mirrors the defaults of racket/al/private/vocab.rkt; tests/tools/test_generated_references.py holds them equal
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
+ENV_AGENT = "AL_AGENT"
+AGENT_CHOICES = ("claude-code", "grok")
+AGENT_FILE = Path("agents") / "settings" / "agent.json"   # the layer's local agent setting, never committed
+AGENT_SOURCES = ("--agent", ENV_AGENT, "local setting")
+GROK_AGENT = "grok"
+# the one grok model table: the built-in tiers of the grok agent, for the switch and the limit fallback
+GROK_TIERS = {"base": "grok-4.7-build-fast", "heavy": "grok-4.7"}
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
 # The model an agent call is retried on, once, when the CLI refuses the call at a usage or rate limit
 # of the model it was routed to (see agents.run_prompt). A fallback is never below Opus 5.5: the
 # Opus 5.5 floor holds for every route and for FALLBACK_MODELS. The only exception is
 # LIMIT_FALLBACK_AGENTS, reached only after an Opus 5.5 call was refused at a limit (the project
-# owner's decision, request 9747).
+# owner's decision).
 FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
 # A call routed to a key model that is refused at a limit is retried once on the layer's declared
 # agent with that id, on that agent's strongest tier (strongest_tier); never selected by normal routing.
-LIMIT_FALLBACK_AGENTS = {"claude-opus-5-5": "grok"}
+LIMIT_FALLBACK_AGENTS = {"claude-opus-5-5": GROK_AGENT}
 GROK_FALLBACK_NOTE = "grok (opus usage limit)"   # the step record's ranOnFallback for the Grok hop
 MODEL_FROM_FALLBACK = "fallback"
 SOURCES = ("--model", "AL_MODELS", "local setting", "layer", "built-in default")
@@ -176,6 +191,59 @@ def write_settings(layer_dir: Path, mapping: Mapping[str, str]) -> Path:
     return path
 
 
+def render_agent(agent: str) -> str:
+    """The one format of agents/settings/agent.json (the dashboard writes it byte for byte alike)."""
+    return json.dumps({"agent": agent, "version": 1}, indent=2, sort_keys=True) + "\n"
+
+
+def read_agent(layer_dir: Path) -> str:
+    """The layer's local agent setting; "claude-code" when there is none."""
+    path = Path(layer_dir) / AGENT_FILE
+    fix = "fix or remove it (the dashboard's Models panel)"
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return "claude-code"
+    except OSError as exc:
+        raise LayerError(f"{path}: cannot read it ({exc.strerror}); {fix}") from exc
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise LayerError(f"{path}: not JSON ({exc.msg}); {fix}") from exc
+    agent = data.get("agent") if isinstance(data, dict) else None
+    if agent not in AGENT_CHOICES:
+        raise LayerError(f'{path}: expected {{"agent": one of {", ".join(AGENT_CHOICES)}, "version": 1}}; {fix}')
+    return str(agent)
+
+
+def write_agent(layer_dir: Path, agent: str) -> Path:
+    """Write the local agent setting atomically; claude-code (the default) removes the file."""
+    if agent not in AGENT_CHOICES:
+        raise LayerError(f"agent must be one of {', '.join(AGENT_CHOICES)}, got {agent!r}")
+    path = Path(layer_dir) / AGENT_FILE
+    if agent == "claude-code":
+        path.unlink(missing_ok=True)
+        return path
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False,
+                                         prefix=".agent.", suffix=".tmp")
+    try:
+        with handle:
+            handle.write(render_agent(agent))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(handle.name, path)
+    except BaseException:
+        Path(handle.name).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def is_grok_model(model: Any) -> bool:
+    """True for a grok model id (`grok-…`)."""
+    return isinstance(model, str) and model.startswith("grok-")
+
+
 def local_settings(layer: Any) -> tuple[dict[str, str], list[str]]:
     """The local setting's entries for tiers the layer declares, and notes about the ignored others."""
     known = declared_tiers(layer)
@@ -199,11 +267,13 @@ def parse_cost(text: str, where: str) -> float:
 
 
 def overrides(model_set: str | None, models: list[str] | None, max_cost: str | None,
-              environ: Mapping[str, str] | None = None, settings: Mapping[str, str] | None = None) -> dict[str, Any]:
+              environ: Mapping[str, str] | None = None, settings: Mapping[str, str] | None = None,
+              agent: str | None = None, agent_setting: str = "") -> dict[str, Any]:
     """The run's overrides from command-line flags and environment variables (flags win), on top of
     the layer's local setting (`settings`, see local_settings). `models` is the tier remap and
-    `models_from` names the source of each of its entries. Raises ValueError with a message for
-    the person who typed it."""
+    `models_from` names the source of each of its entries. `agent` (--agent) > AL_AGENT >
+    `agent_setting` (read_agent) chooses the agent CLI of claude-code agents; without one the
+    result has no `agent` key. Raises ValueError with a message for the person who typed it."""
     environ = os.environ if environ is None else environ
     result: dict[str, Any] = {"tier": "", "models": {}, "models_from": {}, "max_cost": None, "from": {}}
     tier = (model_set or "").strip()
@@ -236,11 +306,20 @@ def overrides(model_set: str | None, models: list[str] | None, max_cost: str | N
     elif environ.get(ENV_MAX_COST, "").strip():
         result["max_cost"] = parse_cost(environ[ENV_MAX_COST].strip(), ENV_MAX_COST)
         result["from"]["max_cost"] = ENV_MAX_COST
+    for given, source in ((agent, "--agent"), (environ.get(ENV_AGENT), ENV_AGENT),
+                          (agent_setting if agent_setting != "claude-code" else "", "local setting")):
+        given = (given or "").strip()
+        if given:
+            if given not in AGENT_CHOICES:
+                raise ValueError(f"{source}: expected one of {', '.join(AGENT_CHOICES)}, got {given!r}")
+            result["agent"], result["from"]["agent"] = given, source
+            break
     return result
 
 
 def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any]) -> None:
-    """A forced tier must exist on every agent the workflow uses; a remapped tier on at least one."""
+    """A forced tier must exist on every agent the workflow uses; a remapped tier on at least one; the
+    grok switch is refused under any cost limit, since grok reports no cost to count against it."""
     tier = str(over.get("tier") or "")
     if tier:
         for agent_id in agents_used(layer, adw):
@@ -254,6 +333,13 @@ def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any])
         if name not in known:
             raise LayerError(f"{over.get('from', {}).get('models', '--model')}: no agent of this layer has a tier "
                              f"`{name}`; declared: {', '.join(known)}")
+    if over.get("agent") == GROK_AGENT:
+        from . import budget   # here, not at the top: budget → usage → models
+        if budget.any_limit(budget.limits(layer, over)):
+            source = (over.get("from") or {}).get("agent") or "--agent"
+            raise LayerError(f"{source} grok: the grok CLI reports no cost, so a run with a cost limit "
+                             "(#:run-usd / #:step-usd / #:day-usd / --max-cost) cannot run on grok: remove the "
+                             "limit for this run or choose --agent claude-code")
 
 
 def agents_used(layer: Any, adw: Mapping[str, Any]) -> list[str]:
@@ -345,4 +431,119 @@ def environment(over: Mapping[str, Any]) -> dict[str, str]:
         env[ENV_MODELS] = ",".join(f"{k}={v}" for k, v in over["models"].items())
     if over.get("max_cost"):
         env[ENV_MAX_COST] = str(over["max_cost"])
+    if over.get("agent"):
+        env[ENV_AGENT] = str(over["agent"])
     return env
+
+
+# ---------------------------------------------------------------- the one resolver: agent and model of a call
+
+def declared_grok_agent(layer: Any) -> dict[str, Any] | None:
+    """The layer's declared agent with the id `grok` (the limit fallback's target), or None: there is
+    none, it is a claude-code or mock agent, or it has no non-empty model to run on."""
+    try:
+        agent = layer.option("agents", GROK_AGENT)
+    except LayerError:
+        return None
+    if str(agent.get("kind") or "") in ("claude-code", "mock") or not strongest_tier(agent):
+        return None
+    return agent
+
+
+def grok_agent(layer: Any, like: Mapping[str, Any]) -> dict[str, Any]:
+    """The grok agent: the layer's declared one, else a built-in agent of kind `grok` that runs the
+    `grok` CLI on GROK_TIERS, with the limits of `like` (the claude-code agent it stands in for)."""
+    declared = declared_grok_agent(layer)
+    if declared is not None:
+        return declared
+    return {"id": GROK_AGENT, "kind": "grok", "status": like.get("status", "stable"),
+            "models": [{"tier": t, "model": m, "effort": "default"} for t, m in GROK_TIERS.items()],
+            "timeout": like["timeout"], "permissionMode": like.get("permissionMode") or "acceptEdits",
+            "maxTurns": like.get("maxTurns") or 600, "safeMode": bool(like.get("safeMode"))}
+
+
+def grok_choice(agent: Mapping[str, Any], tier: str, tier_from: str, over: Mapping[str, Any] | None,
+                strongest: bool = False) -> Choice:
+    """The grok model of a call that asks for `tier`: a grok id (`grok-…`) from --model, AL_MODELS or
+    the local setting for that tier, else the grok agent's own tier (its strongest when it has not
+    that one, or when `strongest`). A non-grok override is ignored for a grok call."""
+    over = over or {}
+    if over.get("tier") and not strongest:
+        tier, tier_from = str(over["tier"]), "override"
+    asked = tier
+    tiers = agent_tiers(agent) or {}
+    if strongest or not (tiers.get(tier) or {}).get("model"):
+        tier = strongest_tier(agent) or tier
+    spec = tiers.get(tier) or {"model": "", "effort": "default"}
+    model, model_from = spec["model"], "agent"
+    remap = over.get("models") or {}
+    if is_grok_model(remap.get(asked)):
+        local = (over.get("models_from") or {}).get(asked) == "local setting"
+        model, model_from = str(remap[asked]), "local" if local else "override"
+    return Choice(tier, tier_from, model, model_from, spec.get("effort") or "default")
+
+
+@dataclass
+class Route:
+    """Which agent an agent call runs on, of which kind, on which tier and model, and why."""
+    agent: dict[str, Any]
+    kind: str
+    choice: Choice
+    agent_from: str                 # "" declared | --agent | AL_AGENT | local setting | fallback
+    fallback: dict[str, Any] | None
+
+    @property
+    def on_grok(self) -> bool:
+        return self.agent_from != ""
+
+    @property
+    def chosen(self) -> bool:
+        return self.agent_from in AGENT_SOURCES
+
+
+def route(layer: Any, declared: dict[str, Any], tier: str, tier_from: str, over: Mapping[str, Any] | None, *,
+          dry_run: bool = False, fallback: dict[str, Any] | None = None,
+          remembered: Any = None) -> Route:
+    """The one selection of an agent call: the declared agent (or the mock of a dry run), the grok
+    agent when the layer's agent switch chose it for a claude-code agent, or the target of a limit
+    fallback (`fallback`, from after_limit). `remembered(model)` is the usage file's remembered limit
+    of a model (usage.remembered), so a call goes straight to the fallback until its reset."""
+    if dry_run:
+        return Route(declared, "mock", choose(declared, tier, tier_from, over), "", None)
+    if fallback and fallback.get("agent"):
+        target = grok_agent(layer, declared)
+        choice = dataclasses.replace(grok_choice(target, tier, tier_from, over, strongest=True),
+                                     model=str(fallback["to"]), model_from=MODEL_FROM_FALLBACK)
+        return Route(target, str(target["kind"]), choice, "fallback", fallback)
+    if declared.get("kind") == "claude-code" and (over or {}).get("agent") == GROK_AGENT:
+        target = grok_agent(layer, declared)
+        return Route(target, str(target["kind"]), grok_choice(target, tier, tier_from, over),
+                     str(((over or {}).get("from") or {}).get("agent") or "local setting"), None)
+    choice = choose(declared, tier, tier_from, over)
+    kind = str(declared["kind"])
+    if fallback is None and kind == "claude-code" and choice.model in FALLBACK_MODELS and remembered is not None:
+        held = remembered(choice.model)
+        if held is not None:
+            fallback = {"from": choice.model, "to": FALLBACK_MODELS[choice.model],
+                        "reason": str(held.get("reason") or ""), "until": str(held.get("until") or "")}
+    if fallback:
+        choice = dataclasses.replace(choice, model=fallback["to"], model_from=MODEL_FROM_FALLBACK)
+    return Route(declared, kind, choice, "", fallback)
+
+
+def after_limit(layer: Any, routed: Route, reason: str, over: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """What a call refused at a usage or rate limit is retried on, once: Fable → Opus 5.5
+    (FALLBACK_MODELS), Opus 5.5 → the layer's declared grok agent on its strongest tier
+    (LIMIT_FALLBACK_AGENTS), else None. A call that is not claude-code (grok, chosen or reached by
+    the fallback) has no further hop: grok is the end of the chain."""
+    if routed.kind != "claude-code":
+        return None
+    model = routed.choice.model
+    if routed.fallback is None and model in FALLBACK_MODELS:
+        return {"from": model, "to": FALLBACK_MODELS[model], "reason": reason}
+    if model in LIMIT_FALLBACK_AGENTS:
+        target = declared_grok_agent(layer)
+        if target is not None:
+            hop = grok_choice(target, routed.choice.tier, routed.choice.tier_from, over, strongest=True)
+            return {"from": model, "to": hop.model, "reason": reason, "agent": str(target["id"])}
+    return None

@@ -94,16 +94,17 @@
                                    what needs you among the layer's runs, with the reason and next action of each;
                                    what landed (read from git, never fetched) or settled the others
   al runs    LAYER prune --landed --older-than DAYS [--dry-run]
-                                   remove the worktrees, containers and local branches of landed or settled runs;
-                                   their records (agents/<id>, artefacts/<id>) are kept
+                                   remove the worktrees, containers, local branches and large scratch copies of
+                                   landed or settled runs; their records (agents/<id>, artefacts/<id>) are kept
   al kpis    LAYER [--since YYYY-MM-DD] [--json|--md]
                                    numbers from the layer's run records: runs by outcome and why, attempts per step,
                                    review rounds, how often a person acted, time and cost; no names, paths or prompts
   al settle  LAYER RUN --as landed|superseded|abandoned|shipped [--by RUN|COMMIT|PR-URL] [--note T] [--who NAME]
-             [--allow-no-commits]
+             [--allow-no-commits] [--keep-scratch]
                                    record that a finished run needs nothing more (agents/<id>/settlement.json);
                                    shipped: shipped to a pull request or a branch, not merged yet (--by says
-                                   which); `al runs` lists it as landed once git shows it
+                                   which); `al runs` lists it as landed once git shows it; its worktree and the
+                                   large copies under agents/<id>/scratch go (--keep-scratch keeps those)
   al integrate LAYER RUN|BRANCH [--model-set TIER] [--detach] [--preview] [--approve [--who NAME]] [--json]
                                    bring a handed-over run that could not merge onto its target branch with an
                                    agent: prepare, resolve the conflicts, the checks, the review, ship; the run is
@@ -1222,11 +1223,38 @@ BROWSER_NIX_HOOK = """ + lib.optionalString pkgs.stdenv.isLinux ''
               export AL_BROWSER=${pkgs.chromium}/bin/chromium
               export CHROME_BIN=$AL_BROWSER
             ''"""
+# The grok CLI release an image installs, and its sha256 per architecture. Both come from
+# https://x.ai/cli/grok-<version>-linux-<arch> and are raised together: a new version needs new sums.
+GROK_CLI_VERSION = "1.0.106"
+GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd",
+                   "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
+
+
+def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line that downloads the pinned grok CLI for this machine's architecture, checks its
+    sha256 and links it onto PATH. Non-fatal: an image without network or curl, an unknown
+    architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
+    download = f"{root}/bin/grok.download"
+    arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
+    return (f'(a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
+            f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
+            f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
+            f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
+            f"|| (rm -f {download}; echo 'al: the grok CLI was not installed in this image; "
+            f"the agent switch cannot use grok here')")
+
+
 AGENT_CLI_INSTALL = {
     "claude-code": "HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude "
                    "&& ln -sf /opt/claude/.local/bin/claude /usr/local/bin/claude",
     "codex": "npm install -g @openai/codex",
+    # non-fatal: an image without network or curl still builds, and the agent switch says why it cannot use grok
+    "grok": grok_install_line(GROK_CLI_VERSION, GROK_CLI_SHA256),
 }
+# a #:setup line that contains the marker already installs that CLI
+AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
+# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
+SANDBOX_CLIS = ("claude-code", "grok")
 
 
 def apt_guarded(packages: list[str], why: str) -> str:
@@ -1699,6 +1727,8 @@ if __name__ == "__main__":
                     lines += ["RUN apt-get update && apt-get install -y --no-install-recommends "
                               + " ".join(BROWSER_APT) + " && rm -rf /var/lib/apt/lists/*", BROWSER_ENV]
                 lines += [f"RUN {s}" for s in e["setup"]]
+                if e["agentInside"]:   # the claude CLI stays the layer's own #:setup line here
+                    lines += self.switch_cli_lines(e["id"])
                 if engine is not None:
                     lines.append("COPY al-engine/ /etc/containers/")
                 lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work", ""]
@@ -1778,8 +1808,8 @@ if __name__ == "__main__":
                 "- not reused: plain attributes set on the repository's shell derivation (inputsFrom carries only "
                 "its inputs and shellHook)", ""]
 
-    def agent_cli_lines(self, option_id: str) -> list[str]:
-        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option."""
+    def agent_kinds(self, option_id: str) -> list[str]:
+        """The agent kinds with an install line (AGENT_CLI_INSTALL) of the ADWs whose stack has this podman option."""
         agents = {a["id"]: a for a in self.ir["agents"]}
         kinds: list[str] = []
         for adw in self.ir["adws"]:
@@ -1788,7 +1818,27 @@ if __name__ == "__main__":
                     kind = agents.get(agent_id or "", {}).get("kind")
                     if kind in AGENT_CLI_INSTALL and kind not in kinds:
                         kinds.append(kind)
-        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in kinds]
+        return kinds
+
+    def setup_text(self, option_id: str) -> str:
+        """The #:setup lines of this podman option, joined (to see whether one already installs a CLI)."""
+        return "\n".join(s for o in self.ir["environments"] if o.get("id") == option_id and o.get("kind") == "podman"
+                         for s in o.get("setup") or [])
+
+    def agent_cli_lines(self, option_id: str) -> list[str]:
+        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option, except one
+        a #:setup line of the option already installs."""
+        setup = self.setup_text(option_id)
+        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id) if AGENT_CLI_MARK[k] not in setup]
+
+    def switch_cli_lines(self, option_id: str) -> list[str]:
+        """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent; none a #:setup line installs."""
+        if "claude-code" not in self.agent_kinds(option_id):
+            return []
+        setup = self.setup_text(option_id)
+        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
+                if k != "claude-code" and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.
@@ -1851,7 +1901,7 @@ if __name__ == "__main__":
             lines.append(apt_guarded(e["packages"], "#:packages"))
         lines += [f"ENV {key}={json.dumps(value)}" for key, value in container_env.items()]
         lines += [f"RUN {s}" for s in e["setup"]]
-        agent_lines = self.agent_cli_lines(e["id"]) if e["agentInside"] else []
+        agent_lines = (self.agent_cli_lines(e["id"]) + self.switch_cli_lines(e["id"])) if e["agentInside"] else []
         lines += agent_lines
         lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work",
                   "ENTRYPOINT []", "CMD []", ""]
@@ -2467,6 +2517,32 @@ def in_repo_notes(layer: Path, app: Path) -> list[str]:
             for xy, path in porcelain(app) if not (path == rel or path.startswith(rel + "/"))]
 
 
+def command_env_problems(ir: dict, app: Path) -> list[str]:
+    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
+    an `interpreter` that is not an accessible directory (absolute, or relative to the application
+    checkout), a `umask` that is not octal, a `workersMax` below 2."""
+    problems: list[str] = []
+    for cmd in (ir.get("codebase") or {}).get("commands") or []:
+        name = cmd.get("name", "?")
+        interpreter = str(cmd.get("interpreter") or "")
+        if interpreter:
+            directory = Path(interpreter) if os.path.isabs(interpreter) else Path(app) / interpreter
+            if not directory.is_dir() or not os.access(directory, os.X_OK):
+                problems.append(f"cmd {name}: #:interpreter {interpreter} does not exist or is not an executable directory")
+        umask = cmd.get("umask")
+        if umask not in (None, "") and not re.fullmatch(r"0?[0-7]{3}", str(umask)):
+            problems.append(f"cmd {name}: #:umask {umask} is not an octal umask like 022")
+        most = cmd.get("workersMax")
+        if most not in (None, 0):
+            try:
+                valid = int(most) >= 2
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                problems.append(f"cmd {name}: #:workers-max {most} is below 2 (0 turns ${{workers}} off)")
+    return problems
+
+
 def check_layer(layer: Path) -> list[str]:
     import yaml
     problems: list[str] = []
@@ -2521,6 +2597,7 @@ def check_layer(layer: Path) -> list[str]:
     if app.exists():
         adopted_problems, _notes = adopt_module().check(layer, app)
         problems += adopted_problems
+        problems += command_env_problems(ir, app)
     if not app.exists():
         problems.append(f"application checkout {app} not found")
     elif (ir.get("layer") or {}).get("kind") == "in-repo":
@@ -4593,8 +4670,9 @@ def main(argv: list[str] | None = None) -> int:
                        "replaces), each with its reason and next action; --view shows the running, landed or settled "
                        "runs, or all. Whether a handed-over run's work landed on its target branch is read from git, "
                        "never fetched; --forge also asks the layer's forge about pull requests. "
-                       "`prune --landed --older-than DAYS` removes the worktrees, containers and local branches of "
-                       "landed or settled runs that ended more than DAYS ago, and keeps their records.")
+                       "`prune --landed --older-than DAYS` removes the worktrees, containers, local branches and "
+                       "large directory copies under agents/<id>/scratch of landed or settled runs that ended more "
+                       "than DAYS ago (the scratch copies also of runs pruned earlier), and keeps their records.")
     p.add_argument("layer", type=Path)
     p.add_argument("action", nargs="?", choices=("prune",), help="prune: remove what finished runs leave behind")
     p.add_argument("--view", choices=("needs-you", "running", "landed", "settled", "all"), default="needs-you")
@@ -4618,7 +4696,9 @@ def main(argv: list[str] | None = None) -> int:
                        description="Write LAYER's run RUN a settlement: landed, superseded, abandoned or shipped, "
                        "with the run or commit that did it and a note. shipped: shipped to a pull request or a "
                        "branch, not merged yet (--by is the pull request's URL or the commit); `al runs` lists it "
-                       "as landed once git shows it. Nothing else of the run is touched. Exit 0 written, 2 bad "
+                       "as landed once git shows it. The run's worktree goes, and so do the large directory copies "
+                       "under agents/<id>/scratch (listed in scratch/REMOVED.json) unless --keep-scratch; nothing "
+                       "else of the run is touched. Exit 0 written, 2 bad "
                        "use, 3 refused (the run is running, --by names neither a run nor a commit, or --as landed for a "
                        "run that made no commits), 4 no such run.")
     p.add_argument("layer", type=Path)
@@ -4632,6 +4712,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--allow-no-commits", action="store_true",
                    help="settle as landed although the run made no commits of its own (a person's override; "
                         "recorded in the settlement)")
+    p.add_argument("--keep-scratch", action="store_true",
+                   help="keep the directory copies under agents/<id>/scratch (by default those over 100 MB, "
+                        "agents/settings/scratch.json maxDirMB, are removed)")
     p = sub.add_parser("integrate", help="bring a handed-over run onto its target branch with an agent: prepare, resolve, "
                        "checks, review, ship",
                        description="Bring LAYER's run RUN (a run id, or its branch) onto its target branch with an "

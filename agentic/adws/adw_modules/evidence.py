@@ -14,9 +14,17 @@ again. A gap that survives the first patch gets one different-approach patch wit
 attempt's diff (convergence.patch_request); one that survives that stops the run
 (`evidence:no-progress`). A gap that needs an environment, a declaration or a person stops at once.
 
+A row that narrows a check's command by flags alone (`-q -rA`, no test path, no `-k`/`-t`) names
+no test: run, it would be the whole suite, so it is proven by the check's own result (a pass, or a
+pass reused, on the same tree) and never runs the unselected command.
+
 A check pass the run carried forward as not affected (`carried` on its record) proves a row when
 none of the changed paths is a file the row names; a stale row whose check would be skipped again
-has its check run once in full in the step instead of a patch.
+has its check run once in the step instead of a patch, at the check's own depth (its selection for
+the whole change; full only when the run's depth is full).
+
+A command that hits its time limit in this step is run once more with the same limit (attempt 2);
+timing out again stops the run (`evidence:timeout`, party: operator), so no later row starts it again.
 
 Before the pack, a change under a protected path that no `edit:PATH` approval covers stops the run
 for an approver. The pack, the approvals and the round scope reach the reviewers through the
@@ -30,7 +38,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import affected, agents, approvals, artefacts, delivery, events, proofplan, skips, state as state_module
-from . import steps, storage, testing
+from . import steps, storage
 from .errors import LayerError, StepFailed
 
 STEP = "evidence"
@@ -38,6 +46,7 @@ ENV_WORDS = ("not installed", "not found", "no podman", "no chrome", "network", 
 STATES = ("proven", "missing", "failed", "stale", "skipped-only", "not-run", "files-missing")
 KIND_PARTY = {"needs-environment": "operator", "needs-declaration": "layer author", "needs-person": "approver"}
 MAX_PATCHES = 2
+TIMED_OUT = 124  # the exit code of a command that hit its time limit
 DIFF_MAX = 20_000
 CONTEXT_DIR = "review-context"
 
@@ -76,9 +85,35 @@ def _run_cmd(layer: Any, state: Any, stack: Any, cmd: dict[str, Any], *, label: 
     log_path = Path(layer.layer_dir) / "agents" / state.adw_id / "checks" / f"evidence-{safe}.log"
     log_path.parent.mkdir(parents=True, exist_ok=True)
     steps.run_logged(layer, state, stack, cmd, log_path, step=STEP, phase=STEP)
-    entry = next((e for e in reversed(getattr(state, "check_results", []) or [])
-                  if e.get("check") == name and e.get("phase") == STEP), {})
+    entry = _newest(state, name)
+    if entry.get("exit") == TIMED_OUT:
+        limit = int(cmd.get("timeout", 1800))
+        print(f"[adw {state.adw_id}] evidence: {name} timed out after {limit} s; running it once more with the same limit")
+        steps.run_logged(layer, state, stack, cmd, log_path.with_name(log_path.stem + ".2.log"), step=STEP,
+                         phase=STEP, attempt=2)
+        entry = _newest(state, name)
+        if entry.get("exit") == TIMED_OUT:
+            _timed_out_twice(layer, state, f"cmd {name}", limit, str(entry.get("log") or ""))
     return entry
+
+
+def _newest(state: Any, name: str) -> dict[str, Any]:
+    """The newest ledger entry of cmd `name` in this step."""
+    return next((e for e in reversed(getattr(state, "check_results", []) or [])
+                 if e.get("check") == name and e.get("phase") == STEP), {})
+
+
+def _timed_out_twice(layer: Any, state: Any, what: str, limit: int, log: str) -> None:
+    """Stop the run: a command timed out on its first run and on the one retry."""
+    _stop(layer, state, "timeout", "operator",
+          f"evidence:timeout: {what} timed out twice in the evidence step ({limit} s, then {limit} s); "
+          f"log {log}; party: operator")
+
+
+def _whole_suite(cmd: dict[str, Any]) -> bool:
+    """A narrowed command that names no test (flags only, no path, no -k/-t): it runs the whole suite."""
+    chosen = [str(token) for token in cmd.get("selection") or []]
+    return bool(chosen) and not proofplan._paths(chosen) and not any(token in ("-k", "-t") for token in chosen)
 
 
 def _artefact_relative(item: dict[str, Any]) -> str:
@@ -160,12 +195,14 @@ def _pack_row(layer: Any, state: Any, adw: dict[str, Any], stack: Any, row: dict
                            "reasons": [], "tests": {}, "files": [], "log": "", "state": "missing", "note": ""}
     log_text = ""
     narrowed = False
+    record = state.checks.get(str(check.get("name"))) if check is not None else None
+    whole = cmd is not None and _whole_suite(cmd)
     if cmd is None:
         out["note"] = "the command is no cmd or check of the layer"
-    elif check is not None and not cmd.get("selection"):
+    elif check is not None and (not cmd.get("selection") or (
+            whole and (record or {}).get("outcome") in (affected.PASSED, affected.REUSED))):
         name = str(check.get("name"))
         out["check"] = name
-        record = state.checks.get(name)
         carried, hits = _carried(record, row, current) if record else (None, [])
         if carried is not None and not hits:
             if record.get("outcome") == affected.NOT_AFFECTED:
@@ -204,6 +241,9 @@ def _pack_row(layer: Any, state: Any, adw: dict[str, Any], stack: Any, row: dict
             log_text = _read(layer, out["log"])
         if hits:
             out["note"] = f"a file this criterion names changed: {', '.join(hits)}"
+        if whole and not out["note"]:
+            depth = str(((record or {}).get("testing") or {}).get("depth", "") or "")
+            out["note"] = f"names no test: proven by check {name}'s own run" + (f" ({depth})" if depth else "")
     else:
         # a row narrowed to some tests is proven by its own run, whose log names them (-rA, -v)
         narrowed = bool(cmd.get("selection"))
@@ -419,9 +459,10 @@ def _patch(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], st
 
 def _force_stale(layer: Any, state: Any, adw: dict[str, Any], stack: Any, pack: dict[str, Any],
                  forced: set[str]) -> list[str]:
-    """Run the check of each stale row once in full, at most once per check in this step: the
-    patch path re-decides the check and would skip it again. A failure is not raised; it shows as
-    `failed` in the next pack. Returns the names it ran."""
+    """Run the check of each stale row once at its own depth, at most once per check in this step:
+    the patch path re-decides the check and would skip it again. A failure is not raised; it shows
+    as `failed` in the next pack. A timeout is retried once; timing out again stops the run
+    (`evidence:timeout`). Returns the names it ran."""
     ran: list[str] = []
     for row in pack.get("rows") or []:
         if row.get("state") != "stale":
@@ -431,10 +472,19 @@ def _force_stale(layer: Any, state: Any, adw: dict[str, Any], stack: Any, pack: 
             continue
         name = str(check.get("name"))
         forced.add(name)
-        print(f"[adw {state.adw_id}] evidence: check {name} is stale and would be skipped; running it once in full")
-        plan = testing.CheckPlan("full", "full", dict(layer.cmd(check["cmd"])), "forced: stale in evidence", None,
-                                 "tests", "")
-        steps.run_check(layer, state, check, stack, plan=plan)
+        plan = steps.plan_for(layer, state, stack, check, "gate")
+        if plan.depth == "full" and not plan.why:
+            plan.why = "forced: stale in evidence"
+        print(f"[adw {state.adw_id}] evidence: check {name} is stale and would be skipped; running it once "
+              f"({plan.depth})")
+        code = steps.run_check(layer, state, check, stack, plan=plan)
+        if code == TIMED_OUT:
+            limit = int(plan.command.get("timeout", 1800))
+            print(f"[adw {state.adw_id}] evidence: {name} timed out after {limit} s; running it once more with the "
+                  "same limit")
+            code = steps.run_check(layer, state, check, stack, plan=plan)
+            if code == TIMED_OUT:
+                _timed_out_twice(layer, state, f"check {name}", limit, str(state.checks[name]["log"]))
         ran.append(name)
     return ran
 
