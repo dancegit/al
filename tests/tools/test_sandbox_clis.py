@@ -140,6 +140,9 @@ def test_a_wrong_checksum_installs_no_grok(tmp_path, body):
     fake.mkdir()
     (fake / "curl").write_text(FAKE_CURL)
     (fake / "curl").chmod(0o755)
+    # the install line's guard also wants xz (pi needs it); a stand-in keeps the test off the host's apt
+    (fake / "xz").write_text("#!/bin/sh\nexit 0\n")
+    (fake / "xz").chmod(0o755)
     line = TOOL.grok_install_line("9.9.9", {arch: hashlib.sha256(b"good").hexdigest()},
                                   root=str(root), bin_dir=str(bin_dir))
     done = subprocess.run(["sh", "-c", line], capture_output=True, text=True,
