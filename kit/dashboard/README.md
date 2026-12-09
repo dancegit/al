@@ -310,6 +310,16 @@ is `null` for steps without the record, and it is shown as text, never markup. A
 to Grok after an Opus 5.5 limit has the string `ranOnFallback: "grok (opus usage limit)"` and its
 note reads "ran on fallback model grok (opus usage limit)".
 
+Every step that has an agent shows a neutral line `div.agent-used` on the step panel, above the
+fallback note: the agent, its kind and its model, from the `agent` key of `steps_detail[step]`
+(`{id, kind, model, from, chosen, text}`, built by `agent_view`; `null` for a step without an agent).
+A step the layer's agent switch sent to grok (the record's `agent_from`: `--agent`, `AL_AGENT` or
+`local setting`) has `chosen: true`, the class `agent-used chosen` and the text
+"agent grok (grok), model grok-4.7; the layer's chosen agent (local setting)"; its title names who
+chose it. The line is never a warning. A chosen agent has no fallback note, while a step that
+reached grok by the usage-limit fallback keeps "ran on fallback model grok (opus usage limit)" beside
+an agent line without `chosen`.
+
 A step whose agent is Claude Code shows a small note `div.bash-limit` on the step panel, e.g.
 "Bash limit: max 45 min, default 10 min (built-in default)": the longest one Bash call of the step's
 agent may run, the limit of a call that names none, and where each value came from. The sources are
@@ -358,7 +368,7 @@ chat. Keys: `j`/`k` move through runs, nodes or transcript events, `Enter` opens
 ## What it reads, and how
 
 Everything comes from files the runtime already writes. The dashboard itself writes
-agents/settings/models.json (the Models panel), agents/settings/testing.json (the Testing panel),
+agents/settings/models.json and agents/settings/agent.json (the Models panel), agents/settings/testing.json (the Testing panel),
 agents/settings/review.json (the "Ship without review" card),
 agents/settings/assign.json (the Automatic switch of Needs you),
 agents/<id>/testing-request.json ("Full before it ships") and, for the actions, its jobs directory; starting
@@ -381,6 +391,7 @@ holds gets `state.json` set to failed at its step, and a `run.end` event is appe
 | `agents/subscription-usage.json` | the Now view's "Subscription usage" panel: the billing mode and the latest report per usage window, written by the runtime after each agent call. Read-only, polled like the run files; a change is pushed to the page. Missing = "no data yet"; anything unreadable or of the wrong type is ignored, and its content is shown as text |
 | `agents/hosts.json` | the Now view's "Hosts" panel, for a layer whose IR has a `placement`: the scheduler's last survey (`at`, per host its runs, limit, CPUs, load, memory, disk, image and logins, or `silent` with the reason; `pending` starts), merged with the declared hosts in their order and the layer's running runs per host (a run counts on its host while `state.json` `remote.phase` is `remote`, else at home). Read-only, polled like the run files; a change is pushed to the page. Missing or without a readable `at` = "no survey yet"; a host the survey does not name = "not surveyed yet"; every value is shown as text |
 | `agents/settings/models.json` | the Now view's "Models" panel: the layer's local model setting (`{"models": {TIER: MODEL_ID}, "version": 1}`, never committed), the same file `al models LAYER --set TIER=ID` writes. With the IR's agent tiers it gives each tier's model and its source (`local setting`, `layer`, `built-in default`). Polled like the usage file; a change is pushed to the page. An unreadable file is shown as an error and not used. Also the one file the dashboard writes (see Safety) |
+| `agents/settings/agent.json` | the Models panel's `agent` row: which CLI runs the layer's `claude-code` agent steps (`{"agent": "grok", "version": 1}`, never committed; no file means claude-code), the same file the runtime reads when a run starts (`--agent` and `AL_AGENT` win over it). When it is `grok`, each tier row also shows `→ MODEL`, the grok model a call of that tier uses. Written by the panel after a confirmation (see Safety) |
 | `agents/settings/testing.json` | the Testing panel's level: the layer's local testing setting (`{"version": 1, "level": "light\|standard\|heavy"}`, never committed), the file `al testing LAYER --set LEVEL` writes; read and written by `read_testing_setting` / `write_testing_setting`, mirrors of the runtime's `testing.read_setting` / `write_setting`. An unreadable file is shown as an error and not used |
 | `agents/settings/review.json` | the "Ship without review" card's override: the layer's local ship-without-review limit per auto review option (`{"version": 1, "maxDiffLines": {ID: N}, "set": {ID: {"who", "via", "at"}}}`, N from 1 to 50000, `set` optional, never committed), the file `al review LAYER --set ID=N` writes; read and written by `read_review_setting` / `write_review_setting`, mirrors of the runtime's `reviewpolicy.read_setting` / `write_setting` (the same bytes for the same arguments). An unreadable file is shown as an error and not used. Polled like the other settings |
 | `adws/adw_modules/review.py` | the layer's gate, read only for one line: `READS_LOCAL_LIMIT = True` says the gate applies the local limit. Without it (a layer generated before the setting existed) the card writes nothing and shows an override that is there anyway as "not read by this layer's gate" |
@@ -823,6 +834,15 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   tier; a non-empty id without whitespace or control characters; an unknown id gets a note), and the
   file is replaced atomically (temporary file, `fsync`, rename). `--read-only`
   (`al dashboard --read-only`) turns the write off; the panel then says so.
+- **The agent switch.** `POST /api/models` `{"layer", "agent": "claude-code"|"grok", "confirm": true}`
+  sets which CLI runs the layer's `claude-code` agent steps in runs started from now on
+  (`agents/settings/agent.json`; `claude-code` removes the file). The Models panel's `agent` row asks
+  first ("Run LAYER's agent steps on grok?", button Switch) and sends `"confirm": true` only after a
+  yes. It answers 400 for any other key or agent (`agent is one of claude-code, grok`), 404 for an
+  unknown layer, 409 when agents/settings is not writable, 409 `confirm required: …` without
+  `"confirm": true` (nothing is written), and 200
+  `{"ok": true, "note": "saved; agent steps of runs started from now on use grok", "models": …}`. It
+  passes the same write guards as the model setting (`X-AL-Dashboard`, origin, token, `--read-only`).
 - **Summaries.** `GET /api/summaries?layer=KEY&run=ID[&path=REL]` answers, for the run's listed documents
   and each step's main artefact, the cached summary (`line`, `summary`, `truncated`, `model`, all text),
   `pending`, a `failed` or `off` note, or `none`; it never waits for a model. It starts at most one

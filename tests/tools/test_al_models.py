@@ -131,6 +131,22 @@ def test_cli_and_dashboard_rules_are_the_same(tmp_path) -> None:
     assert models.render_settings(mapping) == dash.render_settings(mapping)
     one, two = models.write_settings(tmp_path / "a", mapping), dash.write_settings(tmp_path / "b", mapping)
     assert one.read_bytes() == two.read_bytes()
+    # the layer's agent switch (agents/settings/agent.json)
+    assert models.AGENT_CHOICES == dash.AGENT_CHOICES
+    assert models.AGENT_FILE.as_posix() == dash.AGENT_FILE
+    assert models.GROK_TIERS == dash.GROK_TIERS
+    assert models.render_agent("grok") == dash.render_agent("grok")
+    one, two = models.write_agent(tmp_path / "c", "grok"), dash.write_agent(tmp_path / "d", "grok")
+    assert one.read_bytes() == two.read_bytes()
+    assert models.read_agent(tmp_path / "c") == dash.read_agent(tmp_path / "c") == "grok"
+    assert models.read_agent(tmp_path / "d") == dash.read_agent(tmp_path / "d") == "grok"
+    models.write_agent(tmp_path / "c", "claude-code")
+    dash.write_agent(tmp_path / "d", "claude-code")
+    assert not one.exists() and not two.exists()
+    for where in ("c", "d"):
+        assert models.read_agent(tmp_path / where) == dash.read_agent(tmp_path / where) == "claude-code"
+    for model in ["grok-4.7", "grok-x", "claude-opus-5-5", "", "glm-5.2"]:
+        assert models.is_grok_model(model) == dash.is_grok_model(model)
 
 
 def test_al_dashboard_read_only_is_passed_on(tmp_path) -> None:

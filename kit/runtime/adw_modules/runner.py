@@ -83,6 +83,9 @@ models and spending, for this run only (the layer file is not changed):
                          Environment: AL_MODELS="heavy=claude-fable-5-2,base=claude-opus-5-5"
   --max-cost USD         stop the run (and hand it to a person) once its agent calls cost more than
                          USD; replaces the layer's #:run-usd. Environment: AL_MAX_COST=USD
+  --agent claude-code|grok  run this run's claude-code agent steps on the claude or the grok CLI.
+                         Environment: AL_AGENT=grok; else the layer's local setting
+                         (agents/settings/agent.json, the dashboard's Models panel), else claude-code
   Flags win over the environment variables. Triggers and `al improve` pass the variables on.
 
 which tier an agent step runs on (first match wins):
@@ -149,6 +152,9 @@ def _parser(adw: str) -> argparse.ArgumentParser:
     parser.add_argument("--model-set", metavar="TIER", help="every agent step of this run uses TIER (see below)")
     parser.add_argument("--model", action="append", default=[], metavar="TIER=MODEL_ID",
                         help="use MODEL_ID for tier TIER in this run (repeatable)")
+    parser.add_argument("--agent", choices=models.AGENT_CHOICES,
+                        help="run this run's claude-code agent steps on this CLI (default: the layer's local "
+                             "setting, else claude-code)")
     parser.add_argument("--max-cost", metavar="USD", help="run spending limit in US dollars for this run")
     parser.add_argument("--notify", action="store_true", help="send the layer's notifications even in a --dry-run")
     parser.add_argument("--replaces", metavar="OLD", help="this run starts run OLD (8 hex chars) again; OLD then "
@@ -698,6 +704,8 @@ def _overrides_text(over: dict[str, Any]) -> str:
         parts.append(",".join(f"{k}={v}" for k, v in over["models"].items()))
     if over.get("max_cost"):
         parts.append(f"max cost ${float(over['max_cost']):.2f}")
+    if over.get("agent"):
+        parts.append(f"agent {over['agent']}")
     return "; ".join(parts)
 
 
@@ -886,18 +894,21 @@ def _main(adw: str, layer_dir: Path, argv: list[str] | None, definition: dict[st
         if synthetic is not None:
             layer.ir["adws"] = [*layer.ir.get("adws", []), synthetic]
         definition = layer.validate_adw(adw)
-        recompute = not args.resume or bool(args.model_set or args.model or args.max_cost or any(
-            os.environ.get(k) for k in (models.ENV_TIER, models.ENV_MODELS, models.ENV_MAX_COST)))
+        recompute = not args.resume or bool(args.model_set or args.model or args.max_cost or args.agent or any(
+            os.environ.get(k) for k in (models.ENV_TIER, models.ENV_MODELS, models.ENV_MAX_COST, models.ENV_AGENT)))
         settings: dict[str, str] = {}
-        if recompute:  # a plain resume keeps the models its run started with
+        agent_setting = ""
+        if recompute:  # a plain resume keeps the models (and the agent) its run started with
             try:
                 settings, notes = models.local_settings(layer)
+                agent_setting = models.read_agent(layer.layer_dir)
             except LayerError as exc:
                 raise UsageError(str(exc)) from exc
             for note in notes:
                 print(f"adw_{adw}: note: {note}", file=sys.stderr)
         try:
-            over = models.overrides(args.model_set, args.model, args.max_cost, settings=settings)
+            over = models.overrides(args.model_set, args.model, args.max_cost, settings=settings,
+                                    agent=args.agent, agent_setting=agent_setting)
         except ValueError as exc:
             raise UsageError(str(exc)) from exc
         try:

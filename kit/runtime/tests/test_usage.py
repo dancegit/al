@@ -345,7 +345,7 @@ def test_the_summary_and_state_label_dollars_api_equivalent_for_subscription_cal
     _mock(layer_dir, "plan", cost=0.5)
     _mock(layer_dir, "build", files={"feature.txt": "x\n"})
     assert main("demo", layer_dir, ["x", "--adw-id", "5ab5c004"]) == 0
-    assert "cost:      $0.50; reports no cost, counted as $0: mock (mock)\n" in capsys.readouterr().out
+    assert "cost:      $0.50; cost unknown (reports no cost, not counted against the limits): mock (mock)\n" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------ a refused call
