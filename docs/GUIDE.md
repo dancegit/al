@@ -1658,9 +1658,9 @@ switch and the limit fallback never disagree:
 
 Sandbox: the agent-inside image of a workflow with a `claude-code` agent installs the grok CLI
 too: release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
-architecture (`al gen` writes the line into `env/Containerfile`; it does not fail the build when the
-download or the check fails, and then keeps no grok). A `#:setup` line that contains `x.ai/cli/`
-replaces it. When grok is
+architecture (`al gen` writes the line into `env/Containerfile` from `tools/al` `CLI_PINS`; a failed
+download, a wrong sha256 or a wrong `grok --version` fails the image build with an `al:` error, see
+*Pinned agent CLIs*). A `#:setup` line that contains `x.ai/cli/` replaces it. When grok is
 chosen but the CLI is not where the call runs, the step fails with a clear error ("the grok CLI is
 not available …: install it …, or set the agent back to claude-code"); a sandboxed agent is never
 moved to the host. Flags the installed CLI does not list in `grok --help` (`--add-dir`,
