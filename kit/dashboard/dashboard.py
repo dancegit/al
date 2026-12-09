@@ -9169,6 +9169,10 @@ class Summaries:
         with self.lock:
             if key in self.pending:
                 return {"state": "pending"}, False
+            # the worker may have written the record and left `pending` since the read above: read again
+            cached = read_summary(layer, run_id, sha)
+            if cached is not None:
+                return {"state": "ready", **cached}, False
             failed = self.failed.get(key)
             if failed and time.monotonic() - failed[0] < SUMMARY_RETRY:
                 return {"state": "failed", "note": f"no summary: {failed[1]}"}, False
@@ -10065,6 +10069,11 @@ class Jobs:
         verdict = job_liveness(job, now)
         if verdict and verdict["died"]:
             directory = self.dir(str(job.get("id") or ""))
+            # a runner records how it ended before it exits: read again now it is gone, or a job that has
+            # just passed is overwritten as interrupted from the copy read while it still ran
+            fresh = read_json(directory / "job.json") if directory else None
+            if isinstance(fresh, dict) and fresh.get("status") != "running":
+                return fresh
             job = {**job, "status": "interrupted", "ended": utc_stamp(now),
                    "reason": "its runner is gone (the machine restarted or the process was killed)",
                    "steps": [{**s, "status": "interrupted" if s.get("status") == "running" else s.get("status")}
