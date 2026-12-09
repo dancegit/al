@@ -50,6 +50,9 @@ TOOLS: dict[str, Tool] = {
     "git": Tool("git", "AL_GIT", "git", "install git"),
     "claude": Tool("claude", "AL_CLAUDE", "the Claude Code agent CLI", "install Claude Code (https://claude.com/claude-code)"),
     "codex": Tool("codex", "AL_CODEX", "the Codex agent CLI", "install the Codex CLI (https://github.com/openai/codex)"),
+    "grok": Tool("grok", "AL_GROK", "the Grok agent CLI", "install the grok CLI and log in (or set XAI_API_KEY)"),
+    "pi": Tool("pi", "AL_PI", "the pi coding agent CLI (a local model such as Qwen4)",
+               "install pi (npm i -g @earendil-works/pi-coding-agent) and configure a model provider"),
     "podman": Tool("podman", "AL_PODMAN", "podman, which runs a layer's sandboxed environments", "install podman (https://podman.io)"),
 }
 
@@ -58,7 +61,7 @@ USER_FOLDERS = ("~/.nix-profile/bin", "~/.local/state/nix/profile/bin", "/etc/pr
                 "/opt/racket/bin")
 
 # agent kind (--agent, an (agent …) clause) → the program it runs; None: runs nothing
-AGENT_BINS: dict[str, str | None] = {"claude-code": "claude", "codex": "codex", "mock": None}
+AGENT_BINS: dict[str, str | None] = {"claude-code": "claude", "codex": "codex", "pi": "pi", "grok": "grok", "mock": None}
 
 # subcommand → the tools it runs (the agent's program is added by the caller, from --agent or the layer)
 NEEDS: dict[str, tuple[str, ...]] = {

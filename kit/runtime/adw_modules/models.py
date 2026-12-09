@@ -23,7 +23,9 @@ Which agent runs a claude-code agent's calls: `--agent` > `AL_AGENT` > local set
 (`agents/settings/agent.json`, read when a run starts) > the layer's declaration (claude-code).
 `grok` sends every call of a claude-code agent to the grok agent (`grok_agent`: the layer's declared
 `grok` agent, else a built-in agent that runs the `grok` CLI), on the grok model of the tier asked for
-(`grok_choice`). `route` decides, per call, the agent, its kind, the tier and the model; `after_limit`
+(`grok_choice`). `pi` sends them to the pi agent (`pi_agent`: the layer's declared `pi` agent, else a
+built-in agent that runs the `pi` CLI on PI_TIERS, a local Qwen4 by default), on `pi_choice`'s model.
+`route` decides, per call, the agent, its kind, the tier and the model; `after_limit`
 is the later hop of the same resolver: what a call refused at a usage limit is retried on, or nothing.
 
 A layer compiled before tiers existed has `modelBase` / `modelHeavy` on its agents; those are read
@@ -55,12 +57,17 @@ KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "cla
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 ENV_AGENT = "AL_AGENT"
-AGENT_CHOICES = ("claude-code", "grok")
+AGENT_CHOICES = ("claude-code", "grok", "pi")
 AGENT_FILE = Path("agents") / "settings" / "agent.json"   # the layer's local agent setting, never committed
 AGENT_SOURCES = ("--agent", ENV_AGENT, "local setting")
 GROK_AGENT = "grok"
 # the one grok model table: the built-in tiers of the grok agent, for the switch and the limit fallback
 GROK_TIERS = {"base": "grok-4.7-build-fast", "heavy": "grok-4.7"}
+PI_AGENT = "pi"
+# the pi agent (the `pi` coding agent CLI): a "provider/model" id of pi's own model registry; the defaults run
+# a local Qwen4 on llama.cpp (provider `qwen4-local`). AL_PI_MODEL overrides every tier of a run.
+PI_TIERS = {"base": "qwen4-local/qwen4-35b-a3b", "heavy": "qwen4-local/qwen4-35b-a3b"}
+PI_ENV_MODEL = "AL_PI_MODEL"
 MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no whitespace, no control characters
 # The model an agent call is retried on, once, when the CLI refuses the call at a usage or rate limit
 # of the model it was routed to (see agents.run_prompt). A fallback is never below Opus 5.5: the
@@ -483,6 +490,48 @@ def grok_choice(agent: Mapping[str, Any], tier: str, tier_from: str, over: Mappi
     return Choice(tier, tier_from, model, model_from, spec.get("effort") or "default")
 
 
+def pi_agent(layer: Any, like: Mapping[str, Any]) -> dict[str, Any]:
+    """The pi agent: the layer's declared agent with the id `pi` (kind "pi"), else a built-in agent of
+    kind `pi` that runs the `pi` CLI on PI_TIERS, with the limits of `like` (the agent it stands in for)."""
+    try:
+        declared = layer.option("agents", PI_AGENT)
+        if str(declared.get("kind") or "") == "pi":
+            return declared
+    except LayerError:
+        pass
+    return {"id": PI_AGENT, "kind": "pi", "status": like.get("status", "stable"),
+            "models": [{"tier": t, "model": m, "effort": "default"} for t, m in PI_TIERS.items()],
+            "timeout": like["timeout"], "permissionMode": like.get("permissionMode") or "acceptEdits",
+            "maxTurns": like.get("maxTurns") or 600, "safeMode": bool(like.get("safeMode"))}
+
+
+def is_pi_model(model: Any) -> bool:
+    """A pi model id names pi's provider: `provider/model` (e.g. qwen4-local/qwen4-35b-a3b)."""
+    return isinstance(model, str) and "/" in model and not model.startswith("/")
+
+
+def pi_choice(agent: Mapping[str, Any], tier: str, tier_from: str, over: Mapping[str, Any] | None) -> Choice:
+    """The pi model of a call that asks for `tier`: AL_PI_MODEL, else a `provider/model` id from
+    --model, AL_MODELS or the local setting for that tier, else the pi agent's own tier (its strongest
+    when it has not that one). A Claude or grok override is ignored for a pi call."""
+    over = over or {}
+    if over.get("tier"):
+        tier, tier_from = str(over["tier"]), "override"
+    asked = tier
+    tiers = agent_tiers(agent) or {}
+    if not (tiers.get(tier) or {}).get("model"):
+        tier = strongest_tier(agent) or tier
+    spec = tiers.get(tier) or {"model": "", "effort": "default"}
+    model, model_from = spec["model"], "agent"
+    remap = over.get("models") or {}
+    if is_pi_model(remap.get(asked)):
+        local = (over.get("models_from") or {}).get(asked) == "local setting"
+        model, model_from = str(remap[asked]), "local" if local else "override"
+    if os.environ.get(PI_ENV_MODEL):
+        model, model_from = os.environ[PI_ENV_MODEL], "override"
+    return Choice(tier, tier_from, model, model_from, spec.get("effort") or "default")
+
+
 @dataclass
 class Route:
     """Which agent an agent call runs on, of which kind, on which tier and model, and why."""
@@ -518,6 +567,10 @@ def route(layer: Any, declared: dict[str, Any], tier: str, tier_from: str, over:
     if declared.get("kind") == "claude-code" and (over or {}).get("agent") == GROK_AGENT:
         target = grok_agent(layer, declared)
         return Route(target, str(target["kind"]), grok_choice(target, tier, tier_from, over),
+                     str(((over or {}).get("from") or {}).get("agent") or "local setting"), None)
+    if declared.get("kind") == "claude-code" and (over or {}).get("agent") == PI_AGENT:
+        target = pi_agent(layer, declared)
+        return Route(target, str(target["kind"]), pi_choice(target, tier, tier_from, over),
                      str(((over or {}).get("from") or {}).get("agent") or "local setting"), None)
     choice = choose(declared, tier, tier_from, over)
     kind = str(declared["kind"])

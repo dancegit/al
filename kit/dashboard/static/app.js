@@ -844,7 +844,7 @@
     {
       const current = m.agent || "claude-code";
       const select = h("select", { "aria-label": "agent CLI", disabled: !m.writable },
-        (m.agents || ["claude-code", "grok"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
+        (m.agents || ["claude-code", "grok", "pi"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
       const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
       apply.addEventListener("click", async () => {
         const value = select.value;
@@ -852,7 +852,9 @@
         const yes = await confirmDialog(`Run ${layer.name || layer.key}'s agent steps on ${value}?`,
           value === "grok"
             ? "Runs started from now on run every claude-code agent step on the grok CLI. Runs in flight keep theirs. The usage-limit fallback is unchanged."
-            : "Runs started from now on use the claude CLI again.",
+            : value === "pi"
+              ? "Runs started from now on run every claude-code agent step on the pi CLI (a local model such as Qwen4 by default, started on demand). pi runs on the host: environments that put the agent in a container refuse it. Runs in flight keep theirs."
+              : "Runs started from now on use the claude CLI again.",
           "Switch");
         if (yes) await send({ agent: value, confirm: true }, apply);
       });
@@ -880,6 +882,7 @@
         h("span", { class: "tier", text: t.tier }),
         h("span", { class: "current mono", text: t.model || "?" }),
         t.grok ? h("span", { class: "grok-model mono", title: "the model a grok call of this tier uses", text: `→ ${t.grok}` }) : null,
+        t.pi ? h("span", { class: "grok-model mono", title: "the model a pi call of this tier uses", text: `→ ${t.pi}` }) : null,
         h("span", { class: "source", text: t.source || "unknown" }),
         h("span", { class: "controls" }, select, input, apply, reset)));
     }
@@ -5419,6 +5422,10 @@
     const choicesPart = h("div", { hidden: true }, h("h4", { text: "Detected choices" }),
       h("div", { class: "dim", text: "what al author will declare, each with the fact that supports it; change any before you confirm" }), choicesSlot);
     let form = null;
+    // create, adopt, reauthor: which agent CLI runs scout and author (claude-code, pi on a local model, grok)
+    const AGENT_NOTE = { "claude-code": "Claude Code (claude CLI)", pi: "pi — a local model (Qwen4 by default)", grok: "grok CLI" };
+    const agentSelect = preview.author_agents ? h("select", { "aria-label": "author agent", "data-role": "author-agent" },
+      preview.author_agents.map((id) => h("option", { value: id, text: AGENT_NOTE[id] || id, selected: id === preview.author_agent }))) : null;
     const confirm = h("button", { type: "button", class: "btn primary", "data-role": "confirm", text: "Confirm", disabled: !!preview.job });
     const cancel = h("button", { type: "button", class: "btn", "data-role": "cancel", text: "Cancel", onclick: close });
     confirm.addEventListener("click", async () => {
@@ -5428,6 +5435,7 @@
         if (preview.placement) body.placement = preview.placement.name;   // the one that was previewed
         const changed = form ? form.changed() : {};
         if (Object.keys(changed).length) body.choices = changed;
+        if (agentSelect && agentSelect.value !== preview.author_agent) body.agent = agentSelect.value;
         const answer = await api.post("/api/action", body);
         close();
         done(answer.job);
@@ -5443,6 +5451,8 @@
       preview.placement ? h("div", { class: "placement-line", "data-role": "placement" }, "placement: ",
         h("strong", { text: PLACEMENT_LABEL[preview.placement.name] || preview.placement.name }), " → ",
         h("span", { class: "mono", text: preview.placement.path })) : null,
+      agentSelect ? h("div", { class: "agent-line", "data-role": "agent" }, "agent: ", agentSelect,
+        h("span", { class: "dim", text: " — runs scout and author; the commands below show the default" })) : null,
       h("h4", { text: "It runs" }), h("div", { class: "commands" }, preview.commands.map((line) => h("code", { class: "cmd", text: line }))),
       typed.request ? h("div", { class: "typed-request", "data-role": "typed-request" }, "request: ", h("q", { text: typed.request })) : null,
       typed.snapshot ? h("div", { class: "typed-snapshot", "data-role": "typed-snapshot" }, "snapshot: ", h("span", { class: "mono", text: typed.snapshot })) : null,
