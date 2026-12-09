@@ -1230,13 +1230,43 @@ GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df53
                    "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
 
 
+# curl (and its certificates) for the downloads of the agent CLIs: a slim base image has neither
+ENSURE_CURL = ("(command -v curl >/dev/null || (apt-get update && apt-get install -y --no-install-recommends curl "
+               "ca-certificates xz-utils && rm -rf /var/lib/apt/lists/*))")
+# The pi coding agent CLI (a local model such as Qwen4 through the agent switch) and the Node.js it needs
+# (pi needs node >= 22.19; Debian stable has 20). Node comes from https://nodejs.org/dist/<version>/, checked
+# against its SHASUMS256.txt; the version and the sums are raised together.
+PI_CLI_VERSION = "1.8.0"
+PI_NODE_VERSION = "v22.24.0"
+PI_NODE_SHA256 = {"x64": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+                  "arm64": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"}
+
+
+def pi_install_line(version: str, node: str, sums: dict[str, str], bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line: Node.js `node` (pinned, sha256-checked) unless a node >= 22 is there, then
+    `npm install -g @earendil-works/pi-coding-agent@version` into /opt/pi, linked onto PATH. Non-fatal
+    like grok's: an image without network still builds, and the agent switch says it cannot use pi."""
+    arches = " ".join(f"{arch}) n={name} s={digest};;" for arch, name, digest in
+                      (("x86_64", "x64", sums["x64"]), ("aarch64", "arm64", sums["arm64"])))
+    node_ok = "node -e 'process.exit(+process.versions.node.split(\".\")[0] < 22)' 2>/dev/null"
+    return (f"({ENSURE_CURL} && ({node_ok} || (a=$(uname -m) && case \"$a\" in {arches} *) exit 1;; esac "
+            f"&& curl -fsSL -o /tmp/node.tar.xz \"https://nodejs.org/dist/{node}/node-{node}-linux-$n.tar.xz\" "
+            f"&& echo \"$s  /tmp/node.tar.xz\" | sha256sum -c - && mkdir -p /opt/node "
+            f"&& tar -xJf /tmp/node.tar.xz -C /opt/node --strip-components=1 && rm -f /tmp/node.tar.xz "
+            f"&& ln -sfn /opt/node/bin/node {bin_dir}/node && ln -sfn /opt/node/bin/npm {bin_dir}/npm)) "
+            f"&& npm install -g --prefix /opt/pi @earendil-works/pi-coding-agent@{version} "
+            f"&& ln -sfn /opt/pi/bin/pi {bin_dir}/pi) "
+            f"|| (rm -f /tmp/node.tar.xz; echo 'al: the pi CLI was not installed in this image; "
+            f"the agent switch cannot use pi here')")
+
+
 def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
     """One shell line that downloads the pinned grok CLI for this machine's architecture, checks its
     sha256 and links it onto PATH. Non-fatal: an image without network or curl, an unknown
     architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
     download = f"{root}/bin/grok.download"
     arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
-    return (f'(a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
+    return (f'({ENSURE_CURL} && a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
             f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
             f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
             f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
@@ -1250,11 +1280,14 @@ AGENT_CLI_INSTALL = {
     "codex": "npm install -g @openai/codex",
     # non-fatal: an image without network or curl still builds, and the agent switch says why it cannot use grok
     "grok": grok_install_line(GROK_CLI_VERSION, GROK_CLI_SHA256),
+    # non-fatal as well: node (pinned) + the pi CLI; pi talks to the model server the host runs
+    "pi": pi_install_line(PI_CLI_VERSION, PI_NODE_VERSION, PI_NODE_SHA256),
 }
 # a #:setup line that contains the marker already installs that CLI
-AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
+AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/",
+                  "pi": "@earendil-works/pi-coding-agent"}
 # the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
-SANDBOX_CLIS = ("claude-code", "grok")
+SANDBOX_CLIS = ("claude-code", "grok", "pi")
 
 
 def apt_guarded(packages: list[str], why: str) -> str:

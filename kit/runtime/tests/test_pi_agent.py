@@ -79,12 +79,42 @@ def test_pi_argv_runs_the_translator_with_a_prompt_file(tmp_path, monkeypatch):
     assert "--isolated" in argv and argv[argv.index("--thinking") + 1] == "low"
 
 
-def test_require_pi_refuses_a_container_agent_and_a_missing_cli(monkeypatch):
-    with pytest.raises(StepFailed, match="inside a container"):
-        agents.require_pi(SimpleNamespace(agent_inside=True), "build", "--agent")
+def test_require_pi_checks_the_container_or_the_host(monkeypatch):
+    missing = SimpleNamespace(agent_inside=True, wrap_agent=lambda argv: ["false"])
+    with pytest.raises(StepFailed, match="not in the run's container"):
+        agents.require_pi(missing, "build", "--agent")
+    agents.require_pi(SimpleNamespace(agent_inside=True, wrap_agent=lambda argv: ["true"]), "build", "--agent")
     monkeypatch.setenv("AL_PI_PROGRAM", "definitely-not-a-pi-binary")
     with pytest.raises(StepFailed, match="not installed"):
         agents.require_pi(SimpleNamespace(agent_inside=False), "build", "--agent")
+
+
+def test_local_ports_reads_loopback_providers(tmp_path):
+    models_file = tmp_path / "models.json"
+    models_file.write_text(json.dumps({"providers": {
+        "qwen": {"baseUrl": "http://127.0.0.1:8080/v1"}, "ollama": {"baseUrl": "http://localhost:11434/v1"},
+        "cloud": {"baseUrl": "https://api.example.com/v1"}}}))
+    assert pi_stream.local_ports(models_file) == [8080, 11434]
+    assert pi_stream.local_ports(tmp_path / "missing.json") == []
+
+
+def test_wrapped_pi_argv_runs_inside(tmp_path):
+    import argparse
+    args = argparse.Namespace(model="qwen4-local/x", thinking="low", tools="", isolated=False, extra=[])
+    argv = pi_stream.pi_argv(args, ["podman", "exec", "-i", "c1", "env", "pi"])
+    assert argv[:6] == ["podman", "exec", "-i", "c1", "env", "pi"] and argv[6:9] == ["--mode", "json", "-p"]
+
+
+def test_switched_run_records_the_pi_models(monkeypatch):
+    monkeypatch.delenv(models.PI_ENV_MODEL, raising=False)
+
+    class Layer(_Layer):
+        def option(self, kind, ident):
+            if kind == "agents" and ident == "claude":
+                return dict(CLAUDE_AGENT)
+            return super().option(kind, ident)
+    tiers = models.resolve_tiers(Layer(), "claude", {"agent": "pi", "from": {"agent": "local setting"}})
+    assert tiers["base"]["model"] == models.PI_TIERS["base"] and tiers["base"]["source"].startswith("agent switch (pi")
 
 
 def test_local_server_check_ignores_other_providers(monkeypatch):

@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any, Iterable, Iterator
@@ -166,8 +167,25 @@ def ensure_local_server(model: str, say=lambda s: None) -> None:
         time.sleep(2)
 
 
-def pi_argv(args: argparse.Namespace, program: str) -> list[str]:
-    argv = [program, "--mode", "json", "-p", "--no-session"]
+def local_ports(models_file: Path | None = None) -> list[int]:
+    """The ports of pi providers whose baseUrl is this machine's loopback (e.g. a llama.cpp server on
+    127.0.0.1:8080): an agent container forwards them to the host so pi inside it reaches the model."""
+    path = models_file or Path.home() / ".pi" / "agent" / "models.json"
+    try:
+        providers = (json.loads(path.read_text(encoding="utf-8")) or {}).get("providers") or {}
+    except (OSError, ValueError):
+        return []
+    ports: list[int] = []
+    for provider in providers.values():
+        url = urllib.parse.urlsplit(str((provider or {}).get("baseUrl") or ""))
+        if url.hostname in ("127.0.0.1", "localhost") and url.port and url.port not in ports:
+            ports.append(url.port)
+    return ports
+
+
+def pi_argv(args: argparse.Namespace, program: str | list[str]) -> list[str]:
+    prefix = list(program) if isinstance(program, list) else [program]
+    argv = [*prefix, "--mode", "json", "-p", "--no-session"]
     if args.model:
         argv += ["--model", args.model]
     if args.thinking:
@@ -189,10 +207,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--tools", default="")
     parser.add_argument("--isolated", action="store_true")
     parser.add_argument("--pi", default=os.environ.get("AL_PI_PROGRAM", "pi"))
+    parser.add_argument("--pi-argv", default="", help="a JSON list that runs pi (e.g. podman exec … pi) instead of --pi")
     parser.add_argument("extra", nargs="*")
     args = parser.parse_args(argv)
-    program = shutil.which(args.pi) or args.pi
-    if not shutil.which(program):
+    wrapped = json.loads(args.pi_argv) if args.pi_argv else None
+    program = wrapped or (shutil.which(args.pi) or args.pi)
+    if wrapped is None and not shutil.which(program):
         print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                           "result": f"the pi CLI ({args.pi}) is not installed or not on PATH", "num_turns": 0}),
               flush=True)
@@ -205,7 +225,7 @@ def main(argv: list[str] | None = None) -> int:
     cwd = args.cwd or os.getcwd()
     # the prompt is the last argument (pi has no prompt file flag); `--` ends option parsing so a
     # template's `---` front matter or a leading dash is never read as an option
-    proc = subprocess.Popen([*pi_argv(args, program), "--", prompt], cwd=cwd, stdin=subprocess.DEVNULL,
+    proc = subprocess.Popen([*pi_argv(args, program), "--", prompt], cwd=cwd if wrapped is None else None, stdin=subprocess.DEVNULL,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     t = Translator(args.model)
     assert proc.stdout is not None and proc.stderr is not None

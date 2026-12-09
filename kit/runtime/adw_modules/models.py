@@ -413,6 +413,16 @@ def resolve_tiers(layer: Any, agent_id: str, over: Mapping[str, Any]) -> dict[st
         return {}
     remap, sources = over.get("models") or {}, over.get("models_from") or {}
     out: dict[str, dict[str, str]] = {}
+    switched = over.get("agent") if str(agent.get("kind") or "") == "claude-code" else None
+    if switched in (GROK_AGENT, PI_AGENT):
+        # the run's agent switch sends this agent's calls to grok or pi: record the models they use
+        source = f"agent switch ({switched}, {(over.get('from') or {}).get('agent') or 'local setting'})"
+        target = grok_agent(layer, agent) if switched == GROK_AGENT else pi_agent(layer, agent)
+        for tier in (agent_tiers(agent) or {}):
+            pick = (grok_choice(target, tier, "request", over) if switched == GROK_AGENT
+                    else pi_choice(target, tier, "request", over))
+            out[tier] = {"model": pick.model, "source": source}
+        return out
     for tier, spec in (agent_tiers(agent) or {}).items():
         if tier in remap:
             out[tier] = {"model": str(remap[tier]), "source": str(sources.get(tier) or "--model")}

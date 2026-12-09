@@ -1613,9 +1613,13 @@ The model of each tier is a pi `provider/model` id from `AL_PI_MODEL` (every tie
 `AL_MODELS` or the local model setting; else the layer's own `pi` agent (kind `pi`); else the built-in
 `PI_TIERS` (`qwen4-local/qwen4-35b-a3b`). `AL_PI_THINKING` sets pi's thinking level (default `low`).
 For the `qwen4-local` provider the translator starts the local server (`systemctl --user start
-qwen4-server`) when it is not answering. pi runs on the host: an environment that puts the agent in a
-container refuses a pi call with a clear error, and pi has no permission sandbox, so use it where the
-work tree is a disposable worktree. `al create`, `al author` and `al scout` take `--agent pi` (and
+qwen4-server`) when it is not answering. Inside an agent-inside podman environment pi runs in the run's container
+(the image installs Node.js and the pi CLI, pinned like grok; `tools/al` PI_CLI_VERSION), with the
+host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
+forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
+translator stays on the host. Without a container pi runs on the host, where it has no permission
+sandbox: use it where the work tree is a disposable worktree. Preflight checks the agent the run's
+switch chose (`pi --version`, `grok --version`), not only the declared one. `al create`, `al author` and `al scout` take `--agent pi` (and
 `--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent
 picker (`al dashboard --author-agent pi|grok` sets its default).
 

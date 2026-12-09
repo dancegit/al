@@ -579,12 +579,20 @@ PI_STREAM = Path(__file__).with_name("pi_stream.py")   # runs `pi --mode json`, 
 
 
 def require_pi(env_stack: Any, step: str, agent_from: str) -> None:
-    """A clear step error when the pi CLI the agent switch chose cannot run where the call runs. pi runs
-    on the host (it talks to a local model server), so an agent inside a container cannot use it."""
+    """A clear step error when the pi CLI the agent switch chose is not where the call runs: inside the
+    run's container (the image installs it, tools/al PI_CLI_VERSION) or on the host."""
     if bool(getattr(env_stack, "agent_inside", False)):
-        raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but this environment runs "
-                               "the agent inside a container; pi runs on the host only. Use an environment "
-                               "without podman for pi, or switch the agent back in the dashboard's Models panel")
+        try:
+            done = subprocess.run(env_stack.wrap_agent(["pi", "--version"]), capture_output=True, text=True,
+                                  timeout=60, check=False)
+            ok = done.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not in "
+                                   "the run's container: run `al gen` so the image installs it (it needs network "
+                                   "while it builds), or switch the agent back in the dashboard's Models panel")
+        return
     if not shutil.which(os.environ.get("AL_PI_PROGRAM", "pi")):
         raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not "
                                "installed on this host (npm i -g @earendil-works/pi-coding-agent), or switch "
@@ -607,6 +615,11 @@ def _run_pi(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Path,
             step: str, raw_path: Path) -> str:
     tag = f"{step}-{uuid.uuid4().hex[:12]}"
     argv = ["env", f"{CALL_TAG_ENV}={tag}", *pi_argv(agent, choice, raw_path.parent / "prompt.md", cwd)]
+    if getattr(env_stack, "agent_inside", False):
+        # the translator stays on the host (it needs only Python); pi itself runs in the run's container,
+        # as the run's sandbox identity, with the call tag so a stop reaches it there too
+        inner = env_stack.wrap_agent(agent_argv(env_stack, ["env", f"{CALL_TAG_ENV}={tag}", "pi"]))
+        argv += ["--pi-argv", json.dumps(inner)]
     env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
     env.update(env_stack.env)
     stdout = _run_process(argv, cwd=cwd, env=env, stdin_text="", timeout=int(agent["timeout"]), step=step,
