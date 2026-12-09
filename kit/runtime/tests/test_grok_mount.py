@@ -73,10 +73,11 @@ def test_grok_login_and_key_names_reach_the_agent_inside_argv(make_layer, monkey
     assert "GROK_API_KEY" not in argv
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
     copy = layer.layer_dir / "agents" / "1234abcd" / "credentials" / "grok.json"
-    tmpfs = start.index(f"{envs.CONTAINER_HOME}/.grok:rw,uid={os.getuid()},gid={os.getgid()},mode=0700,size=1g")
-    assert start[tmpfs - 1] == "--tmpfs"
-    assert not any("mode=1777" in start[i + 1] for i, arg in enumerate(start[:-1])
-                   if arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+    tmpfs = start.index(f"type=tmpfs,destination={envs.CONTAINER_HOME}/.grok,tmpfs-mode=0700,tmpfs-size=1g,U=true")
+    assert start[tmpfs - 1] == "--mount"
+    assert not any("1777" in start[i + 1] for i, arg in enumerate(start[:-1])
+                   if (arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+                   or (arg == "--mount" and f"destination={envs.CONTAINER_HOME}/." in start[i + 1]))
     assert tmpfs < start.index(f"{copy}:{envs.CONTAINER_HOME}/.grok/auth.json:ro")
     stack.teardown(success=True)
 
@@ -93,7 +94,7 @@ def test_without_a_grok_login_only_the_key_name_is_forwarded(make_layer, monkeyp
     assert _adjacent(argv, "-e", "XAI_API_KEY")
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
     assert not any("/.grok" in arg for arg in start)
-    assert not any(".grok" in start[i + 1] for i, arg in enumerate(start[:-1]) if arg == "--tmpfs")
+    assert not any(".grok" in start[i + 1] for i, arg in enumerate(start[:-1]) if arg in ("--tmpfs", "--mount"))
     assert not any(SENTINEL in arg for call in [*calls, argv] for arg in call)
     stack.teardown(success=True)
 
@@ -103,6 +104,7 @@ def _under_home(start: list[str]) -> list[int]:
     below = f"{envs.CONTAINER_HOME}/"
     return [i + 1 for i, arg in enumerate(start[:-1])
             if (arg == "--tmpfs" and start[i + 1].startswith(below))
+            or (arg == "--mount" and f"destination={below}" in start[i + 1])
             or (arg == "-v" and start[i + 1].split(":")[1].startswith(below))]
 
 
@@ -298,11 +300,12 @@ def test_the_claude_login_folder_is_a_writable_tmpfs(make_layer, monkeypatch, tm
     stack.setup()
     stack.wrap_agent(["claude", "-p", "hi"])
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
-    spec = f"{envs.CONTAINER_HOME}/.claude:rw,uid={os.getuid()},gid={os.getgid()},mode=0700,size=1g"
+    spec = f"type=tmpfs,destination={envs.CONTAINER_HOME}/.claude,tmpfs-mode=0700,tmpfs-size=1g,U=true"
     tmpfs = start.index(spec)
-    assert start[tmpfs - 1] == "--tmpfs"
-    assert not any("mode=1777" in start[i + 1] for i, arg in enumerate(start[:-1])
-                   if arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+    assert start[tmpfs - 1] == "--mount"
+    assert not any("1777" in start[i + 1] for i, arg in enumerate(start[:-1])
+                   if (arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+                   or (arg == "--mount" and f"destination={envs.CONTAINER_HOME}/." in start[i + 1]))
     mount = next(i for i, arg in enumerate(start) if arg.endswith(f":{envs.CONTAINER_HOME}/.claude/.credentials.json:ro"))
     assert start[mount - 1] == "-v" and tmpfs < mount
     stack.teardown(success=True)
