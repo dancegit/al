@@ -139,15 +139,16 @@ NAME_ONLY_CREDENTIALS = frozenset({"grok"})
 # A file mount's parent is created root:root 0755. The container runs as the host uid, so it can
 # read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
 # any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.
-# The folder is owned by the run user (the host uid/gid, which --userns=keep-id makes the
-# container user) with mode 0700, so no other user in the container can write it.
+# The folder is owned by the run user with mode 0700, so no other user in the container can
+# write it: `U=true` chowns it to the container user, which --userns=keep-id makes the host
+# uid/gid (podman rejects uid=/gid= as --tmpfs options).
 CREDENTIAL_HOME_TMPFS_SIZE = "1g"
 
 
 def credential_home_tmpfs(relpath: str) -> str:
-    """`--tmpfs` spec for the directory that holds one login file (`/.grok`, `/.claude`)."""
-    return (f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,uid={os.getuid()},gid={os.getgid()},"
-            f"mode=0700,size={CREDENTIAL_HOME_TMPFS_SIZE}")
+    """`--mount` spec of the tmpfs for the directory that holds one login file (`/.grok`, `/.claude`)."""
+    return (f"type=tmpfs,destination={CONTAINER_HOME}/{Path(relpath).parent.as_posix()},"
+            f"tmpfs-mode=0700,tmpfs-size={CREDENTIAL_HOME_TMPFS_SIZE},U=true")
 
 
 DEFAULT_PIDS_LIMIT = 2048
@@ -437,7 +438,7 @@ class EnvStack:
                         mounts += ["--tmpfs", f"{CONTAINER_HOME}:rw,mode=1777,size={option.get('tmpSize') or DEFAULT_TMP_SIZE}"]
                         home = True
                     # a writable parent, the login :ro on top of it
-                    mounts += ["--tmpfs", credential_home_tmpfs(CREDENTIALS[name][0])]
+                    mounts += ["--mount", credential_home_tmpfs(CREDENTIALS[name][0])]
                     mounts += ["-v", f"{copy}:{CONTAINER_HOME}/{CREDENTIALS[name][0]}:ro"]
         mounts += ["-v", f"{worktree}:{worktree}", "-v", f"{git_dir}:{git_dir}:ro"]
         for name in ("refs", "logs", "reftable"):
