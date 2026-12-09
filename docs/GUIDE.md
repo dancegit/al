@@ -2249,6 +2249,33 @@ Testing
 
 `al verify` prints the same `testing:` lines next to its `coverage:` lines.
 
+### Pinning a check command's environment
+
+A check runs its command with the environment the cmd pins, not whatever al was started with. Say
+which interpreter, umask and worker count it gets:
+
+```racket
+(cmd test "pytest -q -n ${workers}" #:interpreter (host-tool python) #:umask "022" #:workers-max 8)
+```
+
+`#:interpreter` takes a directory relative to the repository root (`".venv/bin"`) or `(host-tool
+NAME)`: a directory of this machine, never written into the committed `agentic.rkt`. Name it in the
+layer's untracked `agents/settings/toolchain.json`, or on the layer page's **Toolchain** card in the
+dashboard:
+
+```json
+{"tools": {"python": "/path/to/python/bin"}}
+```
+
+Without an entry the check runs with the inherited PATH and its log says `host tool python not
+configured`; a directory that is missing or not executable fails the check with an error naming the
+tool, the directory and the file. `al check` refuses a committed `toolchain.json`. `#:env (("LC_ALL"
+"C.UTF-8"))` exports variables, `#:workers-max 8` fills `${workers}` with the CPUs this host has free
+(2 to 8), and `#:data-paths` with `#:data-exclude "--deselect {test}"` defers tests whose data a sparse
+worktree leaves out to forge CI. `al explain` adds one sentence per cmd, e.g. "runs with host tool
+`python` first on PATH (this machine's agents/settings/toolchain.json; the inherited PATH without an
+entry), umask 022 and ${workers} sized to the free CPUs, 2 to 8".
+
 ## How work is delivered
 
 Without anything declared, every run starts from `(codebase #:default-branch …)` and ships into it (or hands a

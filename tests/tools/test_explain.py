@@ -320,3 +320,17 @@ def test_explain_voice_mentions_the_dashboard_helper_and_the_click():
     assert "al voice LAYER setup" in text
     _, off, _ = explain.explain({"head": "voice", "first": "  (voice kokoro)"}, {**FULL_IR, "voice": {"dashboardHelper": False}})
     assert "helper" not in off and "Kokoro" in off
+
+
+def test_cmd_environment_describes_each_keyword():
+    text = explain.cmd_environment({"name": "t", "run": "x", "hostTool": "py", "env": [{"name": "LC_ALL", "value": "C"}],
+                                    "umask": "027", "workersMax": 8,
+                                    "dataPaths": [{"tests": "tests/test_big.py", "needs": ["data/big"]}],
+                                    "exclude": "--deselect {test}"})
+    for needle in ("host tool `py`", "agents/settings/toolchain.json", "umask 027", "`LC_ALL`", "2 to 8", "forge CI"):
+        assert needle in text, needle
+    assert "`.venv/bin` first on PATH" in explain.cmd_environment({"name": "t", "run": "x", "interpreter": ".venv/bin"})
+
+
+def test_cmd_environment_is_empty_without_keywords():
+    assert explain.cmd_environment({"name": "t", "run": "x"}) == ""

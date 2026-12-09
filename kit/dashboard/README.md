@@ -360,6 +360,7 @@ chat. Keys: `j`/`k` move through runs, nodes or transcript events, `Enter` opens
 Everything comes from files the runtime already writes. The dashboard itself writes
 agents/settings/models.json (the Models panel), agents/settings/testing.json (the Testing panel),
 agents/settings/review.json (the "Ship without review" card),
+agents/settings/toolchain.json (the Toolchain card),
 agents/settings/assign.json (the Automatic switch of Needs you),
 agents/<id>/testing-request.json ("Full before it ships") and, for the actions, its jobs directory; starting
 work is done by the layer's own `adws/dispatch.py --start`, which writes the run's files; the
@@ -383,6 +384,7 @@ holds gets `state.json` set to failed at its step, and a `run.end` event is appe
 | `agents/settings/models.json` | the Now view's "Models" panel: the layer's local model setting (`{"models": {TIER: MODEL_ID}, "version": 1}`, never committed), the same file `al models LAYER --set TIER=ID` writes. With the IR's agent tiers it gives each tier's model and its source (`local setting`, `layer`, `built-in default`). Polled like the usage file; a change is pushed to the page. An unreadable file is shown as an error and not used. Also the one file the dashboard writes (see Safety) |
 | `agents/settings/testing.json` | the Testing panel's level: the layer's local testing setting (`{"version": 1, "level": "light\|standard\|heavy"}`, never committed), the file `al testing LAYER --set LEVEL` writes; read and written by `read_testing_setting` / `write_testing_setting`, mirrors of the runtime's `testing.read_setting` / `write_setting`. An unreadable file is shown as an error and not used |
 | `agents/settings/review.json` | the "Ship without review" card's override: the layer's local ship-without-review limit per auto review option (`{"version": 1, "maxDiffLines": {ID: N}, "set": {ID: {"who", "via", "at"}}}`, N from 1 to 50000, `set` optional, never committed), the file `al review LAYER --set ID=N` writes; read and written by `read_review_setting` / `write_review_setting`, mirrors of the runtime's `reviewpolicy.read_setting` / `write_setting` (the same bytes for the same arguments). An unreadable file is shown as an error and not used. Polled like the other settings |
+| `agents/settings/toolchain.json` | the Toolchain card: this machine's directory per host tool (`{"tools": {NAME: "/abs/dir"}}`, NAME in lowercase letters, digits, `.`, `_` and `-`, never committed; `al check` flags a tracked one), the file the runtime reads for a cmd declared `#:interpreter (host-tool NAME)` (IR `hostTool`); read and written by `read_toolchain_setting` / `write_toolchain_setting`, mirrors of the runtime's `cmdenv.read_tools` / `render_tools` (the same bytes). A broken file is shown as an error and lists no tool. Polled like the other settings |
 | `adws/adw_modules/review.py` | the layer's gate, read only for one line: `READS_LOCAL_LIMIT = True` says the gate applies the local limit. Without it (a layer generated before the setting existed) the card writes nothing and shows an override that is there anyway as "not read by this layer's gate" |
 | `agentic.rkt` (and the files it names with `(include "FILE")` inside the layer directory) | read as text for the card's sources only: which keywords each `(review auto …)` form writes (`layer definition`), which it leaves out (`al's default`); comments and strings do not count. A definition that cannot be read, or that has no form of an option's id, gives `compiled layer` |
 | `agents/settings/assign.json` | the Automatic switch of the Needs-you view: the dashboard's own local setting (`{"version": 1, "auto": true}`, never committed, read by no runtime module), written atomically by `POST /api/assign {action: "auto", on: true}` and removed when it is switched off (`read_assign_auto` / `write_assign_auto`). A file of any other shape is shown as an error under the switch and nothing is given |
@@ -785,11 +787,25 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   force today, so a person sees whether it was changed since. `outcome.handover` and the block's "gate
   reasons" keep the raw reason.
 
+## Toolchain
+
+A codebase cmd declared `#:interpreter (host-tool NAME)` runs with a directory of this machine first on
+PATH, named in the layer's untracked `agents/settings/toolchain.json`; without an entry it runs with the
+inherited PATH and says "host tool NAME not configured". The **Toolchain** card (the layer page, after the
+"Ship without review" card; only for a layer whose cmds use a host tool or whose file names one) lists one
+row per host tool: its name, the directory (the home directory shown as `~`) or "not configured", its state
+(`ok`, `missing`, `not executable`; a check whose tool directory is missing or not executable fails), the
+cmds that use it and, when configured, **Reset**. Below the table a form takes a name and a directory;
+**Apply** is disabled until the name is a host-tool name and the directory starts with `/`. Both send
+`POST /api/toolchain` and apply to checks started from then on. Without a writable `agents/settings`
+(`--read-only`, a layer not mounted writable) the card says why and the form is disabled. The view is not
+part of the voice helper's page context: tool paths are never sent to it.
+
 ## Safety
 
 - **Writes, guarded** (and the stand-in's three, below). Only GET and HEAD, plus `POST /api/models`, `POST /api/start`,
-  `POST /api/settle` and `POST /api/action` (with `POST /api/job/retry`, which belongs to the actions, `POST /api/promotion`, `POST /api/integrate`, `POST /api/assign`, `POST /api/approve`, `POST /api/approve-resume` and `POST /api/approve-ship`, which start or resume runs (or, for the last, record a ship approval and merge or settle the run) through the layer's own scripts, the three Testing writes `POST /api/testing`, `POST /api/batch` and `POST /api/run-testing`, and `POST /api/review-limit`, the "Ship without review" card's write behind a confirmation on the page), `POST /api/decider`, `POST /api/decision` and `POST /api/standin`, the voice helper's routes
-  (below) and its one write, `POST /api/voice/approve`; every other method and path is 405 (GET on `/api/models`, `/api/start`, `/api/settle`, `/api/integrate`, `/api/assign`, `/api/approve`, `/api/approve-resume`, `/api/approve-ship`, `/api/testing`, `/api/batch`, `/api/run-testing` or `/api/review-limit` is
+  `POST /api/settle` and `POST /api/action` (with `POST /api/job/retry`, which belongs to the actions, `POST /api/promotion`, `POST /api/integrate`, `POST /api/assign`, `POST /api/approve`, `POST /api/approve-resume` and `POST /api/approve-ship`, which start or resume runs (or, for the last, record a ship approval and merge or settle the run) through the layer's own scripts, the three Testing writes `POST /api/testing`, `POST /api/batch` and `POST /api/run-testing`, `POST /api/review-limit`, the "Ship without review" card's write behind a confirmation on the page, and `POST /api/toolchain`, the Toolchain card's write), `POST /api/decider`, `POST /api/decision` and `POST /api/standin`, the voice helper's routes
+  (below) and its one write, `POST /api/voice/approve`; every other method and path is 405 (GET on `/api/models`, `/api/start`, `/api/settle`, `/api/integrate`, `/api/assign`, `/api/approve`, `/api/approve-resume`, `/api/approve-ship`, `/api/testing`, `/api/batch`, `/api/run-testing`, `/api/review-limit` or `/api/toolchain` is
   405 too). No endpoint changes a run's records (a settlement and a testing request are files of their own), and only an approved voice proposal can resume, answer or stop a run. All four writes pass one guard
   (`Handler._write_guard`): the token as for every request, but from the `Authorization` header or
   the cookie only (a token in the query string is refused); a loopback `Host` when there is no
@@ -1239,6 +1255,24 @@ confirmation before it sends either body.
   written, or the layer's gate does not read the local limit ("run `al gen LAYER`"). 413: a body over 4 KiB.
   415: not `application/json`. GET is 405. In every refusal nothing is written.
 
+### `POST /api/toolchain`
+
+The Toolchain card's one write: one entry of the layer's host tools on this machine
+(`agents/settings/toolchain.json`, never committed).
+
+- `{layer, name, dir}` sets host tool `name` (lowercase letters, digits, `.`, `_` and `-`) to the absolute
+  directory `dir` (one line, at most 1024 characters); `{layer, name, reset: true}` removes the entry (the
+  file goes with the last one). The file is replaced atomically, in the runtime's format.
+- 200 `{"ok": true, "toolchain": {…}}` carries the card's new state (also in every layer of `/api/snapshot`
+  and in `/api/layer` as `toolchain`: `{tools: [{name, dir, shown, state}], used: [{cmd, tool, configured}],
+  writable, why, error}`); the layers are pushed to every page.
+- 400: a body that is not a JSON object, a key other than these four, `layer` or `name` not text, neither or
+  both of `dir` and `reset: true`, `dir` not text, a bad name, or a directory that is not absolute, too long
+  or holds a control character. 401: a token server without the token (a token in the URL is refused).
+  403: a foreign Host or Origin, no `X-AL-Dashboard: 1`, or `--read-only`. 404: an unknown layer. 409:
+  `agents/settings` is not writable here, the existing file is broken, or it cannot be written. 413: a body
+  over 4 KiB. 415: not `application/json`. GET is 405. In every refusal nothing is written.
+
 ### `GET /api/assign/preview`, `GET /api/assign/bulk`, `POST /api/assign`
 
 `GET /api/assign/preview?layer=K&run=ID` (the host and token checks of every GET) runs the layer's own
@@ -1671,6 +1705,15 @@ stopped run. With `AL_DASHBOARD_SHOTS=DIR` it saves `review-limit-policy.png`, `
 and `review-limit-run.png`, and the same three under `.al-proof/review-limit/` when the repository has a
 `.al-proof` folder (a run's proof folder). `tests/tools/test_al_review.py` holds the setting's mirrors equal
 to the runtime's.
+
+`tests/toolchain_fixtures.py` builds the layer of the Toolchain tests (fixtures.IR with the cmd `test`
+using host tool `py`). `tests/test_toolchain_model.py` checks the view (tools with their state, the cmds
+that use them, `~` for the home directory, a broken file) and the reader and writer;
+`tests/test_toolchain_http.py` the view in the snapshot and the layer, setting and resetting an entry, and
+400, 401, 403, 404 and 405; `tests/test_browser_toolchain.py` (Chrome) the card, the form and Reset. With
+`AL_DASHBOARD_SHOTS=DIR` it saves `toolchain-unset.png` and `toolchain-set.png`, and the same two under
+`.al-proof/toolchain/` when the repository has a `.al-proof` folder. `tests/tools/test_command_env.py` holds
+the file's mirrors equal to the runtime's.
 
 `tests/test_writes_together.py` runs both features in one server: `--read-only` refuses all three
 writes, `--no-start` and `--no-actions` each refuse only their own, each write has its body limit,

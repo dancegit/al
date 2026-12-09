@@ -91,6 +91,7 @@ pairs, e.g. `#:models ((fast "claude-haiku-5-5") (heavy "claude-fable-5-2" #:eff
 - A review with #:require affected and #:ship merge or deploy compiles with a warning: required checks no changed path touches are not run before the change ships without a person.
 - (cmd … #:targeted T): T contains {tests}, {files} or {packages} and no other {…} placeholder; `path-map` in #:select needs #:path-map, `command` needs #:select-cmd (and #:select-cmd needs `command`), `coverage` needs #:record-coverage; #:max-targeted is at least 1; #:record-coverage other than none needs #:coverage-run and #:coverage-file; #:test-root, #:coverage-file and #:path-map patterns are relative, without `..` or a leading `/`, and path-map patterns use only {name} and {dir}.
 - (testing …) is declared at most once; #:escalate items are (paths G …), (diff-lines N), (files N), (lockfile), (layer), (unmapped), (class C …); #:batch items are (every N) and (after-hours H), N and H at least 1; an item and the field it stands for are not both given; #:max-miss-percent is 0–100.
+- (cmd … #:interpreter I): I is a directory relative to the repository root (no `..`, no leading `/`) or (host-tool NAME), NAME lowercase letters, digits, `.`, `_`, `-`; #:umask is "" or octal like 022 or 0027; #:workers-max is 0 or at least 2; #:env names are variable names; #:data-paths entries are relative paths with at least one need; #:data-exclude contains {test} and needs #:data-paths; {excluded} in #:run needs #:data-exclude. Keywords left at their default are not in the IR.
 - Without (testing …) every check runs its full form. A zero-touch ADW (review auto with #:ship merge or deploy) whose runs can land on the final stage (no stages, or a class routed to the final stage) at a #:per-run depth other than full needs #:batch-every or #:batch-after-hours: the full suites must be proven per batch on that branch.
 - (demo …) is declared at most once and needs declared stages. A (show browser …) rule or a pinned browser scene needs #:url on 127.0.0.1 or localhost (with {port} when #:start is given) and the steps navigate and wait-for among #:steps; a (show terminal …) rule or a pinned terminal scene needs run among #:steps and at least one of #:programs. #:viewport is (WIDTH HEIGHT) within 320–1920 by 240–1080; #:ready-timeout is 1–600; #:max-scenes is 1–100; #:paths globs are relative, without `..` or a leading `/`; a #:hint and a #:focus sentence are one line.
 - A scene script, generated or pinned, has a kind, #:shows of at most 64 characters, steps and assertions: a browser scene uses navigate, click, drag, type, key, wait-for and pause and at least one of the assertions visible and text; a terminal scene uses run only (one program of #:programs with its arguments, no shell operators) and at least one of exit and output; a note has #:note of at most 90 characters and neither steps nor assertions. drag takes at least two (X Y) points of integers ≥ 0; wait-for takes exactly one of #:selector and #:text; pause is above 0 and at most 30 seconds; a caption is one line of at most 90 characters.
@@ -618,6 +619,18 @@ A named shell command of the codebase: (cmd NAME "shell" …). Check steps and v
   - `#:coverage-run` (string; default "") — The full form with the runner's per-test coverage on, run instead of #:run when a full run records coverage.
   - `#:coverage-file` (string; default "") — File or directory, relative to the repository root, #:coverage-run writes the recipe's output to.
   - `#:needs-home` (boolean; default #f) — The command needs state that exists only on the machine that holds the layer (a local database, a licence, a device): a workflow that runs it as a check or script is never placed on another host.
+  - `#:interpreter` (string; default "") — Directory put first on PATH when the command runs: relative to the repository root (".venv/bin"), or (host-tool NAME) for a directory of this machine named in the layer's untracked agents/settings/toolchain.json ({"tools": {NAME: "/abs/dir"}}); never an absolute path, because agentic.rkt is committed. Without an entry for NAME the command runs with the inherited PATH and says so. "" = the inherited PATH.
+  - `#:env` (list of (NAME VALUE [#:field value …]), see record `env-var`; default ()) — Environment variables exported for the command, e.g. (("LC_ALL" "C.UTF-8")).
+  - `#:umask` (string; default "") — Octal umask the command runs with, e.g. "027"; "" = 022.
+  - `#:workers-max` (integer; default 0) — At least 2: ${workers} in the command becomes the workers this host has free when it starts (CPUs minus the load), at least 2 and at most this. 0 = off.
+  - `#:data-paths` (list of (TESTS NEEDS [#:field value …]), see record `data-path`; default ()) — Tests that need data a sparse worktree may leave out, e.g. (("tests/test_big.py" ("data/big"))): while green forge CI is required before ship, such a test is deferred to forge CI when its data is not materialised.
+  - `#:data-exclude` (string; default "") — How the full form leaves one deferred test out, with {test}, e.g. "--deselect {test}"; filled into {excluded} of #:run. Needs #:data-paths. Emitted as `exclude`.
+
+### `data-path`
+
+One ("TESTS" ("PATH" …)) entry of a cmd's #:data-paths.
+  - `#:tests` (string; default REQUIRED) — Test glob relative to the repository root.
+  - `#:needs` (list of string; default REQUIRED) — Data paths relative to the repository root the tests need; at least one.
 
 ### `path-map-entry`
 
@@ -729,7 +742,7 @@ One model tier of an agent, written (TIER "MODEL-ID" [#:effort LEVEL]) inside #:
 
 ### `env-var`
 
-One environment variable of a toolchain, written ("NAME" "VALUE") inside #:env.
+One environment variable of a toolchain or a cmd, written ("NAME" "VALUE") inside #:env.
   - `#:name` (string; default REQUIRED) — Variable name: letters, digits and _, not starting with a digit.
   - `#:value` (string; default REQUIRED) — Value.
 

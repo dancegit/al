@@ -2467,18 +2467,63 @@ def in_repo_notes(layer: Path, app: Path) -> list[str]:
             for xy, path in porcelain(app) if not (path == rel or path.startswith(rel + "/"))]
 
 
-def command_env_problems(ir: dict, app: Path) -> list[str]:
+TOOLCHAIN_FILE = "agents/settings/toolchain.json"  # the layer's host tools (cmdenv.TOOLCHAIN_FILE)
+TOOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def read_toolchain(layer: Path) -> dict[str, str]:
+    """{NAME: DIR} from the layer's untracked toolchain.json, by the rules of cmdenv.read_tools;
+    {} without the file, ValueError when it is broken."""
+    path = Path(layer) / TOOLCHAIN_FILE
+    if not path.exists():
+        return {}
+    problem = ValueError(f"{TOOLCHAIN_FILE}: expected {{\"tools\": {{NAME: \"/abs/dir\"}}}}; fix or remove it")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise problem from None
+    tools = data.get("tools") if isinstance(data, dict) else None
+    if not isinstance(tools, dict) or not all(
+            isinstance(n, str) and TOOL_NAME.fullmatch(n) and isinstance(d, str) and os.path.isabs(d)
+            for n, d in tools.items()):
+        raise problem
+    return dict(tools)
+
+
+def command_env_problems(ir: dict, app: Path, layer: Path | None = None) -> list[str]:
     """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
-    an `interpreter` that is not an accessible directory (absolute, or relative to the application
-    checkout), a `umask` that is not octal, a `workersMax` below 2."""
+    an `interpreter` that is not a string or not an accessible directory (absolute, or relative to
+    the application checkout), a `hostTool` that is not a host-tool name, a `umask` that is not
+    octal, a `workersMax` below 2. With `layer`, a host tool configured in the layer's
+    agents/settings/toolchain.json must name an executable directory, and a broken file is a
+    problem; a host tool without an entry is not (the check runs with the inherited PATH)."""
     problems: list[str] = []
-    for cmd in (ir.get("codebase") or {}).get("commands") or []:
+    commands = (ir.get("codebase") or {}).get("commands") or []
+    tools: dict[str, str] = {}
+    if layer is not None and any(cmd.get("hostTool") for cmd in commands):
+        try:
+            tools = read_toolchain(layer)
+        except ValueError as exc:
+            problems.append(str(exc))
+    for cmd in commands:
         name = cmd.get("name", "?")
-        interpreter = str(cmd.get("interpreter") or "")
+        raw = cmd.get("interpreter")
+        if raw not in (None, "") and not isinstance(raw, str):
+            problems.append(f"cmd {name}: #:interpreter {raw!r} is not a directory or (host-tool NAME)")
+            raw = ""
+        interpreter = str(raw or "")
         if interpreter:
             directory = Path(interpreter) if os.path.isabs(interpreter) else Path(app) / interpreter
             if not directory.is_dir() or not os.access(directory, os.X_OK):
                 problems.append(f"cmd {name}: #:interpreter {interpreter} does not exist or is not an executable directory")
+        tool = cmd.get("hostTool")
+        if tool not in (None, ""):
+            if not (isinstance(tool, str) and TOOL_NAME.fullmatch(tool)):
+                problems.append(f"cmd {name}: #:interpreter (host-tool {tool}) is not a known host-tool form: "
+                                "NAME is lowercase letters, digits, ., _ and -")
+            elif tool in tools and not (os.path.isdir(tools[tool]) and os.access(tools[tool], os.X_OK)):
+                problems.append(f"cmd {name}: host tool {tool}: {tools[tool]} ({TOOLCHAIN_FILE}) does not exist "
+                                "or is not an executable directory")
         umask = cmd.get("umask")
         if umask not in (None, "") and not re.fullmatch(r"0?[0-7]{3}", str(umask)):
             problems.append(f"cmd {name}: #:umask {umask} is not an octal umask like 022")
@@ -2547,7 +2592,7 @@ def check_layer(layer: Path) -> list[str]:
     if app.exists():
         adopted_problems, _notes = adopt_module().check(layer, app)
         problems += adopted_problems
-        problems += command_env_problems(ir, app)
+        problems += command_env_problems(ir, app, layer)
     if not app.exists():
         problems.append(f"application checkout {app} not found")
     elif (ir.get("layer") or {}).get("kind") == "in-repo":
@@ -2569,12 +2614,12 @@ def check_layer(layer: Path) -> list[str]:
 
 
 LOCAL_SETTINGS = ("agents/settings/models.json", "agents/settings/decider.json", "agents/settings/testing.json",
-                  "agents/settings/review.json")
+                  "agents/settings/review.json", "agents/settings/toolchain.json")
 
 
 def tracked_settings(layer: Path, ir: dict, app: Path) -> list[str]:
     """The layer's local settings (models, the stand-in decider's mode, the testing level, the
-    ship-without-review limit) are machine-local: committing one is a problem."""
+    ship-without-review limit, the host tools) are machine-local: committing one is a problem."""
     if (ir.get("layer") or {}).get("kind") == "in-repo":
         try:
             repo, prefix = app, f"{layer.resolve().relative_to(app.resolve()).as_posix()}/"

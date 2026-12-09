@@ -122,6 +122,27 @@ def cmd_coverage(cmd: dict) -> str:
     return text
 
 
+def cmd_environment(cmd: dict) -> str:
+    """The environment a codebase cmd pins (cmdenv): `; runs with host tool `py` first on PATH …`."""
+    parts = []
+    if cmd.get("hostTool"):
+        parts.append(f"host tool `{cmd['hostTool']}` first on PATH (this machine's agents/settings/toolchain.json; "
+                     "the inherited PATH without an entry)")
+    elif cmd.get("interpreter"):
+        parts.append(f"`{cmd['interpreter']}` first on PATH")
+    if cmd.get("env"):
+        parts.append("exports " + ", ".join(f"`{e['name']}`" for e in cmd["env"]))
+    if cmd.get("umask"):
+        parts.append(f"umask {cmd['umask']}")
+    if cmd.get("workersMax"):
+        parts.append(f"${{workers}} sized to the free CPUs, 2 to {cmd['workersMax']}")
+    if cmd.get("dataPaths"):
+        rules = len(cmd["dataPaths"])
+        parts.append(f"tests needing data a sparse worktree leaves out deferred to forge CI "
+                     f"({rules} rule{'s' if rules != 1 else ''})")
+    return "; runs with " + listing(parts) if parts else ""
+
+
 def describe_step(step: dict, ir: dict | None = None) -> str:
     kind = step["kind"]
     if kind == "script":
@@ -231,7 +252,7 @@ def explain(block: dict, ir: dict) -> tuple[str, str, list[str]]:
         if prot:
             text += f" {len(prot)} protected path{'s' if len(prot) != 1 else ''}: agents may not ship changes there without a person."
         bullets = [f"`{c['name']}` runs `{c['run']}`" + (f" — {c['description']}" if c["description"] else "")
-                   + cmd_coverage(c) for c in cmds]
+                   + cmd_coverage(c) + cmd_environment(c) for c in cmds]
         if prot:
             bullets.append("Protected: " + listing([f"`{p}`" for p in prot]))
         bullets += [f"Read `{d['path']}` {d['when'][0].lower() + d['when'][1:]}" for d in cb["conditionalDocs"]]

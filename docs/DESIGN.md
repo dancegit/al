@@ -334,6 +334,27 @@ The protected gate counts exit codes only, so a targeted pass is exit 0 there; t
 ledger, the summary, the report and `al explain`'s per-run guarantee. The pull request body built by
 the protected `ship.py` does not yet show the depth.
 
+### A command's environment
+
+A check, the gate's re-run and an evidence command run their cmd's line with the environment the cmd
+pins (`adw_modules/cmdenv.py`), never al's own. Six keywords of `(cmd …)` declare it and compile to the
+IR keys the runtime reads: `#:interpreter` → `interpreter` (a directory relative to the repository root,
+put first on PATH), `#:env` → `env` (exported variables), `#:umask` → `umask` (default 022),
+`#:workers-max` → `workersMax` (`${workers}` sized to the free CPUs, 2 to N), `#:data-paths` →
+`dataPaths` and `#:data-exclude` → `exclude` (tests deferred to forge CI when a sparse worktree lacks
+their data, `testing.defer_missing_data`). A keyword at its default is not emitted, so a layer that
+never says one keeps its IR byte for byte.
+
+`agentic.rkt` is committed, so it never names a directory of one machine: `#:interpreter (host-tool
+NAME)` compiles to `hostTool` instead, and NAME is resolved at execution from the layer's untracked
+`agents/settings/toolchain.json` (`{"tools": {NAME: "/abs/dir"}}`; `al check` flags a committed one, the
+dashboard's Toolchain card edits it). A configured directory must exist and be executable, or the check
+fails before it starts with an error naming the tool, the directory and the file; without an entry the
+command keeps the inherited PATH and `check.end`, the check record and the run log say "host tool NAME
+not configured". The resolved directory is recorded in those three, all host-local under `agents/`. The
+file is read only for a cmd with `hostTool`. Inside podman the directory is not mounted: it is resolved
+and validated on the host that runs the check.
+
 ## How work is delivered
 
 A layer may declare **stages**: `(stage NAME #:branch "…" #:from STAGE #:into STAGE #:accepts (…)

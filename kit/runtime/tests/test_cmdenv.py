@@ -12,6 +12,7 @@ import pytest
 
 from adw_modules import cmdenv, events, ir, state, steps, testing
 from adw_modules.envs import build
+from adw_modules.errors import LayerError
 from adw_modules.steps import plan_for, run_check
 
 STEP = {"name": "test", "cmd": "test"}
@@ -165,3 +166,109 @@ def test_no_declaration_runs_as_today(make_layer, data_app, monkeypatch):
     plan = plan_for(layer, run_state, env, dict(STEP), "check")
     assert plan.depth == "full"
     assert plan.command["run"] == "echo ran"
+
+
+def _toolchain(layer, text: str) -> Path:
+    settings = Path(layer.layer_dir) / "agents" / "settings"
+    settings.mkdir(parents=True, exist_ok=True)
+    path = settings / "toolchain.json"
+    path.write_text(text)
+    return path
+
+
+def _events(layer, run_state) -> list[dict]:
+    path = events.path_for(layer.layer_dir, run_state.adw_id)
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.is_file() else []
+
+
+def test_host_tool_directory_is_first_on_path(make_layer, tmp_path):
+    tool = tmp_path / "tool"
+    tool.mkdir()
+    (tool / "python3").write_text("#!/bin/sh\necho STUB\n")
+    (tool / "python3").chmod(0o755)
+    run = "printf 'first=%s\\n' \"${PATH%%:*}\"; python3"
+    layer, run_state, env = setup(make_layer, {"run": run, "hostTool": "py"})
+    _toolchain(layer, json.dumps({"tools": {"py": str(tool)}}))
+    code, record, log, end = _check(layer, run_state, env)
+    assert code == 0
+    assert f"first={tool}" in log and "STUB" in log
+    for facts in (end["env"], record["env"]):
+        assert facts["interpreter"] == str(tool)
+        assert facts["host_tool"] == "py"
+        assert "host_tool_note" not in facts
+    assert record["cmd"] == run  # the layer's line, not the prefix
+
+
+def test_unconfigured_host_tool_keeps_path_and_says_so(make_layer):
+    layer, run_state, env = setup(make_layer, {"run": "true", "hostTool": "py"})
+    command = {"name": "test", "hostTool": "py"}
+    assert cmdenv.apply(command, "x", layer_dir=layer.layer_dir)[0] == "umask 022; x"
+    _toolchain(layer, json.dumps({"tools": {"go": "/usr/bin"}}))
+    line, facts = cmdenv.apply(command, "x", layer_dir=layer.layer_dir)
+    assert line == "umask 022; x"
+    assert "host tool py not configured" in cmdenv.text(facts)
+    (Path(layer.layer_dir) / cmdenv.TOOLCHAIN_FILE).unlink()
+    code, record, log, end = _check(layer, run_state, env)
+    assert code == 0
+    assert end["env"]["interpreter"] == ""
+    assert end["env"]["host_tool_note"] == "host tool py not configured"
+
+
+def _refused(layer, run_state, env, *needles: str) -> None:
+    with events.recording(layer.layer_dir, run_state.adw_id):
+        with pytest.raises(LayerError) as raised:
+            run_check(layer, run_state, dict(STEP), env)
+    for needle in needles:
+        assert needle in str(raised.value)
+    assert not [e for e in _events(layer, run_state) if e["type"] == "check.start"]
+
+
+def test_missing_host_tool_directory_fails_the_check(make_layer, tmp_path):
+    layer, run_state, env = setup(make_layer, {"run": "true", "hostTool": "py"})
+    gone = tmp_path / "gone"
+    _toolchain(layer, json.dumps({"tools": {"py": str(gone)}}))
+    _refused(layer, run_state, env, "py", str(gone), "agents/settings/toolchain.json")
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can enter any directory")
+def test_not_executable_host_tool_directory_fails_the_check(make_layer, tmp_path):
+    layer, run_state, env = setup(make_layer, {"run": "true", "hostTool": "py"})
+    closed = tmp_path / "closed"
+    closed.mkdir()
+    closed.chmod(0o600)
+    try:
+        _toolchain(layer, json.dumps({"tools": {"py": str(closed)}}))
+        _refused(layer, run_state, env, "py", str(closed), "agents/settings/toolchain.json")
+    finally:
+        closed.chmod(0o700)
+
+
+def test_broken_toolchain_file_is_not_read_without_host_tool(make_layer):
+    layer, run_state, env = setup(make_layer, {"run": "echo plain"})
+    path = _toolchain(layer, "not json")
+    assert cmdenv.apply({"name": "test"}, "echo plain", layer_dir=layer.layer_dir)[0] == "umask 022; echo plain"
+    code, record, log, end = _check(layer, run_state, env)
+    assert code == 0 and "plain" in log
+    assert "host_tool" not in end["env"]
+
+    layer, run_state, env = setup(make_layer, {"run": "true", "hostTool": "py"}, adw_id="c0de0004")
+    assert (Path(layer.layer_dir) / cmdenv.TOOLCHAIN_FILE) == path
+    _refused(layer, run_state, env, str(path))
+
+
+def test_read_tools_accepts_only_absolute_directories(tmp_path):
+    assert cmdenv.read_tools(tmp_path) == {}
+    path = tmp_path / cmdenv.TOOLCHAIN_FILE
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({"tools": {"py": "/x"}}))
+    assert cmdenv.read_tools(tmp_path) == {"py": "/x"}
+    for bad in ({"tools": {"py": "x/bin"}}, {"tools": {"Bad Name": "/x"}}, {"tools": ["py"]},
+                {"tools": {"py": 3}}, ["tools"]):
+        path.write_text(json.dumps(bad))
+        with pytest.raises(LayerError) as raised:
+            cmdenv.read_tools(tmp_path)
+        assert str(path) in str(raised.value)
+    text = cmdenv.render_tools({"b": "/2", "a": "/1"})
+    assert text.endswith("\n") and text.index('"a"') < text.index('"b"')
+    path.write_text(text)
+    assert cmdenv.read_tools(tmp_path) == {"a": "/1", "b": "/2"}

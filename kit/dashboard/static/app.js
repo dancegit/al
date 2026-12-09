@@ -592,6 +592,76 @@
       view.error ? h("div", { class: "why error", text: view.error }) : null);
   }
 
+  const toolchainNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the page reloads
+
+  /** The Layer page's Toolchain card: this machine's tool directories for the cmds declared
+   * #:interpreter (host-tool NAME) (agents/settings/toolchain.json, never committed), each with its state and
+   * the cmds that use it, Reset when configured, and a form that sets one. Absent when the layer uses no host
+   * tool and the file names none. */
+  function toolchainPanel(layer, reload) {
+    const view = layer.toolchain;
+    if (!view || (!(view.used || []).length && !(view.tools || []).length)) return null;
+    const key = layer.key;
+    const last = toolchainNotes.get(key);
+    const note = h("span", { class: `toolchain-note faint${last && last.error ? " error" : ""}`, role: "status", text: last ? last.text : "" });
+    const show = (text, error) => {
+      toolchainNotes.set(key, { text, error });
+      for (const n of new Set([note, ...document.querySelectorAll(".toolchain-panel .toolchain-note")])) { n.textContent = text; n.classList.toggle("error", error); }
+    };
+    const send = async (body, button, saved) => {
+      button.disabled = true;
+      try {
+        await api.post("/api/toolchain", { layer: key, ...body });
+        show(saved, false);
+        reload();
+      } catch (err) {
+        show(String(err.message || err), true);
+        button.disabled = false;
+      }
+    };
+    const configured = new Map((view.tools || []).map((t) => [t.name, t]));
+    const names = [...new Set([...(view.used || []).map((u) => u.tool), ...configured.keys()])].sort();
+    const rows = names.map((name) => {
+      const tool = configured.get(name);
+      const cmds = (view.used || []).filter((u) => u.tool === name).map((u) => u.cmd);
+      const reset = tool ? h("button", { type: "button", class: "btn toolchain-reset", text: "Reset", disabled: !view.writable,
+        title: "drop the entry: its cmds run with the inherited PATH again" }) : null;
+      if (reset) reset.addEventListener("click", () => send({ name, reset: true }, reset, `reset: ${name} is not configured`));
+      return h("tr", { dataset: { tool: name } },
+        h("td", { class: "mono", text: name }),
+        h("td", { class: `mono toolchain-dir${tool ? "" : " faint"}`, text: tool ? tool.shown : "not configured" }),
+        h("td", {}, tool ? h("span", { class: `toolchain-state${tool.state === "ok" ? "" : " badge warn"}`, text: tool.state })
+          : h("span", { class: "toolchain-state faint", text: "inherited PATH" })),
+        h("td", { class: "mono", text: cmds.length ? cmds.join(", ") : "—" }),
+        h("td", {}, reset));
+    });
+    const nameInput = h("input", { type: "text", class: "toolchain-name", placeholder: "name", "aria-label": "host tool name",
+      value: names.find((n) => !configured.has(n)) || "", disabled: !view.writable });
+    const dirInput = h("input", { type: "text", class: "toolchain-dir mono", placeholder: "/path/to/python/bin",
+      "aria-label": "directory on this machine", disabled: !view.writable });
+    const apply = h("button", { type: "button", class: "btn primary toolchain-apply", text: "Apply" });
+    const mark = () => {
+      apply.disabled = !view.writable || !/^[a-z0-9][a-z0-9._-]*$/.test(nameInput.value.trim()) || !dirInput.value.trim().startsWith("/");
+    };
+    nameInput.addEventListener("input", mark);
+    dirInput.addEventListener("input", mark);
+    mark();
+    apply.addEventListener("click", () => {
+      const name = nameInput.value.trim();
+      send({ name, dir: dirInput.value.trim() }, apply, `saved: ${name} applies to checks started from now on`);
+    });
+    return h("div", { class: "card toolchain-panel", dataset: { layer: key } },
+      h("div", { class: "card-head" }, h("h3", { text: "Toolchain" }),
+        h("span", { class: "dim", text: "this machine's tool directories (agents/settings/toolchain.json, never committed)" }),
+        h("span", { class: "spacer" }), note),
+      h("div", { class: "table-wrap" }, h("table", { class: "toolchain-tools" },
+        h("thead", {}, h("tr", {}, ["host tool", "directory", "state", "used by", ""].map((label) => h("th", { text: label })))),
+        h("tbody", {}, rows))),
+      h("div", { class: "toolchain-form" }, nameInput, dirInput, apply),
+      !view.writable && view.why ? h("div", { class: "why", text: view.why }) : null,
+      view.error ? h("div", { class: "why error", text: view.error }) : null);
+  }
+
   async function api(path) {
     const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
     if (!response.ok) throw new Error(`${response.status} ${path}`);
@@ -5154,6 +5224,7 @@
       replace(rest,
         testingPanel(layer, load),
         reviewPolicyPanel(layer, load),
+        toolchainPanel(layer, load),
         (data.promotions || []).length ? h("div", { class: "card promotions-section" },
           h("div", { class: "card-head" }, h("h3", { text: "Promotions" }), h("span", { class: "dim", text: "a stage moves into the next once people accept it" }),
             h("span", { class: "spacer" }), h("span", { class: "promotion-note", role: "status" })),
