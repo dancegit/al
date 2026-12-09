@@ -3221,7 +3221,8 @@ def read_assign(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
     """agents/<run>/assign.json: how often the run was given to an agent and how each attempt ended →
     {attempts: [{n, at, by, kind, run, outcome, why}], clicks, left, approvals, same_reason}; None when
     there is no record. This mirrors kit/runtime/adw_modules/assign.py (read_record, plan(): clicks,
-    left, _same_reason), which writes the file; keep the two alike. An attempt still `started` here
+    left, _same_reason), which writes the file; keep the two alike. Every attempt counts toward the
+    limit: a person's (cli, dashboard) and the stand-in's (decider). An attempt still `started` here
     is settled by the runtime the next time it computes the plan."""
     data = read_json(Path(layer_dir) / "agents" / run_id / ASSIGN_FILE)
     if not isinstance(data, dict):
@@ -3230,7 +3231,7 @@ def read_assign(layer_dir: Path, run_id: str) -> dict[str, Any] | None:
     approvals = [a for a in data.get("approvals") or [] if isinstance(a, dict)]
     if not found and not approvals:
         return None
-    clicks = sum(1 for a in found if a.get("by") in ("cli", "dashboard"))
+    clicks = len(found)
     stopped = [a for a in found if a.get("outcome") == "stopped"]
     same = len(stopped) >= 2 and bool(stopped[-1].get("after")) \
         and stopped[-1].get("after") in (stopped[-1].get("reason"), stopped[-2].get("after"))
@@ -5293,12 +5294,18 @@ def event_spans(events: list[dict[str, Any]]) -> dict[str, Any]:
                           **view})
         elif kind == "slot.wait":
             key = (str(event.get("pool") or ""), str(event.get("who") or ""))
-            open_waits[key] = {"pool": key[0], "who": key[1], "start": at, "end": None, "step": current}
+            limit = event.get("limit")
+            open_waits[key] = {"pool": key[0], "who": key[1], "start": at, "end": None, "step": current,
+                               "limit": int(limit) if isinstance(limit, (int, float)) and not isinstance(limit, bool)
+                               else 0, "waited": None}
         elif kind == "slot.acquire":
             key = (str(event.get("pool") or ""), str(event.get("who") or ""))
             if key in open_waits:
                 wait = open_waits.pop(key)
                 wait["end"] = at
+                waited = event.get("waited")
+                wait["waited"] = (float(waited) if isinstance(waited, (int, float)) and not isinstance(waited, bool)
+                                  else at - wait["start"])
                 waits.append(wait)
         elif kind == "script.event":
             entry = inner_entry(event)
@@ -5768,6 +5775,23 @@ class RunModel:
         waiting = facts["waiting"] if data["running"] else ""
         if spans is not None:
             waiting = next((w["pool"] for w in spans["waits"] if w["end"] is None), "") if data["running"] else ""
+        # merging new base commits before review, then re-running the checks
+        phase = freshen_phase(data, state, self.layer.path)
+        # a step waiting for a slot: which slot, who holds it (agents/.slots), since when. A re-check
+        # waiting for a check slot is told by the phase, check by check.
+        rechecks = {c["name"] for c in (phase or {}).get("checks") or [] if c["state"] == "waiting"}
+        queued = None
+        wait = (next((w for w in reversed(spans["waits"]) if w["end"] is None), None)
+                if data["running"] and spans is not None else None)
+        if wait is not None and not (wait["pool"] == "checks"
+                                     and any(wait["who"].endswith(f" check {name}") for name in rechecks)):
+            holders = slot_holders(self.layer.path, wait["pool"], wait["limit"])
+            queued = {"pool": wait["pool"], "limit": wait["limit"], "step": wait["step"], "holders": holders,
+                      "since": wait["start"], "text": queued_text(wait["pool"], wait["limit"], holders)}
+        if current is not None and queued is not None:
+            current.update(action=queued["text"], since=queued["since"])
+        elif current is not None and phase is not None:
+            current.update(action=phase["text"], since=phase["since"])
         ship = state.get("ship") or {}
         review = state.get("review") or {}
         verdict = review.get("verdict") or {}
@@ -5824,9 +5848,11 @@ class RunModel:
             "cost": round(sum(costs), 6) if costs else None,
             "cost_partial": any(a["status"] == "running" and a["kind"] == "claude" for a in agents),
             "tokens": tokens, "turns": turns,
-            "steps": [{"name": name, "kind": data["kinds"].get(name, ""),
-                       "status": step_status(data, name)} for name in data["steps"]],
-            "current": current, "waiting": waiting, "container": container, "ports": state.get("ports") or [],
+            "steps": [{"name": name, "kind": data["kinds"].get(name, ""), "status": step_status(data, name),
+                       **({"note": "not started: rechecking first"} if phase and name == phase["before"] else {})}
+                      for name in data["steps"]],
+            "current": current, "waiting": waiting, "queued": queued, "phase": phase,
+            "container": container, "ports": state.get("ports") or [],
             "outcome": {"ship": ship.get("action", ""), "shipped": ship.get("shipped"), "target": ship.get("target", ""),
                         "url": str(ship.get("url") or (ship.get("pr").get("url", "") if isinstance(ship.get("pr"), dict) else "")),
                         "review": verdict.get("success") if verdict else None, "rounds": len(review.get("rounds") or []),
@@ -6068,10 +6094,13 @@ class RunModel:
                 runs_pool = wait["pool"] == "runs"
                 end = wait["end"] if wait["end"] is not None else (None if data["running"] else data["run_end"])
                 first_runs = runs_pool and not any(b["id"] == "wait:runs" for b in bars)
+                words = SLOT_WORDS.get(wait["pool"], f"a {wait['pool']} slot")
+                label = (f"waited {_duration_words(wait['waited'])} for {words}" if wait.get("waited") is not None
+                         else f"waiting for {words}")
                 bars.append({"id": "wait:runs" if first_runs else f"wait:{wait['pool']}:{index}",
                              "step": "" if runs_pool else wait["step"], "level": 0 if runs_pool else 1, "kind": "wait",
-                             "label": f"waiting for a {wait['pool']} slot", "start": wait["start"], "end": end,
-                             "status": "waiting" if end is None else "done"})
+                             "label": label, "start": wait["start"], "end": end,
+                             "status": "waiting" if end is None else "done", "waited": wait.get("waited")})
                 wait_time += (end or now) - wait["start"]
             # what the agent CLI said about subscription usage, a limit stop, a wait for a reset
             for index, entry in enumerate(data["spans"]["limits"]):
@@ -6224,6 +6253,24 @@ class RunModel:
                                for e in entries]
             script["usage"] = inner_usage(entries)
         runlog_tail =read_text(self.files.dir / "run.log", cap=2_000_000).splitlines()[-400:]
+        steps_detail = {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
+                               "status": step_status(data, name), "started": parse_time(r.get("started")),
+                               "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
+                               "fallback": fallback_view(r),
+                               "bash_limit": bash_limit_view(r),
+                               "skipped": _state_skipped(state, name),
+                               "outcome": _state_outcome(state, name)[0],
+                               "why": short(_state_outcome(state, name)[1])}
+                        for name, r in records.items()}
+        # the step waiting for a slot, the freshen step's re-checks, the review that waits for them
+        queued, phase = summary.get("queued"), summary.get("phase")
+        if queued and queued["step"] in steps_detail:
+            steps_detail[queued["step"]]["queued"] = {"text": queued["text"], "since": queued["since"]}
+        if phase:
+            if phase["before"]:
+                steps_detail.setdefault(phase["before"], {"status": "pending"})["note"] = "not started: rechecking first"
+            if phase["step"] in steps_detail:
+                steps_detail[phase["step"]]["phase"] = phase
         return {
             "summary": summary, "graph": graph, "timeline": timeline,
             "start": start_record(self.layer.path, self.id),
@@ -6248,15 +6295,7 @@ class RunModel:
             "usage": usage_view(state),
             "scripts": scripts,
             "runlog": [short(line) for line in runlog_tail],
-            "steps_detail": {name: {"detail": short(str(r.get("detail", ""))), "attempts": r.get("attempts"),
-                                    "status": step_status(data, name), "started": parse_time(r.get("started")),
-                                    "ended": parse_time(r.get("ended")), "discipline": discipline_view(r),
-                                    "fallback": fallback_view(r),
-                                    "bash_limit": bash_limit_view(r),
-                                    "skipped": _state_skipped(state, name),
-                                    "outcome": _state_outcome(state, name)[0],
-                                    "why": short(_state_outcome(state, name)[1])}
-                             for name, r in records.items()},
+            "steps_detail": steps_detail,
             "proof": proof_view(state, short),
             "proof_plan": proof_plan_view(state, short),
             "promotion": promotion_view(self.layer, self.id, state, short),
@@ -6366,6 +6405,89 @@ def layer_slots(layer: Layer, runs: list[dict[str, Any]], locks: set[tuple[int, 
             ports.append({"run": run_id, "ports": lease.get("ports") or [], "alive": alive})
     waiting = [r["id"] for r in running if r.get("waiting")]
     return {"pools": pools, "ports": ports, "source": source, "waiting": waiting}
+
+
+SLOT_WORDS = {"agents": "an agent slot", "checks": "a check slot", "runs": "a run slot"}
+
+
+def slot_holders(layer_path: Path, pool: str, limit: int) -> list[str]:
+    """Who holds each slot of a pool, from agents/.slots/<pool>.<n>.lock ("<pid> adw <id> …"), in
+    words ("run 5e6f7a8b step build"). A file that is missing, unreadable or names no run is
+    "holder unknown". Never raises."""
+    directory = layer_path / "agents" / ".slots"
+    holders = []
+    for index in range(max(1, limit)):
+        try:
+            text = (directory / f"{pool}.{index}.lock").read_text(errors="replace")[:300]
+        except (OSError, ValueError):
+            text = ""
+        if not re.search(r"adw [0-9a-fA-F]{8}", text):
+            holders.append("holder unknown")
+            continue
+        who = re.sub(r"^\d+\s*", "", text.strip())
+        holders.append(clip(re.sub(r"^adw ", "run ", who), 80))
+    return holders
+
+
+def queued_text(pool: str, limit: int, holders: list[str]) -> str:
+    """'waiting for an agent slot (2/2 busy: run 5e6f7a8b step build, holder unknown)'"""
+    return (f"waiting for {SLOT_WORDS.get(pool, f'a {pool} slot')} "
+            f"({len(holders)}/{limit or len(holders)} busy: {', '.join(holders)})")
+
+
+def freshen_phase(data: dict[str, Any], state: dict[str, Any], layer_path: Path) -> dict[str, Any] | None:
+    """A running freshen-<when> step in words: the new base commits it merges, then the checks it
+    re-runs after that (done, running, waiting for a check slot, queued). None otherwise."""
+    record = data.get("current") or {}
+    owner = str(record.get("name") or "")
+    if not data["running"] or not owner.startswith("freshen-"):
+        return None
+    when = owner.removeprefix("freshen-")
+    spans = data.get("spans") or {}
+    attempts = spans.get("attempts") or {}
+    open_waits = [w for w in spans.get("waits") or [] if w["end"] is None and w["pool"] == "checks"]
+    names = [name for name in data["steps"]
+             if (data["kinds"].get(name) == "check"
+                 and str(data["records"].get(name, {}).get("status") or "") not in {"pending", "skipped", ""})
+             or any(item.get("phase") == owner for item in attempts.get(name) or [])]
+    checks, started, active = [], [], False
+    for name in names:
+        items = [item for item in attempts.get(name) or [] if item.get("phase") == owner]
+        last = items[-1] if items else None
+        wait = next((w for w in reversed(open_waits) if w["who"].endswith(f" check {name}")), None)
+        if items:
+            started.append(items[0]["start"])
+        if last is not None:
+            active = True
+            if last.get("running"):
+                state_, text = "running", f"{name} running"
+            elif last.get("exit") == 0 or last.get("outcome") in CHECK_DECISIONS:
+                state_, text = "done", f"{name} ✓"
+            else:
+                state_, text = "failed", f"{name} ✗"
+        elif wait is not None:
+            active = True
+            started.append(wait["start"])
+            state_ = "waiting"
+            text = f"{name} " + queued_text("checks", wait["limit"], slot_holders(layer_path, "checks", wait["limit"]))
+        else:
+            state_, text = "queued", f"{name} queued"
+        checks.append({"name": name, "state": state_, "text": text})
+    if active:
+        kind = "recheck"
+        since = min((s for s in started if s is not None), default=None) or parse_time(record.get("started"))
+        text = "re-running checks after freshen: " + ", ".join(c["text"] for c in checks)
+    else:
+        kind = "freshen"
+        since = parse_time(record.get("started"))
+        plan = state.get("proof_plan") if isinstance(state.get("proof_plan"), dict) else {}
+        freshen = plan.get("freshen") if isinstance(plan.get("freshen"), dict) else {}
+        entry = freshen.get(when) if isinstance(freshen.get(when), dict) else {}
+        behind = entry.get("behind")
+        text = (f"merging {behind} new integration commits" if isinstance(behind, int) and not isinstance(behind, bool)
+                and behind > 0 else "merging new integration commits")
+    before = next((name for name in data["steps"] if data["kinds"].get(name) == "review"), "") if when == "review" else ""
+    return {"kind": kind, "step": owner, "since": since, "text": text, "checks": checks, "before": before}
 
 
 class UnixHTTPConnection(http.client.HTTPConnection):
@@ -8210,7 +8332,8 @@ class Model:
                     fresh = {"key": key, "layer": layer.key, "id": run_id, "status": "unknown", "adw": "?",
                              "problem": f"{type(exc).__name__}: {exc}"[:300], "steps": [], "title": "", "prompt": "",
                              "started": None, "ended": None, "duration": None, "cost": None, "tokens": {},
-                             "turns": 0, "current": None, "waiting": "", "container": None, "ports": [],
+                             "turns": 0, "current": None, "waiting": "", "queued": None, "phase": None,
+                             "container": None, "ports": [],
                              "outcome": {}, "error": "", "fanout_children": [], "artefacts": 0, "documents": 0, "mtime": now,
                              "klass": "", "dry_run": False, "source": "", "agents": 0, "cost_partial": False,
                              "failed_step": ""}
@@ -8866,6 +8989,9 @@ class Summaries:
         with self.lock:
             if key in self.pending:
                 return {"state": "pending"}, False
+            cached = read_summary(layer, run_id, sha)   # the worker may have written it and left `pending` since
+            if cached is not None:
+                return {"state": "ready", **cached}, False
             failed = self.failed.get(key)
             if failed and time.monotonic() - failed[0] < SUMMARY_RETRY:
                 return {"state": "failed", "note": f"no summary: {failed[1]}"}, False
@@ -9762,6 +9888,9 @@ class Jobs:
         verdict = job_liveness(job, now)
         if verdict and verdict["died"]:
             directory = self.dir(str(job.get("id") or ""))
+            fresh = read_json(directory / "job.json") if directory else None
+            if isinstance(fresh, dict) and fresh.get("status") != "running":
+                return fresh    # the runner wrote its outcome and exited after `job` was read
             job = {**job, "status": "interrupted", "ended": utc_stamp(now),
                    "reason": "its runner is gone (the machine restarted or the process was killed)",
                    "steps": [{**s, "status": "interrupted" if s.get("status") == "running" else s.get("status")}

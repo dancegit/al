@@ -274,6 +274,12 @@
     return el;
   }
 
+  /** A step waiting for a slot, or a run merging its base / re-running its checks, with how long it has
+   *  done so (ticks like every `data-since` figure). */
+  function phaseLine(text, since) {
+    return h("span", { class: "queued-text" }, text, " for ", h("b", { class: "num", "data-since": since, text: fmt.dur(now() - since) }));
+  }
+
   /** Where a run executes: the host of a run its layer placed on another machine, `home` for one that stayed
    *  (nothing for a layer that places no runs). */
   function hostBadge(run) {
@@ -2183,23 +2189,28 @@
 
     function card(run) {
       const el = cards.get(run.key) || h("div", { class: "run-card", tabindex: 0, onclick: () => go(`#/run/${enc(run.layer)}/${enc(run.id)}`) });
-      el.className = `run-card${run.waiting ? " waiting" : ""}${el.classList.contains("selected") ? " selected" : ""}`;
+      const waits = run.queued || run.waiting;
+      el.className = `run-card${waits ? " waiting" : ""}${el.classList.contains("selected") ? " selected" : ""}`;
       el.dataset.key = run.key;
       const current = run.current || {};
       const container = run.container;
+      const action = run.queued ? phaseLine(run.queued.text, run.queued.since)
+        : run.phase ? phaseLine(run.phase.text, run.phase.since)
+        : (run.waiting ? `waiting for a free ${run.waiting} slot` : (current.action || "working"));
       replace(el,
-        h("div", { class: "head" }, h("span", { class: `dot s-${run.waiting ? "waiting" : "running"}` }),
+        h("div", { class: "head" }, h("span", { class: `dot s-${waits ? "waiting" : "running"}` }),
           h("span", { class: "where", text: `${run.layer} · ${run.adw}` }), h("span", { class: "mono faint", text: run.id }),
           run.dry_run ? h("span", { class: "badge", text: "dry run" }) : null, hostBadge(run), promotionBadge(run), h("span", { class: "spacer" }), progress(run.steps)),
         h("div", { class: "title", text: run.title || "(no request text)" }),
         h("div", { class: "doing" }, h("span", { class: "step", text: current.step ? `▶ ${current.step}` : "▶" }),
-          h("span", { class: "action", text: run.waiting ? `waiting for a free ${run.waiting} slot` : (current.action || "working") })),
+          h("span", { class: "action" }, action)),
         h("div", { class: "facts" },
           h("span", {}, "elapsed ", h("b", { class: "num", "data-since": run.started || "", text: fmt.dur(now() - (run.started || now())) })),
           h("span", {}, "cost so far ", h("b", { class: "num", text: costOfLimit(run) }),
             costLabel(run) ? h("span", { class: "faint", text: " API-equivalent" }) : null, run.cost_partial ? h("span", { class: "faint", text: " +running step" }) : null),
           current.since ? h("span", {}, "step ", h("b", { class: "num", "data-since": current.since, text: fmt.dur(now() - current.since) })) : null,
-          run.waiting ? h("span", { class: "badge warn", text: `waiting: ${run.waiting} slot` }) : null,
+          run.queued ? h("span", { class: "badge warn queued", title: run.queued.text, text: "queued" })
+            : run.waiting && !run.phase ? h("span", { class: "badge warn", text: `waiting: ${run.waiting} slot` }) : null,
           run.ports && run.ports.length ? h("span", { class: "mono faint", text: `ports ${run.ports.join(",")}` }) : null),
         h("div", { class: "container", title: "container" }, container
           ? `⬡ ${container.name} · ${container.state || "?"}${container.cpu ? ` · CPU ${container.cpu}` : ""}${container.mem ? ` · ${container.mem}` : ""}${container.source === "run.log" ? " (from run.log)" : ""}`
@@ -3309,7 +3320,7 @@
         ["attempts", attempts.length ? h("ul", { class: "assign-attempts" }, attempts.map((a) => h("li", {},
           `${a.at ? `${fmt.time(Date.parse(a.at) / 1000)} · ` : ""}by ${a.by || "?"}${a.who ? ` (${a.who})` : ""} · ${a.kind || "?"} · `,
           a.run ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(a.run)}`, text: a.run }) : "no run",
-          ` · ${a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
+          ` · ${a.outcome === "started" ? "running" : a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
         ["limit", h("span", { class: `assign-limit${limited ? " reached" : ""}`,
           text: `given to an agent ${givenCount(p.clicks, " times")}${limited ? `: ${p.blocked_why || "the limit is reached"}` : ""}` })],
         ["note", startable ? text : ""],
@@ -3819,10 +3830,12 @@
               text: `process died · last seen ${fmt.ago(sm.last_seen)} (${fmt.time(sm.last_seen)})` }) : null,
             sm.status === "lost" ? h("span", { class: "badge lost", title: "its host stopped answering; the run is finished here and can be started again",
               text: `lost${lostNote(detail.state.remote)}` }) : null,
-            sm.waiting ? h("span", { class: "badge warn", text: `waiting for a ${sm.waiting} slot` }) : null,
+            sm.queued ? h("span", { class: "badge warn queued-head" }, phaseLine(sm.queued.text, sm.queued.since))
+              : sm.waiting && !sm.phase ? h("span", { class: "badge warn", text: `waiting for a ${sm.waiting} slot` }) : null,
+            sm.phase ? h("span", { class: "badge info phase-head" }, phaseLine(sm.phase.text, sm.phase.since)) : null,
             sm.status === "waiting" ? h("span", { class: "badge waiting", title: "a script step exited with a code it declares as waiting; the worktree is kept",
               text: `⏸ waiting${sm.waiting_step ? ` at ${sm.waiting_step.name}` : ""} · resume: ${sm.resume || ""}` }) : null,
-            sm.current ? h("span", { class: "badge info", text: `▶ ${sm.current.step}: ${sm.current.action}` }) : null,
+            sm.current ? h("span", { class: "badge info", text: sm.queued || sm.phase ? `▶ ${sm.current.step}` : `▶ ${sm.current.step}: ${sm.current.action}` }) : null,
             sm.bucket === "landed" && sm.landed_by ? h("a", { class: "badge good landing landed-by", href: `#/run/${enc(layerKey)}/${enc(sm.landed_by)}`,
               title: "the integration run that brought it onto its target", text: landedText(sm) })
               : sm.bucket === "landed" ? h("span", { class: "badge good landing", text: landedText(sm) }) : null,
@@ -4396,6 +4409,9 @@
         headEl.appendChild(h("a", { class: "toggle", href: link(["documents"], { path: doc.path }), text: `document: ${doc.name}` }));
       }
       panel.appendChild(headEl);
+      if (record.queued) panel.appendChild(h("div", { class: "step-queued warn" }, phaseLine(record.queued.text, record.queued.since)));
+      if (record.note) panel.appendChild(h("div", { class: "step-note dim", text: record.note }));
+      if (record.phase) panel.appendChild(h("div", { class: "step-phase" }, phaseLine(record.phase.text, record.phase.since)));
       panel.appendChild(h("div", { class: "summary-slot", dataset: { step } }, stepSummary(panel, step)));
       if (record.discipline) {
         const ok = record.discipline.ok;
