@@ -133,6 +133,11 @@ def complete(al: Any, app: Path, layer: Path, agent: str = "claude-code", mock: 
             layer, lambda claude: [claude, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode",
                                    "default", *isolation.argv_extra],
             isolation, scout_prompt(app, layer), say, raw=raw, kit=kit)
+    elif agent == "grok":
+        al_author.run_grok(layer, scout_prompt(app, layer), say, raw=raw, kit=kit, name="scout")
+    elif agent == "pi":
+        al_author.run_agent_cli(layer, lambda pi: al_author.pi_argv(pi, layer), al_tools.Isolation([], {}),
+                                scout_prompt(app, layer), say, raw=raw, kit=kit, program="pi")
     else:
         raise ScoutError(f"unknown agent {agent}")
     if al.app_fingerprint(app) != before:

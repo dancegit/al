@@ -1094,7 +1094,9 @@ f0000012  person       skipped: needs-a-person: 1 item of run f0000012 only a pe
 
 The limits. You can give one run to an agent twice; after that `al assign` refuses with `limit` until
 you say `--override`, which allows one more (the preview then counts `limit:      2 of 2 used, and 1
-more by --override`). Every attempt is kept with its outcome (in
+more by --override`). Every attempt counts toward the two: yours, the dashboard's and the stand-in's.
+A run that another run is already integrating, resuming or restarting is refused with `running`, and
+the refusal names that run (the preview lists its attempt as `running`). Every attempt is kept with its outcome (in
 `agents/<run>/assign.json`, in the run's events as `assign.attempt` and `assign.outcome`, and in the
 preview under `attempts:`). When two attempts stopped for the same reason, the refusal says so (`it
 stopped twice for the same reason (…): it stays with you`). A second blocker round continues from the
@@ -1594,6 +1596,70 @@ Runs in flight keep the models they started with; fan-out candidates use their p
 records which model each tier meant and why: the `tiers:` line of its summary, `models` in its
 `state.json` and its `run.start` event, and the run's page in the dashboard.
 
+**Choose the agent CLI: claude-code, grok or pi.** A layer's `claude-code` agents run on the `claude`
+CLI by default. Per layer and per machine you can run them on the `grok` CLI instead; agents of
+other kinds (codex, custom, mock) are never switched. Which CLI a run uses (first match wins):
+`--agent grok` (or `--agent claude-code`) on `adws/adw_*.py`, then `AL_AGENT=grok`, then the local
+setting `agents/settings/agent.json` (`{"agent": "grok", "version": 1}`, never committed, written by
+the dashboard's Models panel after a confirmation; no file means claude-code), then the layer's
+`(agent claude-code …)`. The choice is read when a run starts and kept in its `state.json`
+(`overrides.agent`); a run in flight keeps its agent, and fan-out candidates inherit it through
+`AL_AGENT`.
+
+**Or on pi, a local model.** `--agent pi` (or `AL_AGENT=pi`, or the Models panel) runs the layer's
+`claude-code` agents on the [pi coding agent](https://github.com/earendil-works/pi-coding-agent) CLI,
+which talks to any model pi is configured for, including a model served on this machine (llama.cpp,
+Ollama). `kit/runtime/adw_modules/pi_stream.py` runs `pi --mode json` and prints Claude Code
+stream-json, so transcripts, the dashboard's journal and the result parser read a pi call unchanged.
+The model of each tier is a pi `provider/model` id from `AL_PI_MODEL` (every tier), `--model`,
+`AL_MODELS` or the local model setting; else the layer's own `pi` agent (kind `pi`); else the built-in
+`PI_TIERS` (`qwen4-local/qwen4-35b-a3b`). `AL_PI_THINKING` sets pi's thinking level (default `low`).
+For the `qwen4-local` provider the translator starts the local server (`systemctl --user start
+qwen4-server`) when it is not answering. Inside an agent-inside podman environment pi runs in the run's container
+(the image installs Node.js and the pi CLI, pinned like grok; `tools/al` PI_CLI_VERSION), with the
+host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
+forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
+translator stays on the host. Without a container pi runs on the host, where it has no permission
+sandbox: use it where the work tree is a disposable worktree. Preflight checks the agent the run's
+switch chose (`pi --version`, `grok --version`), not only the declared one. `al create`, `al author` and `al scout` take `--agent pi` (and
+`--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent
+picker (`al dashboard --author-agent pi|grok` sets its default).
+
+On grok, the model of each tier is a `grok-…` id given for that tier by `--model`, `AL_MODELS` or the
+local model setting; else that tier of the layer's own `grok` agent when it declares one (the agent of
+the limit fallback below, which the switch then uses); else the built-in table `GROK_TIERS`: `base` →
+`grok-4.7-build-fast`, `heavy` → `grok-4.7` (any other tier → `grok-4.7`). A model id that is not a
+grok id is ignored for a grok call. A step the switch sent to grok is recorded with `agent: "grok"`,
+`agent_kind`, `model` and `agent_from` (`--agent`, `AL_AGENT` or `local setting`) on the step record
+and the agent call, and no `ranOnFallback`; the dashboard's step page shows a neutral line
+"agent grok (grok), model grok-4.7; the layer's chosen agent (local setting)". The Claude
+subscription threshold (`#:limit-stop-percent`) is not applied to a call that runs on grok by choice.
+
+One resolver (`models.route`, with `models.after_limit` for the hops) decides every call, so the
+switch and the limit fallback never disagree:
+
+| The call ran on | Refused at a usage or rate limit |
+|---|---|
+| claude-code, Fable (choice claude-code) | retried once on Opus 5.5 |
+| claude-code, Opus 5.5, the layer declares a `grok` agent | retried once on that grok agent, strongest tier |
+| claude-code, Opus 5.5, no declared `grok` agent | the step stops |
+| grok, chosen by the switch | the step stops with the error: grok is the end of the chain, with no hop back to Claude and no loop |
+| grok, reached by the fallback | the step stops |
+
+Sandbox: the agent-inside image of a workflow with a `claude-code` agent installs the grok CLI
+too: release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
+architecture (`al gen` writes the line into `env/Containerfile`; it does not fail the build when the
+download or the check fails, and then keeps no grok). A `#:setup` line that contains `x.ai/cli/`
+replaces it. When grok is
+chosen but the CLI is not where the call runs, the step fails with a clear error ("the grok CLI is
+not available …: install it …, or set the agent back to claude-code"); a sandboxed agent is never
+moved to the host. Flags the installed CLI does not list in `grok --help` (`--add-dir`,
+`--no-memory`) are left off. Keys: al reads no key to make the call; the values of `XAI_API_KEY` and
+`GROK_API_KEY` are redacted from a grok call's transcript, logs and records. With `#:agent-inside #t`,
+and only when the layer declares a `grok` agent or the run's switch chose grok, the run's container
+gets `~/.grok/auth.json` read-only (when it exists) over a writable `~/.grok`, and
+`XAI_API_KEY` / `GROK_API_KEY` by name only, whichever is set; a claude-only run gets neither.
+
 **When Fable hits its usage limit.** An agent call of a `claude-code` agent that is routed to
 `claude-fable-5-2` and refused at a usage or rate limit (a provider "usage limit reached" message
 counts) is retried once on `claude-opus-5-5`. The retry never goes below Opus 5.5 and is never used
@@ -1618,8 +1684,10 @@ reads "ran on fallback model grok (opus usage limit)". A limit or any error on t
 the step as before, with no further hop. A layer without a `grok` agent behaves exactly as before:
 the Opus limit stops the run. This is an explicit exception to the Opus 5.5 floor, decided by the
 project owner and scoped to limit fallbacks in al's router
-(`models.LIMIT_FALLBACK_AGENTS`); Grok is never selected by normal routing, and `FALLBACK_MODELS`
-still only maps Fable to Opus 5.5. Keys: al reads no key to make the call; it passes the
+(`models.LIMIT_FALLBACK_AGENTS`). The hop is decided by the same resolver as the agent switch above
+(`models.route` / `models.after_limit`). Grok is never selected by normal routing (only by this
+fallback, or by the agent switch when you choose it), and `FALLBACK_MODELS` still only maps Fable to
+Opus 5.5. Keys: al reads no key to make the call; it passes the
 environment to the grok agent's own command, which reads `XAI_API_KEY` from the environment or
 `~/.claude/.env`. The values of `XAI_API_KEY` and `GROK_API_KEY` are redacted from that call's
 transcript, logs and records.

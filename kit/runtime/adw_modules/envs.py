@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterator
 
-from . import events, gitsafe, slots
+from . import events, gitsafe, models, slots
 from .errors import LayerError, StepFailed
 
 PODMAN_BUILD_TIMEOUT = 3600
@@ -131,8 +131,30 @@ def release_ports(layer_dir: Path, adw_id: str) -> None:
 CACHE_ENV = {"uv": ["UV_CACHE_DIR"], "pip": ["PIP_CACHE_DIR"], "cargo": ["CARGO_HOME"],
              "go": ["GOMODCACHE"], "npm": ["npm_config_cache"], "pre-commit": ["PRE_COMMIT_HOME"]}
 CREDENTIALS = {"claude": (".claude/.credentials.json", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
-               "codex": (".codex/auth.json", ["OPENAI_API_KEY"])}
+               "codex": (".codex/auth.json", ["OPENAI_API_KEY"]),
+               "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"]),
+               # pi's model registry (providers such as a local llama.cpp server); no key variables
+               "pi": (".pi/agent/models.json", [])}
 CONTAINER_HOME = "/tmp/home"
+# key variables forwarded by name (`-e NAME`): the value never enters podman's argv
+NAME_ONLY_CREDENTIALS = frozenset({"grok"})
+# A file mount's parent is created root:root 0755. The container runs as the host uid, so it can
+# read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
+# any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.
+CREDENTIAL_HOME_TMPFS_SIZE = "1g"
+
+
+def pasta_forward(ports: list[int]) -> str:
+    """pasta options forwarding the container's loopback `ports` to the host's (one `-T` per port: podman
+    splits the option string on commas, so `-T,8080,11434` would hand pasta a stray `11434`)."""
+    return ",".join(f"-T,{port}" for port in ports)
+
+
+def credential_home_tmpfs(relpath: str) -> str:
+    """`--tmpfs` spec for the directory that holds one login file (`/.grok`, `/.claude`)."""
+    return f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,mode=1777,size={CREDENTIAL_HOME_TMPFS_SIZE}"
+
+
 DEFAULT_PIDS_LIMIT = 2048
 DEFAULT_TMP_SIZE = "8g"
 READY_POLL_SECONDS = 1.0
@@ -149,8 +171,9 @@ def hardening_flags(option: dict[str, Any]) -> list[str]:
     --userns=keep-id the container user IS the host uid, so the worktree, the quarantine and the
     `:U` cache volumes are owned by it and nothing needs a capability: git add/commit, Python and
     cache writes all work with every capability dropped and no-new-privileges set. --read-only
-    keeps the image immutable; /tmp is a private tmpfs (and HOME=/tmp/home lives in it, created by
-    podman for the HOME variable); bind mounts and named volumes stay writable."""
+    keeps the image immutable; /tmp is a private tmpfs (and HOME=/tmp/home lives in it, created at
+    container start, or is a tmpfs of its own when a login is mounted); bind mounts and named
+    volumes stay writable."""
     flags = ["--cap-drop=ALL", "--security-opt=no-new-privileges",
              "--pids-limit", str(int(option.get("pidsLimit") or DEFAULT_PIDS_LIMIT))]
     if option.get("readOnlyRoot"):
@@ -361,8 +384,10 @@ class EnvStack:
 
     # ------------------------------------------------------------------ podman
 
-    def _podman_env(self) -> dict[str, str]:
-        """Variables set inside the container: ports, cache locations, forwarded agent credentials."""
+    def _podman_env(self) -> dict[str, str | None]:
+        """Variables set inside the container: ports, cache locations, forwarded agent credentials.
+        A value of None means the variable is passed by name only (`-e NAME`, podman takes the value
+        from its own environment): grok's key variables, so a key never enters podman's argv."""
         option = self.podman_option or {}
         env = {**self.env, "HOME": CONTAINER_HOME}  # per container (created at start), never the image's or host's
         for name in option.get("caches", []):
@@ -371,10 +396,10 @@ class EnvStack:
         if "go" in option.get("caches", []):
             env["GOCACHE"] = "/caches/go/build"
         if option.get("agentInside"):
-            for name in option.get("credentials", []):
+            for name in self.credential_names():
                 for variable in CREDENTIALS[name][1]:
                     if os.environ.get(variable):
-                        env[variable] = os.environ[variable]
+                        env[variable] = None if name in NAME_ONLY_CREDENTIALS else os.environ[variable]
         sandbox = self.sandbox
         if sandbox is not None:  # new objects go to the run's quarantine, never into the app's store
             env["GIT_OBJECT_DIRECTORY"] = str(sandbox.quarantine)
@@ -409,9 +434,15 @@ class EnvStack:
             for directory in run_dirs:
                 directory.mkdir(parents=True, exist_ok=True)
                 mounts += ["-v", f"{directory}:{directory}"]
-            for name in option.get("credentials", []):
+            home = False
+            for name in self.credential_names():
                 copy = self._sync_credential(name)
                 if copy is not None:
+                    if not home:  # a mount below HOME makes podman create HOME root-owned 0755: give it its own, sticky 1777 like the image's /tmp/home
+                        mounts += ["--tmpfs", f"{CONTAINER_HOME}:rw,mode=1777,size={option.get('tmpSize') or DEFAULT_TMP_SIZE}"]
+                        home = True
+                    # a writable parent, the login :ro on top of it
+                    mounts += ["--tmpfs", credential_home_tmpfs(CREDENTIALS[name][0])]
                     mounts += ["-v", f"{copy}:{CONTAINER_HOME}/{CREDENTIALS[name][0]}:ro"]
         mounts += ["-v", f"{worktree}:{worktree}", "-v", f"{git_dir}:{git_dir}:ro"]
         for name in ("refs", "logs", "reftable"):
@@ -438,6 +469,13 @@ class EnvStack:
             raise LayerError(f"Unknown podman network: {option.get('network')}")
         # "slirp" = podman's default rootless user-mode network (pasta or slirp4netns), so no flag.
         network = [] if option["network"] == "slirp" else ["--network", option["network"]]
+        if option["network"] == "slirp" and option.get("agentInside") and self.pi_chosen():
+            # pi inside the container talks to a model server on the host's loopback (e.g. llama.cpp on
+            # 127.0.0.1:8080): pasta forwards those ports, so its usual baseUrl works unchanged
+            from . import pi_stream
+            ports = pi_stream.local_ports()
+            if ports:
+                network = ["--network", "pasta:" + pasta_forward(ports)]
         publish = [flag for container_port, host_port in zip(option.get("publish") or [], self.state.ports)
                    for flag in ("-p", f"127.0.0.1:{host_port}:{container_port}")]
         return ["--userns=keep-id", *network, *publish]
@@ -538,8 +576,9 @@ class EnvStack:
             raise StepFailed("environment setup", f"podman container start failed: {exc}") from exc
         if result.returncode:
             raise StepFailed("environment setup", result.stderr.strip() or "podman container start failed")
-        # HOME lives on the container's own fresh /tmp (a tmpfs with a read-only root); podman only
-        # creates it as a side effect of a credential mount, so create it here, as the container's user.
+        # Without a credential, HOME lives on the container's own fresh /tmp (a tmpfs with a read-only
+        # root) and is created here, as the container's user; with a credential it is the home tmpfs
+        # of _podman_mounts and this mkdir -p is a no-op.
         if not _podman_ok(["exec", name, "mkdir", "-p", CONTAINER_HOME]):
             raise StepFailed("environment setup", f"could not create {CONTAINER_HOME} in container {name}")
         self._container = name
@@ -551,7 +590,8 @@ class EnvStack:
         if not self.state.worktree:
             raise LayerError("podman environment requires a worktree environment")
         self._ensure_podman_image()
-        env_flags = [flag for key, value in self._podman_env().items() for flag in ("-e", f"{key}={value}")]
+        env_flags = [flag for key, value in self._podman_env().items()
+                     for flag in (("-e", key) if value is None else ("-e", f"{key}={value}"))]
         stdin = ["-i"] if interactive else []
         if option.get("scope", "run") == "run":
             return ["podman", "exec", *stdin, "-w", str(self.state.worktree), *env_flags,
@@ -578,6 +618,24 @@ class EnvStack:
     @property
     def agent_inside(self) -> bool:
         return bool(self.podman_option and self.podman_option.get("agentInside"))
+
+    def credential_names(self) -> list[str]:
+        """Logins the run's container receives: the declared #:credentials, and grok for an
+        agent-inside run that can use it. grok cannot be declared in #:credentials; it is offered
+        only when the layer declares a grok agent (the limit fallback) or the run's switch chose
+        grok, so a claude-only run gets neither its login nor its keys. Its file is mounted only when
+        it exists, and a variable is forwarded only when it is set."""
+        names = [str(n) for n in (self.podman_option or {}).get("credentials") or []]
+        chosen = (getattr(self.state, "overrides", None) or {}).get("agent") == models.GROK_AGENT
+        if (self.agent_inside and "grok" not in names
+                and (chosen or models.declared_grok_agent(self.layer) is not None)):
+            names.append("grok")
+        if self.agent_inside and "pi" not in names and self.pi_chosen():
+            names.append("pi")   # the run's switch chose pi: its model registry, mounted read-only
+        return names
+
+    def pi_chosen(self) -> bool:
+        return (getattr(self.state, "overrides", None) or {}).get("agent") == models.PI_AGENT
 
     def _sync_credential(self, name: str) -> Path | None:
         """The run's own copy of a credential file, brought up to date with the host's. The container
@@ -607,7 +665,7 @@ class EnvStack:
         """argv that runs an agent CLI: inside the container when the podman option says so
         (the agent itself is then sandboxed), else under the nix dev shell, else on the host."""
         if self.agent_inside:
-            names = list((self.podman_option or {}).get("credentials", []))
+            names = self.credential_names()
             for name in names:
                 self._sync_credential(name)
             if names and getattr(self, "_credential_follower", None) is None:

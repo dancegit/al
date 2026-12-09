@@ -250,7 +250,7 @@ def summary(state: Any) -> str:
     if extra:
         text += f" ({', '.join(extra)})"
     if record.get("unreported"):
-        text += f"; reports no cost, counted as $0: {', '.join(record['unreported'])}"
+        text += f"; cost unknown (reports no cost, not counted against the limits): {', '.join(record['unreported'])}"
     stopped = state.budget.get("stopped")
     if stopped:
         text += f"; STOPPED by {stopped['reason']}"

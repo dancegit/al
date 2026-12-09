@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import secrets
 import shutil
 import subprocess
@@ -189,6 +190,68 @@ def test_tampering_from_inside_is_refused_by_the_host(stack, app_repo, attack) -
     assert _snapshot(app_repo) == before
 
 
+@pytest.mark.parametrize("read_only", [False, True])
+def test_home_is_writable_by_the_run_user_with_a_grok_login(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                            read_only) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    (fake_home / ".grok").mkdir(parents=True)
+    (fake_home / ".grok" / "auth.json").write_text(json.dumps({"login": "placeholder"}), encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [worktree, {**box, "agentInside": True, "readOnlyRoot": read_only}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt="grok home", klass="chore")
+    state.overrides = {"agent": "grok"}   # the run's switch chose grok: only then does grok's login reach it
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, "set -e; "
+                               f'test "$(id -u)" = "{os.getuid()}"; '
+                               'test -w "$HOME"; '
+                               'echo h > "$HOME/a.txt"; '
+                               'mkdir -p "$HOME/.cache" && echo c > "$HOME/.cache/x"; '
+                               'test -r "$HOME/.grok/auth.json"; '
+                               'if ( echo x > "$HOME/.grok/auth.json" ) 2>/dev/null; then exit 3; fi; '  # set -e ignores `!`
+                               'echo s > "$HOME/.grok/session.json"')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_claude_login_folder_is_writable_by_the_run_user(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                         read_only) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    (fake_home / ".claude").mkdir(parents=True)
+    (fake_home / ".claude" / ".credentials.json").write_text(json.dumps({"login": "placeholder"}),
+                                                             encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [
+        worktree, {**box, "agentInside": True, "readOnlyRoot": read_only, "credentials": ["claude"]}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt="claude home", klass="chore")
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, "set -e; "
+                               f'test "$(id -u)" = "{os.getuid()}"; '
+                               'test -r "$HOME/.claude/.credentials.json"; '
+                               'if ( echo x > "$HOME/.claude/.credentials.json" ) 2>/dev/null; then exit 3; fi; '
+                               'echo s > "$HOME/.claude/session.json"')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
+
+
 def test_end_to_end_sandboxed_mock_run(make_layer, app_repo, sandbox_image, monkeypatch) -> None:
     monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
     adw_id = "5c" + secrets.token_hex(3)
@@ -218,12 +281,42 @@ def test_end_to_end_sandboxed_mock_run(make_layer, app_repo, sandbox_image, monk
     script = layer / "mock" / "demo" / "build.json"
     script.parent.mkdir(parents=True)
     script.write_text(json.dumps({"files": {"feature.py": "FEATURE = True\n"}}), encoding="utf-8")
+    # a remote one commit ahead of the app: host `git fetch` from it while the run is live
+    host_env = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
+
+    def host_git(*args: str, cwd: Path = app_repo) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", "-C", str(cwd), *args], env=host_env, capture_output=True, text=True,
+                              timeout=120, check=False)
+
+    remote = layer.parent / "remote.git"
+    assert host_git("clone", "-q", "--bare", str(app_repo), str(remote)).returncode == 0
+    upstream = host_git("-c", "user.name=t", "-c", "user.email=t@t", "commit-tree",
+                        host_git("rev-parse", "main^{tree}", cwd=remote).stdout.strip(), "-p", "main",
+                        "-m", "upstream", cwd=remote).stdout.strip()
+    assert host_git("update-ref", "refs/heads/main", upstream, cwd=remote).returncode == 0
+    live: dict[str, subprocess.CompletedProcess[str]] = {}
+    real_execute = steps._execute_step
+
+    def execute(layer_, state_, adw, step, env_stack):
+        if step.get("name") == "review":                   # the build's commit is in the worktree's HEAD
+            live["fetch"] = host_git("fetch", str(remote), "main")
+            live["fsck"] = host_git("fsck", "--connectivity-only")
+        real_execute(layer_, state_, adw, step, env_stack)
+        if step.get("name") == "build":                    # commit inside the container, as an agent does
+            code, output = steps.run_command(
+                env_stack.wrap("git add -A && git -c user.name=t -c user.email=t@t commit -qm build"),
+                env_stack.cwd, env_stack.process_env(), 120)
+            assert code == 0, output
+
+    monkeypatch.setattr(steps, "_execute_step", execute)
     before = _snapshot(app_repo)
     try:
         assert main("demo", layer, ["Add a feature", "--adw-id", adw_id]) == 0, \
             (layer / f"agents/{adw_id}/run.log").read_text()
     finally:
         _podman("rm", "-f", f"al-test-layer-{adw_id}")
+    for name in ("fetch", "fsck"):
+        assert live[name].returncode == 0, (name, live[name].stdout + live[name].stderr)
     state = json.loads((layer / f"agents/{adw_id}/state.json").read_text())
     assert state["status"] == "passed" and state["checks"]["test"]["exit"] == 0
     assert state["ship"]["action"] == "merge" and state["ship"]["target"] == "al/ship/main"

@@ -194,6 +194,7 @@ def test_start_form_shows_detected_choices_and_a_change_reaches_the_job(tmp_path
     import json
     al = wf.fake_al(tmp_path / "bin" / "al", choices=wf.FORGEJO_CHOICES)
     running = serve(tmp_path, workspace, al)
+    page = None
     try:
         page = tab(running)
         open_(page, "/repo/fern")
@@ -220,6 +221,8 @@ def test_start_form_shows_detected_choices_and_a_change_reaches_the_job(tmp_path
         assert author["argv"][-2:] == ["--choice", "review=agent"] and "forge=forgejo" not in " ".join(author["argv"])
         assert record["choices"] == {"review": "agent"}
     finally:
+        if page is not None:   # the job page keeps polling: close it before its server goes
+            page.context.close()
         stop_server(running)
 
 

@@ -480,7 +480,7 @@ def test_stand_in_gives_a_rejected_run_once(make_layer, app_repo, capsys):
     assert len(spawned) == 1 and integration_runs(layer) == [new]
     assert "given to an agent once already; the run stays with a person" in out
     found = assign.plan(loaded, run)
-    assert (found["clicks"], found["left"], found["blocked"]) == (0, 2, ""), "the stand-in's attempt is not a click"
+    assert (found["clicks"], found["left"], found["blocked"]) == (1, 1, ""), "the stand-in's attempt counts"
 
 
 def test_stand_in_still_integrates_a_conflict(make_layer, app_repo, capsys):
