@@ -1235,6 +1235,10 @@ GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df53
 ENSURE_CURL = ("((command -v curl && command -v xz && [ -e /etc/ssl/certs/ca-certificates.crt ]) >/dev/null 2>&1 "
                "|| (apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils "
                "&& rm -rf /var/lib/apt/lists/*))")
+# the same without xz, for a download that is not an .xz archive (grok's single binary)
+ENSURE_CURL_ONLY = ("(([ -e /etc/ssl/certs/ca-certificates.crt ] && command -v curl) >/dev/null 2>&1 "
+                    "|| (apt-get update && apt-get install -y --no-install-recommends curl ca-certificates "
+                    "&& rm -rf /var/lib/apt/lists/*))")
 # The pi coding agent CLI (a local model such as Qwen4 through the agent switch) and the Node.js it needs
 # (pi needs node >= 22.19; Debian stable has 20). Node comes from https://nodejs.org/dist/<version>/, checked
 # against its SHASUMS256.txt; the version and the sums are raised together.
@@ -1268,7 +1272,7 @@ def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok
     architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
     download = f"{root}/bin/grok.download"
     arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
-    return (f'({ENSURE_CURL} && a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
+    return (f'({ENSURE_CURL_ONLY} && a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
             f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
             f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
             f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
