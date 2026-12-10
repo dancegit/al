@@ -17,9 +17,11 @@ checks/, scripts/ and fanout/) travel as byte ranges; a range is written only wh
 has exactly the size the range starts at. Every other file travels whole and replaces the home
 file atomically. Symbolic links and special files never travel.
 
-Cursor: {path: {size, mtime_ns, sha, sha_len, shift}}, kept at home in
+Cursor: {path: {size, mtime_ns, sha, sha_len, read_ns, shift}}, kept at home in
 agents/<id>/.remote/cursor.json. `sha` is the hash of the first `sha_len` bytes of an append-only
-file, so a file that was rewritten on the host is sent whole again; `shift` is how many bytes the
+file, so a file that was rewritten on the host is sent whole again; for a whole file it is the
+hash of all of it, compared when its mtime is too close to `read_ns` (when the host read it) for
+size and mtime to tell a rewrite apart; `shift` is how many bytes the
 home file holds in front of the host's first byte (a run restarted on another host keeps the
 record of its first attempt).
 
@@ -36,6 +38,7 @@ import os
 import socket
 import stat
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -46,6 +49,8 @@ from .errors import LayerError
 PROTOCOL = 1
 MAX_REPLY = 8 * 1024 * 1024
 SHA_LEN = 4096
+# a file rewritten this soon after it was read may keep its size and mtime (timestamps are coarse)
+RACY_NS = 2_000_000_000
 EXCLUDED = ("objects", "credentials", "incoming.git", ".remote", "summaries")
 APPEND_NAMES = ("events.jsonl", "run.log", "launch.log", "raw.jsonl", "stderr.log")
 APPEND_DIRS = ("checks", "scripts", "fanout")
@@ -150,6 +155,7 @@ def delta(roots: list[tuple[str, Path]], cursor: dict[str, Any], header: dict[st
     entries: list[dict[str, Any]] = []
     chunks: list[bytes] = []
     total, more = 0, False
+    started = time.time_ns()
     files = sorted(_files(roots), key=lambda item: (not item[0].endswith("/state.json"), item[0]))
     for name, path, info in files:
         seen = cursor.get(name) if isinstance(cursor.get(name), dict) else None
@@ -163,7 +169,9 @@ def delta(roots: list[tuple[str, Path]], cursor: dict[str, Any], header: dict[st
                 continue
             offset = known if same else 0
             appendable = same
-        elif seen is not None and int(seen.get("size", -1)) == info.st_size and seen.get("mtime_ns") == info.st_mtime_ns:
+        elif seen is not None and int(seen.get("size", -1)) == info.st_size and seen.get("mtime_ns") == info.st_mtime_ns and (
+                info.st_mtime_ns + RACY_NS < int(seen.get("read_ns") or 0)
+                or (seen.get("sha") and _head_sha(path, -1) == seen["sha"])):
             continue
         room = limit - total
         if room <= 0 or (not appendable and info.st_size > room and entries):
@@ -183,6 +191,8 @@ def delta(roots: list[tuple[str, Path]], cursor: dict[str, Any], header: dict[st
             length = min(SHA_LEN, offset + len(data))
             entry.update(sha=_head_sha(path, length), sha_len=length)
             more = more or offset + len(data) < info.st_size
+        else:
+            entry.update(sha=hashlib.sha256(data).hexdigest(), read_ns=started)
         entries.append(entry)
         chunks.append(data)
         total += len(data)
@@ -402,7 +412,8 @@ def apply(layer: Any, run_id: str, data: bytes) -> dict[str, Any]:
                 cursor[path] = {**seen, "size": max(0, size - shift), "shift": shift, "sha": "", "sha_len": 0}
         else:
             _replace(target, chunk)
-            cursor[path] = {"size": entry["bytes"], "mtime_ns": entry.get("mtime_ns")}
+            cursor[path] = {"size": entry["bytes"], "mtime_ns": entry.get("mtime_ns"),
+                            "sha": entry.get("sha", ""), "read_ns": entry.get("read_ns", 0)}
             changed.append(path)
             count += len(chunk)
     save_cursor(layer, run_id, cursor)

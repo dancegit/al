@@ -161,7 +161,8 @@ def _tracked(layer: Any, plan: Any) -> bool:
 
 def _depth_fields(acc: dict[str, Any]) -> dict[str, Any]:
     return {"depth": acc.get("depth"), "selected": acc.get("selected"), "total": acc.get("total"),
-            "strategies": dict(acc.get("strategies") or {})}
+            "strategies": dict(acc.get("strategies") or {}), "paths": acc.get("paths"),
+            "routed": dict(acc.get("routed") or {}), "unselected": list(acc.get("unselected") or [])}
 
 
 def _work_root(layer: Any, state: Any, env_stack: Any) -> Path:
@@ -290,6 +291,9 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
     state.save(layer.layer_dir)
     if acc is not None:
         print(f"[adw {state.adw_id}] check {name}: {testing.accounting_text(acc)}")
+        for path in acc.get("unselected") or []:
+            print(f"[adw {state.adw_id}] check {name}: changed test {path} is in no required check's test root: "
+                  "not selected")
         if time_limit:
             print(f"[adw {state.adw_id}] check {name}: {time_limit}")
         if exit_code == 0 and plan.depth == "full":
