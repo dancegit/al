@@ -12,10 +12,12 @@ import importlib.machinery
 import importlib.util
 import copy
 import hashlib
+import json
 import os
 import platform
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -243,3 +245,36 @@ def test_a_verified_artefact_installs_the_cli_and_checks_its_version(tmp_path, k
     done = _run(_line(kind, "9.9.8", digest, root, bin_dir, tmp_path), fake, body)
     assert done.returncode != 0
     assert f"al: {bin_dir / CLI_BIN[kind]} --version is not 9.9.8" in done.stderr
+
+
+RUNTIME_CHECK = """import json, sys
+from adw_modules import ir, models, sandbox
+from adw_modules.errors import LayerError
+print(json.dumps(sandbox.SWITCH_CLI_MARK))
+layer = ir.load(sys.argv[1])
+try:
+    models.check_overrides(layer, layer.validate_adw("a"), models.overrides(None, [], None, environ={}, agent="grok"))
+    print("ok")
+except LayerError as exc:
+    print(f"refused: {exc}")
+"""
+
+
+@pytest.mark.parametrize("case", ["claude-only", "declared-grok", "host-agent"])
+def test_the_runtime_refuses_the_switch_exactly_when_the_generated_image_has_no_grok(tmp_path, case):
+    app = env_fixtures.build(tmp_path, "tarn")
+    agent = f"(agent claude-code)\n  {GROK_AGENT}" if case == "declared-grok" else "(agent claude-code)"
+    layer = layer_for(app, PLAIN.format(inside="#f" if case == "host-agent" else "#t"), agent=agent)
+    gen(layer)
+    env = {k: v for k, v in os.environ.items() if k != "AL_APP_ROOT"}
+    env["PYTHONPATH"] = str(ROOT / "kit/runtime")
+    done = subprocess.run([sys.executable, "-c", RUNTIME_CHECK, str(layer)], capture_output=True, text=True, env=env)
+    assert done.returncode == 0, done.stderr
+    marks_line, verdict = done.stdout.strip().splitlines()
+    marks = json.loads(marks_line)
+    assert marks and all(mark == TOOL.AGENT_CLI_MARK[kind] for kind, mark in marks.items())
+    if case == "claude-only":
+        assert TOOL.AGENT_CLI_MARK["grok"] not in _containerfile(layer)
+        assert verdict.startswith("refused: ") and "grok" in verdict
+    else:
+        assert verdict == "ok"

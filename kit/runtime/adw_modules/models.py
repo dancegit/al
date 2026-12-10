@@ -328,7 +328,9 @@ def overrides(model_set: str | None, models: list[str] | None, max_cost: str | N
 
 def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any]) -> None:
     """A forced tier must exist on every agent the workflow uses; a remapped tier on at least one; the
-    grok switch is refused under any cost limit, since grok reports no cost to count against it."""
+    grok switch is refused under any cost limit, since grok reports no cost to count against it; a per-run
+    switch (--agent / AL_AGENT) to grok or pi is refused when the workflow's agent runs inside its podman
+    environment and the sandbox image's recipe (env/Containerfile) does not install that CLI."""
     tier = str(over.get("tier") or "")
     if tier:
         for agent_id in agents_used(layer, adw):
@@ -349,6 +351,22 @@ def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any])
             raise LayerError(f"{source} grok: the grok CLI reports no cost, so a run with a cost limit "
                              "(#:run-usd / #:step-usd / #:day-usd / --max-cost) cannot run on grok: remove the "
                              "limit for this run or choose --agent claude-code")
+    chosen = str(over.get("agent") or "")
+    source = (over.get("from") or {}).get("agent")
+    if chosen in (GROK_AGENT, PI_AGENT) and source in ("--agent", ENV_AGENT):
+        from . import sandbox   # here, not at the top: envs → models
+        binary = sandbox.missing_switch_cli(layer, dict(adw), chosen)
+        if binary:
+            option_id = (sandbox._stack_podman(layer, dict(adw)) or {}).get("id")
+            if chosen == GROK_AGENT:
+                how = ("declare a grok agent in agentic.rkt ((agent … #:id grok …)) or set the layer's agent switch "
+                       "to grok (agents/settings/agent.json, the dashboard's Models panel), then run `al gen`; "
+                       "or install it with a #:setup line")
+            else:
+                how = "run `al gen` (a toolchain image gets no switch CLIs: install it with a #:setup line)"
+            raise LayerError(f"{source} {chosen}: this workflow's agent runs inside its podman environment "
+                             f"`{option_id}` (#:agent-inside #t) and the sandbox image (env/Containerfile) "
+                             f"installs no {binary} CLI; " + how)
 
 
 def agents_used(layer: Any, adw: Mapping[str, Any]) -> list[str]:
