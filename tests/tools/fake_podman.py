@@ -24,6 +24,10 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve()
+if str(HERE.parents[1]) not in sys.path:    # tests/fake_exec.py, also when this file runs as the fake podman
+    sys.path.append(str(HERE.parents[1]))
+
+from fake_exec import write_executable  # noqa: E402
 
 
 def install(bin_dir: Path, state: Path, registry: Path | None = None) -> Path:
@@ -32,8 +36,7 @@ def install(bin_dir: Path, state: Path, registry: Path | None = None) -> Path:
     if path.exists() or path.is_symlink():
         path.unlink()
     reg = f" --registry {registry}" if registry else ""
-    path.write_text(f'#!/bin/sh\nexec {sys.executable} -I {HERE} --state {state}{reg} "$@"\n')
-    path.chmod(0o755)
+    write_executable(path, f'#!/bin/sh\nexec {sys.executable} -I {HERE} --state {state}{reg} "$@"\n')
     return path
 
 
@@ -98,9 +101,8 @@ def _execute(state: Path, flags: list[str], command: list[str], init: bool) -> i
         if not shim.is_file():
             import shutil
             shim.parent.mkdir(parents=True, exist_ok=True)
-            shim.write_text(f'#!/bin/sh\n[ "$1" = /proc/1/comm ] && {{ echo catatonit; exit 0; }}\n'
-                            f'exec {shutil.which("cat")} "$@"\n')
-            shim.chmod(0o755)
+            write_executable(shim, f'#!/bin/sh\n[ "$1" = /proc/1/comm ] && {{ echo catatonit; exit 0; }}\n'
+                                   f'exec {shutil.which("cat")} "$@"\n')
         env["PATH"] = f"{shim.parent}{os.pathsep}{env.get('PATH', '')}"
     return subprocess.run(command, cwd=cwd, env=env, check=False).returncode
 

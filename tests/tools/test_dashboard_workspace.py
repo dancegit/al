@@ -21,6 +21,7 @@ import pytest
 import suite_setup
 from conftest import KIT, LAYER_TEMPLATE, al, commit, git, status
 from test_adopt_suite import SUITE_ADWS
+from fake_exec import write_executable
 
 # the dashboard and its test helpers (start_server, stop_server), loaded by path
 _spec = importlib.util.spec_from_file_location("al_dashboard_test_helpers", KIT / "dashboard" / "tests" / "conftest.py")
@@ -49,7 +50,7 @@ def repo(root: Path, name: str, files: dict[str, str]) -> Path:
 def ws(tmp_path: Path) -> Path:
     root = tmp_path / "code"
     pantry = repo(root, "pantry", {"app.py": "NOTES = []\n", "test.sh": "#!/bin/sh\npython3 -c 'import app'\n"})
-    (pantry / "test.sh").chmod(0o755)
+    write_executable(pantry / "test.sh", "#!/bin/sh\npython3 -c 'import app'\n")
     commit(pantry, "executable test")
     al("init", pantry, "--in-repo")
     (pantry / "agentic" / "agentic.rkt").write_text(LAYER_TEMPLATE.format(root="..", placement='(layer in-repo #:dir "agentic")'))

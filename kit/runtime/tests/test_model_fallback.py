@@ -20,6 +20,7 @@ from adw_modules import agents, decide, ir, models, usage
 from adw_modules import state as state_module
 from adw_modules.runner import main
 from test_usage import ADW_ID, CLAUDE, DATA, WEEKLY_RESET, _events, _layer, _state, clock  # noqa: F401 — clock is autouse
+from fake_exec import write_executable
 
 FABLE, OPUS = "claude-fable-5-2", "claude-opus-5-5"
 STEPS = [{"name": "plan", "kind": "run", "command": "plan", "modelSet": "inherit"},          # plan: heavy
@@ -77,8 +78,7 @@ def model_claude(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     exe = bindir / "claude"
-    exe.write_text(FAKE, encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, FAKE)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
     def use(fable: str | Path, fable_exit: int, other: str | Path, other_exit: int, fable_stderr: str = "") -> None:
@@ -103,8 +103,7 @@ def grok_cli(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     exe = bindir / "fake-grok"
-    exe.write_text(FAKE_GROK, encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, FAKE_GROK)
     if str(bindir) not in os.environ["PATH"].split(os.pathsep):
         monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 

@@ -42,7 +42,7 @@ def test_view_marks_a_missing_directory(tmp_path: Path) -> None:
         view = view_of(tf.build_toolchain_site(tmp_path / "closed-site", tools={tf.TOOL: str(closed)}))
         assert view["tools"][0]["state"] == "not executable"
     finally:
-        closed.chmod(0o700)
+        closed.chmod(0o700)  # a directory, never exec'd
 
 
 def test_view_shortens_the_home_directory(tmp_path: Path, monkeypatch) -> None:

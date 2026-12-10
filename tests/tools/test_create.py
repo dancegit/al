@@ -25,6 +25,7 @@ from test_author import FINISHED_STREAM, fake_claude
 sys.path.insert(0, str(ROOT / "tools"))
 import al_author  # noqa: E402
 import al_create  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 
 def scout_json(app: Path) -> dict:
@@ -194,8 +195,7 @@ def test_author_preferences_without_remote_use_named_defaults(tmp_path, gitlab):
 def test_author_container_environment_when_podman_is_found(tmp_path):
     podman = tmp_path / "fake-bin" / "podman"
     podman.parent.mkdir()
-    podman.write_text("#!/bin/sh\nexit 0\n")
-    podman.chmod(0o755)
+    write_executable(podman, "#!/bin/sh\nexit 0\n")
     cp, prompt, choices = authored(tmp_path, ff.bare_repo(tmp_path), env={"AL_PODMAN": str(podman)})
     assert "(environment podman)" in prompt and "(environment worktree)" in prompt
     assert choices["environment"]["value"] == "worktree,podman" and choices["environment"]["source"] == "fact"

@@ -12,6 +12,7 @@ from adw_modules import agents, envs, events, ir, state
 from adw_modules.agents import run_agent
 from adw_modules.envs import build
 from adw_modules.errors import StepFailed
+from fake_exec import write_executable
 
 
 def setup_run(make_layer, overrides=None):
@@ -91,16 +92,13 @@ def test_claude_stream_json_and_error(make_layer, monkeypatch, tmp_path):
     bindir.mkdir()
     record = tmp_path / "claude-call.txt"
     executable = bindir / "claude"
-    executable.write_text(
-        "#!/bin/sh\n"
-        f"printf '%s\\n' \"$@\" > {record}\n"
-        f"cat > {record}.stdin\n"
-        f"echo \"CLAUDECODE=${{CLAUDECODE:-unset}} PORT=${{ADW_PORT_0:-unset}}\" >> {record}\n"
-        "echo 'not json diagnostics'\n"
-        "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{}}'\n"
-        "printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\",\"is_error\":false}'\n",
-        encoding="utf-8")
-    executable.chmod(0o755)
+    write_executable(executable, "#!/bin/sh\n"
+                                 f"printf '%s\\n' \"$@\" > {record}\n"
+                                 f"cat > {record}.stdin\n"
+                                 f"echo \"CLAUDECODE=${{CLAUDECODE:-unset}} PORT=${{ADW_PORT_0:-unset}}\" >> {record}\n"
+                                 "echo 'not json diagnostics'\n"
+                                 "printf '%s\\n' '{\"type\":\"assistant\",\"message\":{}}'\n"
+                                 "printf '%s\\n' '{\"type\":\"result\",\"result\":\"done\",\"is_error\":false}'\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("CLAUDECODE", "1")
     layer, run_state, env = setup_run(make_layer, {"agents": [{"id": "mock-agent", "kind": "claude-code",
@@ -135,8 +133,7 @@ def _fake_claude(tmp_path, monkeypatch, body: str) -> Path:
     bindir = tmp_path / "bin"
     bindir.mkdir()
     executable = bindir / "claude"
-    executable.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    executable.chmod(0o755)
+    write_executable(executable, "#!/bin/sh\n" + body)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     return executable
 

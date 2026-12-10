@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from adw_modules import integrate
+from fake_exec import write_executable
 
 RUNTIME = Path(__file__).resolve().parents[1]
 # adws/integrate.py as `al gen` writes it, importing this checkout's runtime instead of the layer's copy
@@ -69,9 +70,10 @@ def _write(tree: Path, files: dict[str, Any]) -> None:
             target.unlink(missing_ok=True)
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
         if name.endswith(".sh"):
-            target.chmod(0o755)
+            write_executable(target, content)
+        else:
+            target.write_text(content, encoding="utf-8")
     if "INDEX.md" in files and files["INDEX.md"] is None:   # regenerated, as a person or an agent would
         subprocess.run(["./index.sh"], cwd=tree, check=True, capture_output=True, timeout=30)
 

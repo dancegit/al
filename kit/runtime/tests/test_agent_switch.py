@@ -18,6 +18,7 @@ from adw_modules.errors import LayerError, StepFailed
 from adw_modules.runner import main
 from test_model_fallback import GROK, OPUS_STEP, STEPS, grok_cli, model_claude  # noqa: F401 — fixtures
 from test_usage import ADW_ID, CLAUDE, DATA, WEEKLY_ISO, _events, _layer, _limits, _state, _write_status, clock  # noqa: F401
+from fake_exec import write_executable
 
 FABLE, OPUS = "claude-fable-5-2", "claude-opus-5-5"
 STREAM = Path(__file__).parent / "data" / "grok-stream.jsonl"
@@ -223,8 +224,7 @@ def fake_grok(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir(exist_ok=True)
     exe = bindir / "grok"
-    exe.write_text(FAKE_GROK_CLI, encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, FAKE_GROK_CLI)
     if str(bindir) not in os.environ["PATH"].split(os.pathsep):
         monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     argv_log = tmp_path / "grok-argv.log"

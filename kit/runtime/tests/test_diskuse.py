@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from adw_modules import diskuse
+from fake_exec import write_executable
 
 NOW = 1_800_000_000.0
 HOUR = 3600.0
@@ -125,8 +126,7 @@ def test_release_worktree_without_a_worktree_is_a_no_op(app_repo, tmp_path):
 def test_label_shim_labels_build_run_and_create_only(tmp_path):
     real = tmp_path / "real" / "podman"
     real.parent.mkdir()
-    real.write_text('#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done > "$ARGV_OUT"\n')
-    real.chmod(0o755)
+    write_executable(real, '#!/bin/sh\nfor a in "$@"; do printf \'%s\\n\' "$a"; done > "$ARGV_OUT"\n')
     shim = diskuse.write_label_shim(tmp_path / "bin", str(real), "4242-abcdef")
     assert shim == tmp_path / "bin" / "podman" and os.access(shim, os.X_OK)
     out = tmp_path / "argv.txt"

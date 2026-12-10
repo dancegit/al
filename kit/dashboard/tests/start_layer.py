@@ -20,6 +20,7 @@ import json
 import shutil
 import subprocess
 from pathlib import Path
+from fake_exec import write_executable
 
 KIT = Path(__file__).resolve().parents[2]
 RUNTIME = KIT / "runtime"
@@ -141,8 +142,7 @@ def add_stops(layer: Path) -> Path:
     data["adws"].append(STOPS)
     path.write_text(json.dumps(data, indent=1))
     script = layer / "adws" / "adw_stops.py"
-    script.write_text(adw_script(STOPS))
-    script.chmod(0o755)
+    write_executable(script, adw_script(STOPS))
     return ready
 
 
@@ -208,14 +208,11 @@ def build_layer(root: Path, name: str, app: Path, forge_url: str | None, *, with
     if with_launch:   # a layer generated before starting from the dashboard has no stand-in script either
         (adws / "standin.py").write_text(HEADER + (RUNTIME / "standin.py").read_text())
     for adw in data["adws"]:
-        (adws / f"adw_{adw['name']}.py").write_text(adw_script(adw))
-        (adws / f"adw_{adw['name']}.py").chmod(0o755)
+        write_executable(adws / f"adw_{adw['name']}.py", adw_script(adw))
     if with_integrate:
-        (adws / "integrate.py").write_text(HEADER + INTEGRATE_SCRIPT)
-        (adws / "integrate.py").chmod(0o755)
+        write_executable(adws / "integrate.py", HEADER + INTEGRATE_SCRIPT)
     if with_assign:
-        (adws / "assign.py").write_text(HEADER + ASSIGN_SCRIPT)
-        (adws / "assign.py").chmod(0o755)
+        write_executable(adws / "assign.py", HEADER + ASSIGN_SCRIPT)
     mock = layer / "mock"
     mock.mkdir()
     (mock / "build.json").write_text(json.dumps({"files": {"NOTES.md": "built\n"}, "output": "built"}))

@@ -26,6 +26,7 @@ from test_links import CODE, FENCE, documents, resolve, targets
 
 sys.path.insert(0, str(ROOT / "tools"))
 import media  # noqa: E402  (tools/media.py)
+from fake_exec import write_executable  # noqa: E402
 
 # Measured when the videos left the tree: 58.8 MB remain (GIFs 36.7 MB in 41 files, PNGs 13.1 MB in
 # 57 files, everything else 8.9 MB). The request's target is 30 MB; it cannot be met while every GIF
@@ -246,8 +247,7 @@ def test_release_media_lists_and_uploads_nothing(tmp_path: Path) -> None:
     folder.mkdir()
     fake.mkdir()
     marker = tmp_path / "gh-was-called"
-    (fake / "gh").write_text(f"#!/bin/sh\necho called > '{marker}'\n")
-    (fake / "gh").chmod(0o755)
+    write_executable(fake / "gh", f"#!/bin/sh\necho called > '{marker}'\n")
     right, wrong = files[0], files[1]
     (folder / wrong["name"]).write_bytes(b"not the recorded file")
     # a file whose sha256 is the recorded one cannot be made up, so the manifest the script reads is a
@@ -260,8 +260,7 @@ def test_release_media_lists_and_uploads_nothing(tmp_path: Path) -> None:
     (root / "docs").mkdir(parents=True)
     (root / "tools").mkdir()
     (root / "docs" / "media.json").write_text(json.dumps(copy))
-    (root / "tools" / "release_media.sh").write_bytes((ROOT / "tools" / "release_media.sh").read_bytes())
-    (root / "tools" / "release_media.sh").chmod(0o755)
+    write_executable(root / "tools" / "release_media.sh", (ROOT / "tools" / "release_media.sh").read_bytes())
     env = dict(os.environ, PATH=f"{fake}{os.pathsep}{os.environ['PATH']}", AL_MEDIA_DIR=str(folder))
     done = subprocess.run([str(root / "tools" / "release_media.sh")], capture_output=True, text=True, env=env, timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr

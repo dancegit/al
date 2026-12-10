@@ -15,6 +15,7 @@ from adw_modules.ir import load
 from adw_modules.runner import main
 from adw_modules.state import ADWState
 from test_agent_switch import ADW_ID, _switch_layer, fake_grok  # noqa: F401 — fake_grok is a fixture
+from fake_exec import write_executable
 
 SENTINEL = "xai-sentinel-mount-7c1f"
 
@@ -177,12 +178,10 @@ def test_no_grok_key_value_in_records_of_a_chosen_grok_agent_inside_run(make_lay
                                                                          tmp_path) -> None:
     bindir = tmp_path / "podman-bin"
     bindir.mkdir()
-    (bindir / "podman").write_text(FAKE_PODMAN, encoding="utf-8")
-    (bindir / "podman").chmod(0o755)
+    write_executable(bindir / "podman", FAKE_PODMAN)
     # the fake podman runs the sandbox preflight's `claude --version` on this host: give the "image" its
     # own agent CLI so the test does not depend on the host having one (CI runners have none)
-    (bindir / "claude").write_text("#!/bin/sh\necho '1.0.0 (Claude Code)'\n", encoding="utf-8")
-    (bindir / "claude").chmod(0o755)
+    write_executable(bindir / "claude", "#!/bin/sh\necho '1.0.0 (Claude Code)'\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     podman_log = tmp_path / "podman-argv.log"
     monkeypatch.setenv("FAKE_PODMAN_ARGV", str(podman_log))

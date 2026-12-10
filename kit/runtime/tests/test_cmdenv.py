@@ -14,6 +14,7 @@ from adw_modules import cmdenv, events, ir, state, steps, testing
 from adw_modules.envs import build
 from adw_modules.errors import LayerError
 from adw_modules.steps import plan_for, run_check
+from fake_exec import write_executable
 
 STEP = {"name": "test", "cmd": "test"}
 
@@ -49,8 +50,7 @@ def _check(layer, run_state, env):
 def test_check_gets_the_declared_interpreter(make_layer, tmp_path):
     stub = tmp_path / "interp"
     stub.mkdir()
-    (stub / "python3").write_text("#!/bin/sh\necho STUB\n")
-    (stub / "python3").chmod(0o755)
+    write_executable(stub / "python3", "#!/bin/sh\necho STUB\n")
     layer, run_state, env = setup(make_layer, {"run": "python3 -c 'import sys;print(sys.executable)'",
                                                "interpreter": str(stub)})
     code, record, log, end = _check(layer, run_state, env)
@@ -184,8 +184,7 @@ def _events(layer, run_state) -> list[dict]:
 def test_host_tool_directory_is_first_on_path(make_layer, tmp_path):
     tool = tmp_path / "tool"
     tool.mkdir()
-    (tool / "python3").write_text("#!/bin/sh\necho STUB\n")
-    (tool / "python3").chmod(0o755)
+    write_executable(tool / "python3", "#!/bin/sh\necho STUB\n")
     run = "printf 'first=%s\\n' \"${PATH%%:*}\"; python3"
     layer, run_state, env = setup(make_layer, {"run": run, "hostTool": "py"})
     _toolchain(layer, json.dumps({"tools": {"py": str(tool)}}))
@@ -240,7 +239,7 @@ def test_not_executable_host_tool_directory_fails_the_check(make_layer, tmp_path
         _toolchain(layer, json.dumps({"tools": {"py": str(closed)}}))
         _refused(layer, run_state, env, "py", str(closed), "agents/settings/toolchain.json")
     finally:
-        closed.chmod(0o700)
+        closed.chmod(0o700)  # a directory, never exec'd
 
 
 def test_broken_toolchain_file_is_not_read_without_host_tool(make_layer):

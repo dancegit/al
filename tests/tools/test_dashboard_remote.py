@@ -16,6 +16,7 @@ import pytest
 
 from conftest import AL, LAYER_TEMPLATE, al
 from deploy_host import al_deploy, make_fake_ssh, make_host
+from fake_exec import write_executable
 
 HOST = "testhost.invalid"
 
@@ -164,8 +165,7 @@ def test_tunnel_closes_on_sigterm(tmp_path):
 def test_tunnel_reports_a_host_that_does_not_answer(tmp_path):
     fake = tmp_path / "bin"
     fake.mkdir()
-    (fake / "ssh").write_text("#!/bin/sh\necho 'ssh: connect to host testhost.invalid port 22: Connection refused' >&2\nexit 255\n")
-    (fake / "ssh").chmod(0o755)
+    write_executable(fake / "ssh", "#!/bin/sh\necho 'ssh: connect to host testhost.invalid port 22: Connection refused' >&2\nexit 255\n")
     cp = al("dashboard", tmp_path, "--remote", HOST, ok=False, timeout=60,
             env={"AL_DASHBOARD_DRY_RUN": "", "AL_DEPLOY_LOCAL_HOST": "", "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"})
     assert cp.returncode == 1
