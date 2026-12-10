@@ -30,6 +30,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import nixauth
+
 NIX_BUILDER = "docker.io/nixos/nix@sha256:b49cb33f3a7e5cf3933ad8774529de0e3807ec5cf54987aa7ccdfb49f2fc55ed"  # 2.35.6
 KEY_LABEL = "al.toolchain.key"
 BUILD_TIMEOUT = 3600
@@ -117,6 +119,7 @@ def flake_ref(way: str, env_dir: Path) -> str:
 def container_argv(env_dir: Path, writable: bool = False, builder: str = NIX_BUILDER) -> list[str]:
     """podman run of the builder: its store volume and the env directory, nothing else."""
     return ["podman", "run", "--rm", "--security-opt=no-new-privileges",
+            "-e", "NIX_CONFIG",   # passed through by name (a GitHub token, see nixauth): never on the command line
             "-v", f"{store_volume(builder)}:/nix", "-v", f"{Path(env_dir)}:/src{'' if writable else ':ro'}",
             "-w", "/src", builder]
 
@@ -129,7 +132,11 @@ def nix_argv(way: str, env_dir: Path, args: list[str], writable: bool = False, b
 
 
 def _run(run: Run, argv: list[str], timeout: int, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    # a nix call (on this host or in the builder container) gets the GitHub token in NIX_CONFIG (nixauth)
+    env = nixauth.nix_env() if "nix" in argv else None
     try:
+        if env is not None:
+            return run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False, env=env)
         return run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     except FileNotFoundError as exc:
         raise BuildError(f"{argv[0]} is not on PATH: {exc}") from exc
