@@ -499,6 +499,16 @@ A workflow that collects no screenshots does not need a browser; one whose envir
 skips that check. To turn the browser or sidecar check off for an environment anyway, give the podman
 option a `preflight` list without it (see `docs/DESIGN.md`, "Sandbox image").
 
+**Pinned agent CLIs.** An agent-inside image gets its agent CLIs (claude, and the agent switch's grok
+and pi with the Node.js pi needs) from one table in `tools/al`, `CLI_PINS`: per CLI the version, the URL
+of the versioned artefact and its sha256 per architecture. Each install line downloads that artefact,
+checks its sha256 before anything runs or unpacks it, installs it and checks `--version`; a wrong sum,
+a failed download, an unknown architecture or a wrong version fails the image build with an `al:` error
+naming the pin. To raise a pin, edit its one entry (the new version and its sums from the vendor's
+manifest or `SHASUMS256.txt`) and run `tools/al gen`. A CLI that only ships an install script would be
+pinned the same way: the script's sha256, then its `--version`. A layer overrides a pin with its own
+`#:setup` line that installs the CLI: that line replaces the kit's.
+
 The compiler also warns (`warning: …` from `al compile`, `al gen` and `al check`) about declarations that
 have no effect: an environment no workflow uses, `#:credentials` without `#:agent-inside #t`,
 `#:publish`/`#:services` with `#:scope command`, and a nix dev shell whose packages the container of the
@@ -550,7 +560,9 @@ while the run is still building: open the run, then Documents, then **Download**
 open the `plan-feature` step and follow its document link).
 
 To watch several codebases at once: `al dashboard ~/code` (finds every layer under that folder;
-`al dashboard ~/code --read-only` for a page that changes nothing). To run it in its own locked-down
+`al dashboard ~/code --read-only` for a page that changes nothing).
+`al dashboard ~/code --password-file ~/.config/al/dashboard.pw` puts a login in front of it (see the
+dashboard's README, Access). To run it in its own locked-down
 container, declare `(dashboard podman)` in `agentic.rkt`; to turn it off, `(dashboard none)`. It listens
 on your own machine only; exposing it elsewhere requires naming a token variable with `#:token-env`.
 
@@ -1457,13 +1469,13 @@ contain the agent CLI. The simplest way is a toolchain with the `agent-cli` feat
 ```
 
 and the workflow names that agent with `#:agent claude-sandboxed`. The compiler only accepts an agent
-with all permissions when it runs inside a container. The Debian form still works if you prefer it; then
-you install the CLI yourself with a `#:setup` line, e.g. the vendor's installer:
+with all permissions when it runs inside a container. The Debian form still works if you prefer it;
+the kit installs a pinned claude into it (see *Pinned agent CLIs* above), so it needs no `#:setup`
+line for the CLI:
 
 ```racket
 (environment podman #:base-image "docker.io/library/python:3.12-slim"
              #:packages ("git" "curl" "ca-certificates")
-             #:setup ("HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude")
              #:agent-inside #t #:credentials (claude))
 ```
 
@@ -1616,7 +1628,7 @@ The model of each tier is a pi `provider/model` id from `AL_PI_MODEL` (every tie
 `PI_TIERS` (`qwen4-local/qwen4-35b-a3b`). `AL_PI_THINKING` sets pi's thinking level (default `low`).
 For the `qwen4-local` provider the translator starts the local server (`systemctl --user start
 qwen4-server`) when it is not answering. Inside an agent-inside podman environment pi runs in the run's container
-(the image installs Node.js and the pi CLI, pinned like grok; `tools/al` PI_CLI_VERSION), with the
+(the image installs Node.js and the pi CLI, pinned like grok in `tools/al` `CLI_PINS`), with the
 host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
 forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
 translator stays on the host. Without a container pi runs on the host, where it has no permission
@@ -1650,9 +1662,9 @@ Sandbox: the agent-inside image of a workflow with a `claude-code` agent install
 too when the layer can use grok, that is when it declares a `grok` agent or its local agent setting
 (`agents/settings/agent.json`) is grok at `al gen`; a claude-only layer's image does not download
 it (switching to grok later needs `al gen` and a rebuild). The CLI is release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
-architecture (`al gen` writes the line into `env/Containerfile`; it does not fail the build when the
-download or the check fails, and then keeps no grok). A `#:setup` line that contains `x.ai/cli/`
-replaces it. When grok is
+architecture (`al gen` writes the line into `env/Containerfile` from `tools/al` `CLI_PINS`; a failed
+download, a wrong sha256 or a wrong `grok --version` fails the image build with an `al:` error, see
+*Pinned agent CLIs*). A `#:setup` line that contains `x.ai/cli/` replaces it. When grok is
 chosen but the CLI is not where the call runs, the step fails with a clear error ("the grok CLI is
 not available …: install it …, or set the agent back to claude-code"); a sandboxed agent is never
 moved to the host. Flags the installed CLI does not list in `grok --help` (`--add-dir`,
@@ -1849,7 +1861,9 @@ and test ids that prove it, what it writes, and what it needs.
 ```
 
 Right after the plan, the step `prove` (no agent) checks that every criterion can be proven where the
-run runs. When one cannot, the run stops **before the build** and names the party who can clear it:
+run runs. `tool:chrome`, `tool:chromium` and `tool:google-chrome` are one browser family: whichever of
+`google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser` is installed meets them, and
+the row records which binary it found. When one cannot, the run stops **before the build** and names the party who can clear it:
 the **layer author** (a declaration is missing, e.g. an image limit below the screenshots the plan
 writes; the stop prints the exact declaration to add), an **approver** (a decision only a person may
 take, such as new vocabulary), or a **person** (the operator: it cannot be proven here at all). A plan

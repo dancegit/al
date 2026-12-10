@@ -68,6 +68,24 @@ def test_own_sandbox_image_carries_gitleaks() -> None:
     assert line in (LAYER / "env" / "Containerfile").read_text(), "the generated image recipe carries the line"
 
 
+def test_own_sandbox_image_installs_pinned_agent_clis() -> None:
+    """al's own image installs claude from the kit's pin table (tools/al CLI_PINS): a sha256-checked,
+    versioned artefact, never an unverified script piped to bash."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("al_tool_own", str(ROOT / "tools/al"))
+    spec = importlib.util.spec_from_loader("al_tool_own", loader)
+    tool = importlib.util.module_from_spec(spec)
+    loader.exec_module(tool)
+    text = (LAYER / "env" / "Containerfile").read_text()
+    assert "| bash" not in text
+    assert text.count(f"RUN {tool.AGENT_CLI_INSTALL['claude-code']}\n") == 1
+    data = json.loads((LAYER / "agentic-layer.json").read_text())
+    [sandbox] = [env for env in data["environments"] if env["id"] == "sandbox"]
+    assert not [line for line in sandbox["setup"] if "install.sh" in line], sandbox["setup"]
+
+
 def test_own_layer_requires_the_podman_suites_on_the_host() -> None:
     """al's zte runs the podman suites on this machine for every runtime change, forbids their
     "podman is not installed" skip, and its zero-touch gate cannot pass without them."""

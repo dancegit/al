@@ -43,8 +43,9 @@ kit/dashboard/run-in-podman.sh ~/code/myapp.al                    # in its own c
 | `--layer DIR` | watch this layer (a directory with `agentic-layer.json`); repeatable |
 | `--scan DIR` | find layers below DIR, in-repo ones included (depth `--scan-depth`, default 4; `.git`, `node_modules`, `trees`, `testbeds`, … are skipped); rescanned every 10 s, so new layers appear; a layer in another git worktree of a repository already listed, with the same layer name, is not listed again (`--layer` always lists) |
 | `--port N` | default 8765 |
-| `--bind ADDR` | default 127.0.0.1; a non-loopback address is refused unless `--token` is given |
+| `--bind ADDR` | default 127.0.0.1; a non-loopback address is refused unless `--token` or a password is given |
 | `--token T` | every request needs it (`?token=T` once, then an HttpOnly cookie; or `Authorization: Bearer T`); also read from `AL_DASHBOARD_TOKEN` |
+| `--password-file PATH` | a login with the password in this file; see Access below; also `AL_DASHBOARD_PASSWORD_FILE`, or the password itself in `AL_DASHBOARD_PASSWORD` |
 | `--open` | open the page in a browser |
 | `--poll S` | seconds between file polls (default 0.75) |
 | `--no-podman` | never call podman |
@@ -798,6 +799,46 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   force today, so a person sees whether it was changed since. `outcome.handover` and the block's "gate
   reasons" keep the raw reason.
 
+## Access: token, password, read-only
+
+**Nothing configured.** The dashboard listens on loopback only and accepts only a loopback `Host`
+header (against DNS rebinding); whoever reaches the port sees and uses it.
+
+**`--token T`** (or `AL_DASHBOARD_TOKEN`). Every request needs the token: `?token=T` once, after which
+an HttpOnly cookie carries it, or `Authorization: Bearer T`. A write takes it from the header or the
+cookie only, never from the URL.
+
+**Password.** `--password-file PATH` (default from `AL_DASHBOARD_PASSWORD_FILE`) or the password itself
+in `AL_DASHBOARD_PASSWORD`; giving both is a usage error, and there is no default: without one of them
+there is no login. The file is one line (`chmod 600` it: a file readable by group or others gets a
+warning naming its path and mode). The value is never logged or shown, is kept only as an HMAC under a
+random key of the process, and `AL_DASHBOARD_PASSWORD` is removed from the environment as soon as it is
+read, so no agent, action or speech service inherits it. The browser logs in on the page `/login`,
+which sends `POST /api/login {"password": …}`; a correct password opens a session, sent as the cookie
+`al_dashboard_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 12 hours, plus `Secure` when the
+page's `Origin` is https). **Log out** in the top bar sends `POST /api/logout`, which ends the session
+and clears the cookie. Without a session only `/login`, `/static/login.js` and `/static/app.css` are
+served; `/` answers 303 to `/login` and everything else 401 `login required`. After 5 wrong passwords
+from one client address within 60 seconds, further attempts answer 429 with `Retry-After` and the
+password is not compared until the minute has passed (behind a proxy every browser has the proxy's
+address, so they count together; sessions already open are not affected). Sessions live in memory and
+end when the dashboard restarts. An open event stream is not cut when its session expires or logs out
+elsewhere; the next request is refused, and the page goes to `/login`. A non-loopback `--bind` is
+accepted with a password, and the Host check is then replaced by the session.
+
+**Both.** With `--token` and a password, the token is checked first (401 `token required`), then the
+session (401 `login required`).
+
+**`--read-only`.** Unchanged: logging in and out work, every write is refused.
+
+**Origin.** Every POST, login and logout included, needs an `Origin` header equal to `http://<Host>`;
+with a password `https://<Host>` too (a TLS proxy in front, which must pass `Host` on). It is compared
+with the request's own `Host`; no name is configured. A missing or other Origin is 403.
+
+To make a password without writing one down anywhere else:
+`(umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > FILE)`, then
+`al dashboard ~/code --password-file FILE`.
+
 ## Toolchain
 
 A codebase cmd declared `#:interpreter (host-tool NAME)` runs with a directory of this machine first on
@@ -819,8 +860,9 @@ part of the voice helper's page context: tool paths are never sent to it.
   (below) and its one write, `POST /api/voice/approve`; every other method and path is 405 (GET on `/api/models`, `/api/start`, `/api/settle`, `/api/integrate`, `/api/assign`, `/api/approve`, `/api/approve-resume`, `/api/approve-ship`, `/api/testing`, `/api/batch`, `/api/run-testing`, `/api/review-limit` or `/api/toolchain` is
   405 too). No endpoint changes a run's records (a settlement and a testing request are files of their own), and only an approved voice proposal can resume, answer or stop a run. All four writes pass one guard
   (`Handler._write_guard`): the token as for every request, but from the `Authorization` header or
-  the cookie only (a token in the query string is refused); a loopback `Host` when there is no
-  token; an `Origin` header equal to `http://<Host>` (a missing one is refused); the
+  the cookie only (a token in the query string is refused); a valid session when a password is
+  configured; a loopback `Host` when there is no token; an `Origin` header equal to `http://<Host>`
+  (`https://<Host>` too with a password; a missing one is refused); the
   `X-AL-Dashboard: 1` header, which a plain HTML form cannot send; `Content-Type:
   application/json`; a body of at most 4 KiB (models, actions) or 64 KiB (start); and no
   `--read-only`.
@@ -1067,7 +1109,7 @@ part of the voice helper's page context: tool paths are never sent to it.
   escape `<`, `>` and `&`, and the page's CSP allows only its own script (no inline, no eval).
   A transcript full of `<script>` and `<img onerror>` displays as text (tested in Chrome).
 - **Network.** Loopback by default, with a Host-header check against DNS rebinding. A non-loopback
-  `--bind` needs `--token`; then every request needs it.
+  `--bind` needs `--token` or a password; then every request needs it (or a session).
 
 ### `POST /api/settle`
 
@@ -1729,6 +1771,18 @@ stopped run. With `AL_DASHBOARD_SHOTS=DIR` it saves `review-limit-policy.png`, `
 and `review-limit-run.png`, and the same three under `.al-proof/review-limit/` when the repository has a
 `.al-proof` folder (a run's proof folder). `tests/tools/test_al_review.py` holds the setting's mirrors equal
 to the runtime's.
+
+`tests/test_login_model.py` covers the password login's parts: where the password comes from (file or
+`AL_DASHBOARD_PASSWORD`, not both, the mode warning, bad sources refused without echo, the variable
+removed from the environment, the value not kept on the parsed arguments), the constant-time check,
+the sessions' expiry and cap, the per-client limit on wrong passwords and the Origin/Host comparison;
+`tests/test_login_http.py` the login on a real server: without a password nothing changes, with one
+every route but the login page needs a session, the cookie's flags, expiry, forgery, logout, the Origin
+check on login and logout, the 429, `--token` and `--read-only` beside it, and that the password is in
+no log line, response, server attribute or file; `tests/test_browser_login.py` (Chrome) logs in with a
+wrong and the right password, sees the run list and logs out; with `AL_DASHBOARD_SHOTS=DIR` it saves
+`login-page.png` and `login-runs.png`, and the same two under `.al-proof/login/` when the repository
+has a `.al-proof` folder.
 
 `tests/toolchain_fixtures.py` builds the layer of the Toolchain tests (fixtures.IR with the cmd `test`
 using host tool `py`). `tests/test_toolchain_model.py` checks the view (tools with their state, the cmds

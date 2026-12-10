@@ -580,7 +580,7 @@ PI_STREAM = Path(__file__).with_name("pi_stream.py")   # runs `pi --mode json`, 
 
 def require_pi(env_stack: Any, step: str, agent_from: str) -> None:
     """A clear step error when the pi CLI the agent switch chose is not where the call runs: inside the
-    run's container (the image installs it, tools/al PI_CLI_VERSION) or on the host."""
+    run's container (the image installs it, tools/al CLI_PINS["pi"]) or on the host."""
     if bool(getattr(env_stack, "agent_inside", False)):
         try:
             done = subprocess.run(env_stack.wrap_agent(["pi", "--version"]), capture_output=True, text=True,

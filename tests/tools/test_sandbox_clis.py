@@ -1,13 +1,16 @@
 """The CLIs an agent-inside sandbox image gets for the layer's agent switch (SANDBOX_CLIS): an image of
-a claude-code workflow also installs the grok CLI (a non-fatal line) when the layer can use grok (it
+a claude-code workflow also installs the grok CLI when the layer can use grok (it
 declares a `grok` agent or its local agent setting is grok), unless a #:setup line already does; an
 image of a claude-only layer, one whose agent runs on the host, or of a codex or mock-only workflow,
 does not. The image
-build is run against the fake podman (fake_podman.py): nothing is downloaded and no real podman runs."""
+build is run against the fake podman (fake_podman.py): nothing is downloaded and no real podman runs.
+Every CLI line comes from one pin table (CLI_PINS): it downloads a versioned artefact, checks its sha256
+before running or unpacking it and checks `--version`; any mismatch is fatal and fails the image build."""
 from __future__ import annotations
 
 import importlib.machinery
 import importlib.util
+import copy
 import hashlib
 import os
 import platform
@@ -50,8 +53,6 @@ def _containerfile(layer: Path) -> str:
 def test_grok_is_a_sandbox_cli_with_an_install_line():
     assert "grok" in TOOL.SANDBOX_CLIS and "claude-code" in TOOL.SANDBOX_CLIS
     assert TOOL.AGENT_CLI_MARK["grok"] in TOOL.AGENT_CLI_INSTALL["grok"]
-    fallback = TOOL.AGENT_CLI_INSTALL["grok"].split(") || ", 1)[1]
-    assert fallback.startswith("(rm -f ") and "; echo 'al: the grok CLI was not installed" in fallback
     for kind, mark in TOOL.AGENT_CLI_MARK.items():
         assert mark in TOOL.AGENT_CLI_INSTALL[kind]
 
@@ -133,12 +134,13 @@ def test_the_image_build_gets_the_grok_line_with_a_mocked_engine(app, tmp_path):
     assert GROK_LINE in received.read_text()
 
 
-def test_the_grok_line_is_pinned_and_checksummed():
+def test_the_grok_line_is_pinned_and_checksummed_from_cli_pins():
     line = TOOL.AGENT_CLI_INSTALL["grok"]
-    assert TOOL.GROK_CLI_VERSION in line
-    assert f"x.ai/cli/grok-{TOOL.GROK_CLI_VERSION}-linux-" in line
-    assert set(TOOL.GROK_CLI_SHA256) == {"x86_64", "aarch64"}
-    for digest in TOOL.GROK_CLI_SHA256.values():
+    pin = TOOL.CLI_PINS["grok"]
+    assert pin["version"] in line
+    assert f"x.ai/cli/grok-{pin['version']}-linux-" in line
+    assert set(pin["sha256"]) == {"x86_64", "aarch64"}
+    for digest in pin["sha256"].values():
         assert digest in line
     assert "sha256sum -c" in line and "x.ai/cli/grok-" in line
     assert "install.sh" not in line and "| bash" not in line
@@ -150,28 +152,96 @@ while [ $# -gt 0 ]; do
   shift
 done
 """
+CLI_BIN = {"claude-code": "claude", "grok": "grok", "pi": "pi"}
 
 
-@pytest.mark.parametrize("body", ["bad", "good"])
-def test_a_wrong_checksum_installs_no_grok(tmp_path, body):
-    arch = platform.machine()
-    root, bin_dir, fake = tmp_path / "opt", tmp_path / "bin", tmp_path / "fake-bin"
-    bin_dir.mkdir()
+@pytest.mark.parametrize("kind", ["claude-code", "grok", "pi"])
+def test_every_sandbox_cli_line_is_pinned_verified_and_version_checked(kind):
+    line = TOOL.AGENT_CLI_INSTALL[kind]
+    pin = TOOL.CLI_PINS[kind]
+    assert pin["url"].format(version=pin["version"], arch="$n") in line
+    for digest in pin["sha256"].values():
+        assert digest in line
+    verified = line.index("sha256sum -c")
+    uses = [line.index(word) for word in ("mv ", "tar ", "npm install", "chmod") if word in line]
+    assert uses and verified < min(uses)
+    checked = line.rindex("--version")
+    assert checked > verified and line.rindex(pin["version"]) > checked
+    for word in ("| bash", "install.sh", "was not installed"):
+        assert word not in line
+
+
+def test_one_pin_changes_only_its_own_line():
+    pins = copy.deepcopy(TOOL.CLI_PINS)
+    pins["grok"]["version"] = "9.9.9"
+    pins["grok"]["sha256"]["x86_64"] = "0" * 64
+    lines = TOOL.agent_cli_install(pins)
+    assert set(lines) == set(TOOL.AGENT_CLI_INSTALL)
+    changed = {kind for kind in lines if lines[kind] != TOOL.AGENT_CLI_INSTALL[kind]}
+    assert changed == {"grok"}
+    assert "9.9.9" in lines["grok"] and "0" * 64 in lines["grok"]
+
+
+def _fake_curl(tmp_path: Path) -> Path:
+    """curl that writes $FAKE_CURL_BODY, and an xz stand-in where the machine has none, so the line's
+    ENSURE_CURL finds its tools and installs nothing."""
+    fake = tmp_path / "fake-bin"
     fake.mkdir()
     (fake / "curl").write_text(FAKE_CURL)
     (fake / "curl").chmod(0o755)
-    line = TOOL.grok_install_line("9.9.9", {arch: hashlib.sha256(b"good").hexdigest()},
-                                  root=str(root), bin_dir=str(bin_dir))
-    done = subprocess.run(["sh", "-c", line], capture_output=True, text=True,
+    if shutil.which("xz") is None:
+        (fake / "xz").write_text("#!/bin/sh\nexit 1\n")
+        (fake / "xz").chmod(0o755)
+    return fake
+
+
+def _line(kind: str, version: str, digest: str, root: Path, bin_dir: Path, tmp: Path) -> str:
+    sums = {platform.machine(): digest}
+    if kind == "claude-code":
+        pin = {**TOOL.CLI_PINS["claude-code"], "version": version, "sha256": sums}
+        return TOOL.claude_install_line(pin, root=str(root), bin_dir=str(bin_dir))
+    if kind == "grok":
+        pin = {**TOOL.CLI_PINS["grok"], "version": version, "sha256": sums}
+        return TOOL.grok_install_line(pin, root=str(root), bin_dir=str(bin_dir))
+    pin = {**TOOL.CLI_PINS["pi"], "version": version, "sha256": {"any": digest}}
+    node = {**TOOL.CLI_PINS["node"], "sha256": sums}
+    return TOOL.pi_install_line(pin, node, bin_dir=str(bin_dir), tmp=str(tmp))
+
+
+def _run(line: str, fake: Path, body: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", "-c", line], capture_output=True, text=True,
                           env={**os.environ, "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}", "FAKE_CURL_BODY": body})
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "grok", "pi"])
+def test_a_wrong_checksum_fails_the_build(tmp_path, kind):
+    root, bin_dir, tmp = tmp_path / "opt", tmp_path / "bin", tmp_path / "tmp"
+    bin_dir.mkdir()
+    tmp.mkdir()
+    fake = _fake_curl(tmp_path)
+    line = _line(kind, "9.9.9", hashlib.sha256(b"good").hexdigest(), root, bin_dir, tmp)
+    done = _run(line, fake, "bad")
+    assert done.returncode != 0, done.stdout
+    assert "al: sha256" in done.stderr
+    cli = bin_dir / CLI_BIN[kind]
+    assert not cli.exists() and not cli.is_symlink()
+    assert not (root / "bin").exists() or not list((root / "bin").iterdir())
+    assert not list(tmp.glob("*"))
+
+
+@pytest.mark.parametrize("kind", ["claude-code", "grok"])
+def test_a_verified_artefact_installs_the_cli_and_checks_its_version(tmp_path, kind):
+    body = '#!/bin/sh\necho "9.9.9 (fake)"\n'
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    fake = _fake_curl(tmp_path)
+    root, bin_dir = tmp_path / "opt", tmp_path / "bin"
+    bin_dir.mkdir()
+    done = _run(_line(kind, "9.9.9", digest, root, bin_dir, tmp_path), fake, body)
     assert done.returncode == 0, done.stderr
-    assert not (root / "bin" / "grok.download").exists()
-    if body == "bad":
-        assert not (bin_dir / "grok").exists() and not (bin_dir / "grok").is_symlink()
-        assert not (root / "bin" / "grok").exists()
-        assert "the grok CLI was not installed in this image" in done.stdout
-    else:
-        assert (bin_dir / "grok").is_symlink()
-        assert (bin_dir / "grok").resolve() == (root / "bin" / "grok").resolve()
-        assert (root / "bin" / "grok").read_bytes() == b"good"
-        assert "not installed" not in done.stdout
+    cli = bin_dir / CLI_BIN[kind]
+    assert subprocess.run([str(cli), "--version"], capture_output=True, text=True).stdout == "9.9.9 (fake)\n"
+    root, bin_dir = tmp_path / "opt2", tmp_path / "bin2"
+    bin_dir.mkdir()
+    done = _run(_line(kind, "9.9.8", digest, root, bin_dir, tmp_path), fake, body)
+    assert done.returncode != 0
+    assert f"al: {bin_dir / CLI_BIN[kind]} --version is not 9.9.8" in done.stderr
