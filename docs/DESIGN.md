@@ -1281,6 +1281,7 @@ to its check, a re-check and the reviewers to the review step).
 | `env.build.start` | `image` (`al-<layer>:<hash>`), `recipe` (the hash) |
 | `env.build.end` | `image`, `recipe`, `status` (passed / failed), `seconds`, `size` (bytes, or null), `error` (`exit N`, `timed out after …`, or null) |
 | `env.preflight` | `env` (the podman option checked: the run's own, or one its checks run `#:in`), `status` (passed / failed), `seconds`, `checks` (`[{name, status (ok / miss / skip), detail}]`) |
+| `base_refreshed` | `base` (e.g. `origin/main`), `old` (the merge base the run had), `new` (the base commit merged), `commits`: a resumed run merged its delivery base before its first step |
 | `step.start` | `step`, `kind`, `attempt` |
 | `step.end` | `step`, `kind`, `status` (passed / rejected / failed / skipped / waiting / not-affected; `rejected` only for a review step whose final verdict failed, `not-affected` only for a check step whose cmd was not run), `detail`, `seconds` |
 | `agent.start` | `step` (the agent's directory: `build`, `test-resolve-1`, `review-2-1`, `patch-1`, …), `owner`, `agent` (option id), `agent_kind` (claude-code / codex / custom / mock), `model`, `model_set` (= `tier`), `tier`, `tier_from` (override / request / step / command), `model_from` (agent / override), `effort`; emitted before the call waits for an `agents` slot (a `slot.wait` / `slot.acquire` with `who` = `adw <id> step <dir>` follows) |

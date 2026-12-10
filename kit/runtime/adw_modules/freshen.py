@@ -14,6 +14,8 @@ before the review, and again before ship, the run looks at the target branch
   stops the run (`target-moved: …; party: person`) with the merge aborted;
 - it conflicts, before ship: the run stops the same way without resolving (a resolution would need
   a new review): `al integrate LAYER RUN` brings it in with a review of its own.
+- on `--resume`, before the first step (`on_resume`): a clean merge of the base, recorded as
+  `base_refreshed`; a conflict stops the run for a person.
 
 Sandboxed runs use git only through delivery.tree_git / gitsafe, as delivery does; nothing is pushed.
 """
@@ -29,6 +31,7 @@ from . import agents, delivery, events, gitsafe, state as state_module
 from .errors import LayerError, StepFailed
 
 IDENTITY = delivery.IDENTITY
+RESUME_STEP = "refresh-base"
 
 
 def _step(when: str) -> str:
@@ -206,3 +209,62 @@ def run(layer: Any, state: Any, adw: dict[str, Any], stack: Any, when: str) -> d
                step=step, merged=True, conflicts=files)
     state.save(layer.layer_dir)
     return record
+
+
+def on_resume(layer: Any, state: Any, adw: dict[str, Any], stack: Any) -> dict[str, Any]:
+    """Before a resumed run's first step, bring the delivery base in (clean merge) or stop for a
+    person (conflict); never raises except that StepFailed."""
+    if not getattr(state, "worktree", "") or getattr(stack, "read_only", False):
+        return {}
+    if any(step.get("kind") in ("integrate", "promote") for step in adw.get("steps", [])):
+        return {}   # such runs bring their target in themselves (as steps._freshen)
+    step = RESUME_STEP
+    branch = layer.default_branch
+    remote = delivery._remote(layer) if not getattr(state, "dry_run", False) else ""
+    name = f"{remote}/{branch}" if remote else branch
+    try:
+        head = _target_head(layer, state, stack, step)
+        count = _count(state, stack, f"HEAD..{head}", step) if head else 0
+        result = delivery.tree_git(state, stack, ["merge-base", "HEAD", head], step=step) if count else None
+        old = result.stdout.strip() if result is not None and result.returncode == 0 else ""
+        files = delivery._conflicts(state, stack, head) if old else []
+        if old and not files:   # git would refuse the merge; the run's pending work is not committed here
+            changed = _names(state, stack, ["diff", "--name-only", "--no-renames", old, head], step)
+            pending = (_names(state, stack, ["diff", "--name-only", "--no-renames", "HEAD"], step)
+                       | _names(state, stack, ["ls-files", "--others", "--exclude-standard"], step))
+            files = sorted(changed & pending)
+        staged = sorted(_names(state, stack, ["diff", "--cached", "--name-only", "--no-renames", "HEAD"], step))
+    except (LayerError, StepFailed, OSError, subprocess.SubprocessError) as exc:
+        print(f"[adw {state.adw_id}] {step}: {name} cannot be read ({exc}); resuming on the run's base")
+        return {}
+    if not head:
+        print(f"[adw {state.adw_id}] {step}: {name} cannot be read; resuming on the run's base")
+        return {}
+    if count == 0:
+        return {}
+    if not old:
+        print(f"[adw {state.adw_id}] {step}: no merge base with {name}; resuming on the run's base")
+        return {}
+    if files:
+        text = f"the run's branch conflicts with {name} in {', '.join(files)}; merge by hand, then resume"
+        print(f"[adw {state.adw_id}] {step}: {text}")
+        # the steps this resume would have restarted did not run: the hand-over names this stop, not theirs
+        for record in state.steps:
+            if record.get("status") == "failed":
+                record.update(status="pending", detail=f"not restarted: {text}")
+        state.save(layer.layer_dir)
+        raise StepFailed(step, text)
+    if staged:   # git merges only onto a clean index, and the resume does not commit the run's pending work
+        print(f"[adw {state.adw_id}] {step}: {name} moved {count} commit(s), but the worktree has staged changes "
+              f"({', '.join(staged[:5])}); resuming on the run's base")
+        return {}
+    delivery.tree_git(state, stack, [*IDENTITY, "merge", "--no-ff", "-m",
+                                     f"merge {name} into {state.branch or 'the run'} [adw {state.adw_id}]", head],
+                      check=True, step=step)
+    from . import steps
+
+    steps._import_sandboxed_head(stack, step)
+    events.say(f"[adw {state.adw_id}] {step}: merged {count} commit(s) of {name} ({old[:12]} -> {head[:12]})",
+               "base_refreshed", base=name, old=old, new=head, commits=count)
+    state.save(layer.layer_dir)
+    return {"base": name, "old": old, "new": head, "commits": count}

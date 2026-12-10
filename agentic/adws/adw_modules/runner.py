@@ -622,7 +622,7 @@ def _speak(layer: Any, line: str) -> None:
 
 
 def _execute(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stack: envs.EnvStack,
-             take_over: bool = False) -> None:
+             take_over: bool = False, resumed: bool = False) -> None:
     stack.setup()
     state.save(layer.layer_dir)
     contained = selfrun.active()
@@ -640,6 +640,11 @@ def _execute(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stac
     sandbox.preflight(layer, state, adw, stack)  # podman stacks: current image, and what the workflow needs is there
     checkenv.preflight(layer, state, adw, stack)  # the podman environments its checks run #:in
     state.save(layer.layer_dir)
+    if resumed and not contained and not take_over:
+        from . import freshen
+
+        # a resume restarts on the current base, before any step's snapshot
+        freshen.on_resume(layer, state, adw, stack)
     prepare.run(layer, state, adw, stack)        # #:prepare (or postCreateCommand): once per run
     for step in adw.get("steps", []):
         if contained and step.get("kind") == "ship":
@@ -814,7 +819,7 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
             if any(nested_engine.enabled(option) for option in sandbox.podman_options(layer)):
                 for removed in nested_engine.collect_stale_volumes(layer):
                     print(f"[adw {state.adw_id}] gc: removed stale nested-engine volume {removed}")
-            _execute(layer, state, adw, stack, take_over)
+            _execute(layer, state, adw, stack, take_over, resumed=bool(getattr(args, "resume", False)))
         reasons = [] if contained else handover_reasons(layer, state, adw)
         if contained:
             state.status = "delivered"

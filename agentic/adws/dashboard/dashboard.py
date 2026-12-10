@@ -5602,7 +5602,8 @@ def event_spans(events: list[dict[str, Any]]) -> dict[str, Any]:
     """Exact spans from a run's events (see docs/DESIGN.md, "Run events"): agent calls, check
     attempts (with re-checks), gate / deploy commands, slot waits, the container, the check that is
     running now, what was recorded about subscription usage (limit.status / limit.stop / limit.wait)
-    and the run's setup: sandbox image builds and the preflight (env.build.* / env.preflight). Later
+    and the run's setup: sandbox image builds, the preflight and a resume's merge of its base
+    (env.build.* / env.preflight / base_refreshed). Later
     events of the same agent directory or log file win (a resumed run)."""
     agents: dict[str, dict[str, Any]] = {}
     attempts: dict[str, list[dict[str, Any]]] = {}
@@ -5738,6 +5739,10 @@ def event_spans(events: list[dict[str, Any]]) -> dict[str, Any]:
             setup.append({"kind": "preflight", "start": at - seconds, "end": at,
                           "status": "failed" if event.get("status") == "failed" else "passed",
                           "missed": [str(c.get("name") or "") for c in checks if c.get("status") == "miss"]})
+        elif kind == "base_refreshed":   # a resumed run merged its delivery base before its first step
+            setup.append({"kind": "refresh", "start": at, "end": at, "status": "passed", "missed": [],
+                          "base": str(event.get("base") or ""),
+                          "commits": event.get("commits") if isinstance(event.get("commits"), int) else None})
         elif kind == "env.container.start":
             container = {"name": str(event.get("name") or ""), "removed": False}
         elif kind == "env.container.stop":
@@ -6531,6 +6536,8 @@ class RunModel:
                 if entry["kind"] == "build":
                     size = f" ({entry['size'] / 1e6:.0f} MB)" if entry.get("size") else ""
                     label = f"building sandbox image {entry['recipe']}{size}"
+                elif entry["kind"] == "refresh":
+                    label = f"base refreshed: merged {entry['commits'] or 0} commit(s) of {entry['base']}"
                 elif entry["missed"]:
                     label = f"preflight: missing {', '.join(entry['missed'])}"
                 else:
