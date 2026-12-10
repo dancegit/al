@@ -55,11 +55,12 @@
                                    bring a codebase's existing agent setup (rule files, prompts, workflow
                                    scripts) into the layer, deterministically; reports what a person must decide
                                    (--dry-run --diff also prints the unified diff of every file it would write)
-  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start]
+  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start] [--password-file PATH]
                                    watch the runs of any layers (or every layer below a directory) live; it writes
                                    model settings (the Models panel), starts work (the Layers view) and runs al on a
                                    repository (the Repos view), off with --read-only (all of them), --no-start
                                    (starting) or --no-actions (actions)
+                                   --password-file PATH (or AL_DASHBOARD_PASSWORD) puts a login in front of it
   al dashboard … [--workspace DIR …] [--workspace-depth N] [--no-workspace] [--no-actions]
                                    also list the git repositories beside the layer's (or in DIR) with their al state,
                                    and run al on one from the page (scout, create, adopt, gen, check, verify, explain,
@@ -980,7 +981,7 @@ GENERATOR = "al 0.2"
 IMPROVE_DIR = ".al-improve"                 # run state of `al improve` inside a layer
 DASHBOARD_KIT = KIT / "dashboard"
 DASHBOARD_FILES = ("dashboard.py", "static/index.html", "static/app.js", "static/app.css", "static/voice.js",
-                   "static/voice-worklet.js")
+                   "static/voice-worklet.js", "static/login.html", "static/login.js")
 DASHBOARD_PODMAN_FILES = ("Containerfile", "run-in-podman.sh")
 
 # adws/dashboard.py: the same text for every machine (paths are resolved when it runs), so it is
@@ -4658,6 +4659,8 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     if a.podman and (workspace or a.workspace_depth is not None or a.no_workspace or a.no_actions):
         raise AlError("--workspace and actions need the host (git and al); not with --podman")
     if a.podman:
+        if a.password_file:
+            raise AlError("--podman has its own token; --password-file does not apply")
         if a.bind or a.token or a.open:
             raise AlError("--podman publishes on 127.0.0.1 with its own token; --bind, --token and --open do not apply")
         return [str(DASHBOARD_KIT / "run-in-podman.sh"), "--port", str(a.port or 8765),
@@ -4676,12 +4679,15 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     argv += ["--no-workspace"] if a.no_workspace else []
     argv += ["--no-actions"] if a.no_actions else []
     argv += ["--author-agent", a.author_agent] if a.author_agent else []
+    argv += ["--password-file", str(a.password_file.resolve())] if a.password_file else []   # a path; the password never is on argv
     if a.token:
         env["AL_DASHBOARD_TOKEN"] = a.token   # not on argv, where `ps` would show it
     return argv, env
 
 
 def dashboard_cli(a: argparse.Namespace) -> int:
+    if a.remote is not None and a.password_file:
+        raise AlError("--password-file goes with a dashboard started here, not with --remote")
     if a.remote is not None:        # the dashboard of a deployed layer, through an ssh tunnel; nothing starts here
         return deploy_module().dashboard_remote(a, sys.modules[__name__])
     if a.remote_port is not None:
@@ -4761,6 +4767,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a layer (has agentic-layer.json) or a directory to scan for layers; default: .")
     p.add_argument("--port", type=int, default=None, help="the port on this machine (default 8765)"); p.add_argument("--bind")
     p.add_argument("--token", help="access token (needed for a non-loopback --bind; also AL_DASHBOARD_TOKEN)")
+    p.add_argument("--password-file", type=Path, metavar="PATH", help="require a login with the password in this file "
+                   "(mode 600; also AL_DASHBOARD_PASSWORD_FILE, or the password itself in AL_DASHBOARD_PASSWORD); "
+                   "--token and --read-only work as without it")
     p.add_argument("--open", action="store_true", help="open the page in a browser")
     p.add_argument("--podman", action="store_true", help="run it in its own locked-down podman container")
     p.add_argument("--read-only", action="store_true", help="the dashboard changes nothing: no model settings, no starts, no actions")

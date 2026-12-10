@@ -592,6 +592,35 @@
       view.error ? h("div", { class: "why error", text: view.error }) : null);
   }
 
+  /** The optional password login: `on` when the server has a password (GET /api/session says
+   * {"login": true}); then the Log out button shows, and a 401 sends the browser to /login. */
+  const session = {
+    on: false,
+    probed: 0,
+    gone() { location.assign("/login"); },
+    async init() {
+      let data = null;
+      try { data = await api("/api/session"); } catch (_err) { return; }
+      if (!data || data.login !== true) return;
+      session.on = true;
+      const button = document.getElementById("logout-button");
+      if (!button) return;
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        try { await api.post("/api/logout", {}); } catch (_err) { /* leave anyway */ }
+        session.gone();
+      });
+    },
+    async probe() {
+      if (!session.on || Date.now() - session.probed < 5000) return;
+      session.probed = Date.now();
+      try {
+        const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+        if (response.status === 401) session.gone();
+      } catch (_err) { /* the server is down: the stream reconnects */ }
+    },
+  };
+
   const toolchainNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the page reloads
 
   /** The Layer page's Toolchain card: this machine's tool directories for the cmds declared
@@ -664,7 +693,10 @@
 
   async function api(path) {
     const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-    if (!response.ok) throw new Error(`${response.status} ${path}`);
+    if (!response.ok) {
+      if (response.status === 401 && session.on) session.gone();
+      throw new Error(`${response.status} ${path}`);
+    }
     return response.json();
   }
 
@@ -676,6 +708,7 @@
     let data = null;
     try { data = await response.json(); } catch (_err) { data = null; }
     if (!response.ok) {
+      if (response.status === 401 && session.on) session.gone();
       const error = new Error((data && data.error) || `${response.status} ${path}`);
       error.status = response.status;
       error.data = data;
@@ -1398,7 +1431,7 @@
       this.source = source;
       const status = (cls, text) => { conn.className = `conn ${cls}`; conn.textContent = text; };
       source.addEventListener("open", () => status("conn-live", "live"));
-      source.addEventListener("error", () => status("conn-wait", "reconnecting"));
+      source.addEventListener("error", () => { status("conn-wait", "reconnecting"); session.probe(); });
       source.addEventListener("snapshot", (event) => {
         const snap = JSON.parse(event.data);
         store.layers = snap.layers;
@@ -6361,6 +6394,7 @@
     }
   }, 1000);
   document.getElementById("help-button").addEventListener("click", help);
+  session.init();
   window.addEventListener("hashchange", router);
   if (!location.hash) history.replaceState(null, "", "#/now");
   voiceDock.button.addEventListener("click", voiceDock.toggle);
