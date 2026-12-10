@@ -4208,7 +4208,7 @@
       const shipping = shipApprovalOf(sm);
       if (shipping) {
         // first on the page: the checks and the review passed, and the gate asked for this person's yes
-        const result = h("div", { class: "approve-result", role: "status" });
+        const result = h("div", { class: "approve-result", role: "status" }, approveResultNodes(approveResults.get(sm.key)));
         const button = h("button", { type: "button", class: "btn primary approve-ship", text: shipping.ship.label || "Approve & ship",
           dataset: { way: shipping.ship.way || "" }, onclick: async () => {
             const answer = await approveShipDialog(layerKey, [{ run: sm.id, title: sm.title || "", approval: shipping }]);

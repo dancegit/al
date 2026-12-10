@@ -6194,6 +6194,13 @@ class RunModel:
             holders = slot_holders(self.layer.path, wait["pool"], wait["limit"])
             queued = {"pool": wait["pool"], "limit": wait["limit"], "step": wait["step"], "holders": holders,
                       "since": wait["start"], "text": queued_text(wait["pool"], wait["limit"], holders)}
+        # a run waiting after planning for another run that changes the same area or hot file
+        # (templates/areas.json): shown through the same `queued` object, pool `overlap`; not a slot wait
+        overlap = overlap_view(state)
+        if data["running"] and queued is None and overlap is not None and overlap["waiting"] is not None:
+            queued = {"pool": "overlap", "limit": 0, "step": "overlap",
+                      "holders": [f"run {overlap['waiting']['for']}"] if overlap["waiting"]["for"] else [],
+                      "since": overlap["waiting"]["since"], "text": overlap["waiting"]["text"]}
         if current is not None and queued is not None:
             current.update(action=queued["text"], since=queued["since"])
         elif current is not None and phase is not None:
@@ -6257,7 +6264,7 @@ class RunModel:
             "steps": [{"name": name, "kind": data["kinds"].get(name, ""), "status": step_status(data, name),
                        **({"note": "not started: rechecking first"} if phase and name == phase["before"] else {})}
                       for name in data["steps"]],
-            "current": current, "waiting": waiting, "queued": queued, "phase": phase,
+            "current": current, "waiting": waiting, "queued": queued, "phase": phase, "overlap": overlap,
             "container": container, "ports": state.get("ports") or [],
             "outcome": {"ship": ship.get("action", ""), "shipped": ship.get("shipped"), "target": ship.get("target", ""),
                         "url": str(ship.get("url") or (ship.get("pr").get("url", "") if isinstance(ship.get("pr"), dict) else "")),
@@ -6794,7 +6801,8 @@ def layer_slots(layer: Layer, runs: list[dict[str, Any]], locks: set[tuple[int, 
         else:
             for run in running:
                 current = run.get("current") or {}
-                busy = {"runs": not run.get("waiting") == "runs",
+                # a run waiting for another run's area gave its run slot back (pool `overlap`)
+                busy = {"runs": not run.get("waiting") == "runs" and (run.get("queued") or {}).get("pool") != "overlap",
                         "agents": current.get("kind") in {"run", "review"} and not run.get("waiting") and not run.get("dry_run"),
                         "checks": current.get("kind") == "check" and "running check" in str(current.get("action", ""))}[pool]
                 if busy:
@@ -6815,6 +6823,35 @@ def layer_slots(layer: Layer, runs: list[dict[str, Any]], locks: set[tuple[int, 
 
 
 SLOT_WORDS = {"agents": "an agent slot", "checks": "a check slot", "runs": "a run slot"}
+
+
+def overlap_view(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The run's `overlap` record (kit/runtime/adw_modules/overlap.py) for a reader: the areas and hot
+    files its plan names, since when it changes them, the override, whom it waits for and the refresh
+    of its base. None for a run of a layer that declares no areas or hot files."""
+    record = state.get("overlap") if isinstance(state, dict) else None
+    if not isinstance(record, dict) or not (record.get("areas") or record.get("hot") or record.get("estimate")):
+        return None
+
+    def names(value: Any) -> list[str]:
+        return [clip(str(item), 200) for item in value if isinstance(item, str)][:50] if isinstance(value, list) else []
+
+    override = record.get("override") if isinstance(record.get("override"), dict) else None
+    waiting = record.get("waiting") if isinstance(record.get("waiting"), dict) else None
+    refresh = record.get("refresh") if isinstance(record.get("refresh"), dict) else None
+    other = str((waiting or {}).get("for") or "")
+    return {
+        "areas": names(record.get("areas")), "hot": names(record.get("hot")),
+        "claimed": parse_time(record.get("claimed")),
+        "override": {"who": clip(str(override.get("who") or ""), 80), "via": clip(str(override.get("via") or ""), 40)}
+        if override else None,
+        "waiting": {"for": other if RUN_ID.match(other) else "", "reason": clip(str(waiting.get("reason") or ""), 200),
+                    "since": parse_time(waiting.get("since")), "text": clip(str(waiting.get("text") or ""), 240)}
+        if waiting else None,
+        "refresh": {"branch": clip(str(refresh.get("branch") or ""), 120), "behind": refresh.get("behind")
+                    if isinstance(refresh.get("behind"), int) else 0, "merged": bool(refresh.get("merged")),
+                    "note": clip(str(refresh.get("note") or ""), 300)} if refresh else None,
+    }
 
 
 def slot_holders(layer_path: Path, pool: str, limit: int) -> list[str]:
@@ -8797,7 +8834,7 @@ class Model:
                     fresh = {"key": key, "layer": layer.key, "id": run_id, "status": "unknown", "adw": "?",
                              "problem": f"{type(exc).__name__}: {exc}"[:300], "steps": [], "title": "", "prompt": "",
                              "started": None, "ended": None, "duration": None, "cost": None, "tokens": {},
-                             "turns": 0, "current": None, "waiting": "", "queued": None, "phase": None,
+                             "turns": 0, "current": None, "waiting": "", "queued": None, "phase": None, "overlap": None,
                              "container": None, "ports": [],
                              "outcome": {}, "error": "", "fanout_children": [], "artefacts": 0, "documents": 0, "mtime": now,
                              "klass": "", "dry_run": False, "source": "", "agents": 0, "cost_partial": False,

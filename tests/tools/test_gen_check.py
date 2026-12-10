@@ -2,6 +2,7 @@
 invented names only."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -49,7 +50,7 @@ def test_gen_check_names_the_file_a_kit_change_left_stale(in_repo: Path, tmp_pat
     recorded = {rel: (in_repo / rel).read_bytes() for rel in (".al-manifest.json", "adws/adw_modules/promotion.py")}
     cp = run_copy(tool, "gen", in_repo, "--check")
     assert cp.returncode == 1, cp.stdout + cp.stderr
-    assert stale_lines(cp.stdout) == [STALE + "adws/adw_modules/promotion.py"], cp.stdout
+    assert stale_lines(cp.stdout) == [STALE + "adws/adw_modules/promotion.py", STALE + ".al-manifest.json"], cp.stdout
     assert "differ from what" in cp.stdout
     for rel, before in recorded.items():
         assert (in_repo / rel).read_bytes() == before, f"al gen --check wrote {rel}"
@@ -100,3 +101,40 @@ def test_gen_check_excludes_the_other_modes(in_repo: Path) -> None:
         cp = al("gen", in_repo, "--check", other, ok=False)
         assert cp.returncode != 0 and "exclude each other" in cp.stderr, cp.stdout + cp.stderr
     assert status(in_repo.parent) == ""
+
+
+def test_gen_check_reports_a_stale_manifest(in_repo: Path) -> None:
+    manifest = in_repo / ".al-manifest.json"
+    original = manifest.read_bytes()
+    data = json.loads(original)
+    dropped = dict(data, files=dict(list(data["files"].items())[1:]))
+    changed = dict(data, files=dict(data["files"], **{next(iter(data["files"])): "0" * 64}))
+    for broken in (dropped, changed):
+        manifest.write_text(json.dumps(broken, indent=1) + "\n")
+        before = manifest.read_bytes()
+        cp = al("gen", in_repo, "--check", ok=False)
+        assert cp.returncode == 1, cp.stdout + cp.stderr
+        assert stale_lines(cp.stdout) == [STALE + ".al-manifest.json"], cp.stdout
+        assert manifest.read_bytes() == before, "al gen --check wrote .al-manifest.json"
+        manifest.write_bytes(original)
+    manifest.write_text(json.dumps(dropped, indent=1) + "\n")
+    al("gen", in_repo)
+    cp = al("gen", in_repo, "--check", ok=False)
+    assert cp.returncode == 0 and "are current" in cp.stdout, cp.stdout + cp.stderr
+    assert status(in_repo.parent) == ""
+
+
+def test_gen_check_reports_an_edited_template_not_regenerated(in_repo: Path) -> None:
+    al("eject", in_repo, "command", "plan")
+    al("gen", in_repo)
+    cp = al("gen", in_repo, "--check", ok=False)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
+    template = in_repo / "templates" / "commands" / "plan-chore.md"
+    template.write_text(template.read_text() + "\nAlways name the ledger.\n")
+    cp = al("gen", in_repo, "--check", ok=False)
+    assert cp.returncode == 1, cp.stdout + cp.stderr
+    assert STALE + "commands/plan.md" in cp.stdout.splitlines(), cp.stdout
+    assert "edited by hand   commands/plan.md" not in cp.stdout, cp.stdout
+    al("gen", in_repo)
+    cp = al("gen", in_repo, "--check", ok=False)
+    assert cp.returncode == 0, cp.stdout + cp.stderr
