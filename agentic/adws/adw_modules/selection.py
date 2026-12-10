@@ -18,7 +18,12 @@ found (`#:select`, default `(changed-tests imports)`). The strategies, tried in 
 - `learned` (always last, always on): what earlier batch misses taught (testing.learned).
 
 Every path is kept under the cmd's `#:covers` (when it has any) and made relative to `#:test-root`
-(paths outside it are dropped, with a note). A changed path under `#:covers` that is not a test and
+(paths outside it are dropped, with a note). A test is also kept inside the cmd's own test root
+(`own_test_dirs`: the codebase's `paths.tests` entries its full command reaches by the directories
+it names, the directory it `cd`s into, or its `#:test-root`); a test found outside it still counts
+as mapped, since the check that owns it runs it. A changed test outside the own root is `routed` to
+the first required check whose own root holds it, or listed as `unselected` (each with a note). An
+empty own root (no `paths.tests`, or a command that names none) restricts nothing. A changed path under `#:covers` that is not a test and
 that no strategy turned into a test or package is `unmapped`: testing.plan_check escalates on it.
 Selection never decides a depth: an empty selection is the caller's to turn into smoke or full.
 
@@ -101,6 +106,8 @@ class Selection:
     by_strategy: dict[str, int] = field(default_factory=dict)  # tests and packages newly added, per strategy, in order
     unmapped: list[str] = field(default_factory=list)    # changed non-test paths under #:covers nothing mapped
     notes: list[str] = field(default_factory=list)
+    routed: dict[str, str] = field(default_factory=dict)  # changed test outside the own root → the cmd that holds it
+    unselected: list[str] = field(default_factory=list)  # changed tests no required check's own root holds
 
     @property
     def count(self) -> int:
@@ -657,6 +664,85 @@ def _package_text(key: str, test_root: str) -> str | None:
     return "./" + relative if relative not in ("", ".") else "."
 
 
+def _norm_dir(path: str) -> str:
+    path = posixpath.normpath(str(path)).strip("/")
+    return "" if path == "." else path
+
+
+def own_test_dirs(cmd: dict[str, Any], layer: Any) -> list[str]:
+    """The codebase's `paths.tests` entries the cmd's full command reaches: a directory it names
+    (resolved against the directory it `cd`s into), that `cd` directory itself, or its `#:test-root`;
+    an entry is reached when a candidate equals it, lies under it or contains it. `[]` (no
+    restriction) when the layer declares no `paths.tests` or the command reaches none."""
+    dirs = [d for d in dict.fromkeys(_norm_dir(item) for item in _test_dirs(layer)) if d]
+    if not dirs:
+        return []
+    run = str(cmd.get("run") or "")
+    try:
+        lexer = shlex.shlex(run, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
+        tokens = run.split()
+    candidates: list[str] = []
+    base = ""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "cd" and index + 1 < len(tokens):
+            base = _norm_dir(posixpath.join(base, tokens[index + 1]))
+            if base:
+                candidates.append(base)
+            index += 2
+            continue
+        if (token and not token.startswith(("-", "$")) and "=" not in token and ":" not in token
+                and not token.startswith("/")):
+            candidates.append(_norm_dir(posixpath.join(base, token)))
+        index += 1
+    test_root = _norm_dir(str(cmd.get("testRoot") or ""))
+    if test_root:
+        candidates.append(test_root)
+    candidates = [c for c in candidates if c and not c.startswith("..")]
+
+    def reached(entry: str) -> bool:
+        return any(c == entry or c.startswith(entry + "/") or entry.startswith(c + "/") for c in candidates)
+
+    return [entry for entry in dirs if reached(entry)]
+
+
+def _in_dirs(path: str, dirs: list[str]) -> bool:
+    path = _norm_dir(path)
+    return any(path == d or path.startswith(d + "/") for d in dirs)
+
+
+def _required_cmds(layer: Any, state: Any) -> list[str]:
+    """The cmds of the run ADW's check steps, in order; without a state, every ADW's."""
+    adw_name = str(getattr(state, "adw", "") or "") if state is not None else ""
+    try:
+        adws = [layer.adw(adw_name)] if adw_name else list(layer.ir.get("adws") or [])
+    except Exception:  # noqa: BLE001 — an unknown ADW requires nothing here
+        adws = []
+    names: list[str] = []
+    for adw in adws:
+        for step in (adw.get("steps") or []) if isinstance(adw, dict) else []:
+            if isinstance(step, dict) and step.get("kind") == "check" and step.get("cmd"):
+                names.append(str(step["cmd"]))
+    return list(dict.fromkeys(names))
+
+
+def _owner(path: str, cmd: dict[str, Any], layer: Any, state: Any) -> str:
+    for name in _required_cmds(layer, state):
+        if name == _cmd_name(cmd):
+            continue
+        try:
+            other = layer.cmd(name)
+        except Exception:  # noqa: BLE001 — a cmd the layer does not declare holds nothing
+            continue
+        if _in_dirs(path, own_test_dirs(other, layer)):
+            return name
+    return ""
+
+
 def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | None = None, base: str = "",
            env_stack: Any = None, state: Any = None) -> Selection:
     """The tests one change concerns for `cmd` (the strategies in the module docstring)."""
@@ -666,6 +752,7 @@ def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | 
     test_root = posixpath.normpath(str(cmd.get("testRoot") or "")).strip("/")
     test_root = "" if test_root == "." else test_root
     result = Selection()
+    own = own_test_dirs(cmd, layer)
     mapped: set[str] = set()
     dropped: list[str] = []
     for strategy in dict.fromkeys(order):
@@ -693,6 +780,9 @@ def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | 
         for test, sources in found.tests.items():
             if not _under_covers(test.split("::", 1)[0], cmd):
                 continue
+            if own and not _in_dirs(test.split("::", 1)[0], own):
+                mapped |= sources  # the check whose own root holds it runs it
+                continue
             relative = _relative(test, test_root)
             if relative is None:
                 dropped.append(test)
@@ -702,6 +792,10 @@ def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | 
                 result.tests.append(relative)
                 added += 1
         for key, sources in found.packages.items():
+            kind, _, value = key.partition(":")
+            if own and kind == "go" and not _in_dirs(value or ".", own):
+                mapped |= sources
+                continue
             text = _package_text(key, test_root)
             if text is None:
                 dropped.append(key.partition(":")[2])
@@ -724,6 +818,21 @@ def select(layer: Any, cmd: dict[str, Any], changed: list[str], *, root: Path | 
                 result.files.append(relative)
         if not is_test(path, layer) and path not in mapped:
             result.unmapped.append(path)
+    if own:
+        shown_own = ", ".join(own)
+        for path in changed:
+            if (not is_test(path, layer) or not _under_covers(path, cmd) or not (root / path).is_file()
+                    or _in_dirs(path, own)):
+                continue
+            owner = _owner(path, cmd, layer, state)
+            if owner:
+                result.routed[path] = owner
+                result.notes.append(f"changed test {path} is outside {_cmd_name(cmd)}'s test root ({shown_own}): "
+                                    f"run by {owner}")
+            elif path not in result.unselected:
+                result.unselected.append(path)
+                result.notes.append(f"changed test {path} is outside {_cmd_name(cmd)}'s test root ({shown_own}): "
+                                    "no required check's test root holds it; not selected")
     if dropped:
         shown = ", ".join(list(dict.fromkeys(dropped))[:5])
         result.notes.append(f"outside #:test-root {test_root}, dropped: {shown}"
