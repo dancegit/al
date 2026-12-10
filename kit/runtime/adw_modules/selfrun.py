@@ -45,7 +45,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from . import events, gitsafe, ir, localenv, recordsync, slots, state as state_module
 from .errors import LayerError, StepFailed
@@ -541,10 +541,13 @@ def _opening_events(path: Path, seed_data: dict[str, Any]) -> None:
             recorder.emit(str(item["type"]), dict(item.get("fields") or {}))
 
 
-def _token_variables(layer: Any, adw_name: str, values: dict[str, str]) -> dict[str, str]:
+def _token_variables(layer: Any, adw_name: str, values: dict[str, str], *,
+                     overrides: Mapping[str, Any] | None = None) -> dict[str, str]:
     """The agent token variables this run may see: those of the credentials its podman option
-    lists and of the agents the workflow runs on. Nothing else of the env file reaches the run."""
-    from . import envs
+    lists, of the agents the workflow runs on, and grok's when the run can use grok (the seed's
+    overrides chose it, or the layer declares a grok agent; as EnvStack.credential_names). Nothing
+    else of the env file reaches the run, and only through its environment."""
+    from . import envs, models
 
     names: set[str] = set()
     try:
@@ -559,6 +562,8 @@ def _token_variables(layer: Any, adw_name: str, values: dict[str, str]) -> dict[
     for agent in layer.ir.get("agents") or []:
         if agent.get("id") in agent_ids and agent.get("kind") in AGENT_CREDENTIAL:
             names.add(AGENT_CREDENTIAL[str(agent["kind"])])
+    if (overrides or {}).get("agent") == models.GROK_AGENT or models.declared_grok_agent(layer) is not None:
+        names.add("grok")
     found: dict[str, str] = {}
     for name in names:
         for variable in envs.CREDENTIALS.get(name, ("", []))[1]:
@@ -605,7 +610,8 @@ def _tool_start(layer: Any, seed_data: dict[str, Any]) -> dict[str, Any]:
     _opening_events(run_dir / events.FILE_NAME, seed_data)
     slots_dir(layer.name).mkdir(parents=True, exist_ok=True)
     env = {key: value for key, value in os.environ.items() if key not in (ir.APP_ROOT_ENV,)}
-    env.update(_token_variables(layer, adw_name, values))
+    overrides = seed_data.get("overrides") if isinstance(seed_data.get("overrides"), dict) else None
+    env.update(_token_variables(layer, adw_name, values, overrides=overrides))
     env.update({ENV_ACTIVE: "1", ENV_SEED: str(seed_path), slots.SLOTS_DIR_ENV: str(slots_dir(layer.name)),
                 ENV_DEPLOYED: str(Path(layer.layer_dir))})
     if not layer.in_repo_dir:

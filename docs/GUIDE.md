@@ -560,7 +560,9 @@ while the run is still building: open the run, then Documents, then **Download**
 open the `plan-feature` step and follow its document link).
 
 To watch several codebases at once: `al dashboard ~/code` (finds every layer under that folder;
-`al dashboard ~/code --read-only` for a page that changes nothing). To run it in its own locked-down
+`al dashboard ~/code --read-only` for a page that changes nothing).
+`al dashboard ~/code --password-file ~/.config/al/dashboard.pw` puts a login in front of it (see the
+dashboard's README, Access). To run it in its own locked-down
 container, declare `(dashboard podman)` in `agentic.rkt`; to turn it off, `(dashboard none)`. It listens
 on your own machine only; exposing it elsewhere requires naming a token variable with `#:token-env`.
 
@@ -1651,13 +1653,15 @@ switch and the limit fallback never disagree:
 | The call ran on | Refused at a usage or rate limit |
 |---|---|
 | claude-code, Fable (choice claude-code) | retried once on Opus 5.5 |
-| claude-code, Opus 5.5, the layer declares a `grok` agent | retried once on that grok agent, strongest tier |
+| claude-code, Opus 5.5, the layer declares a `grok` agent | retried once on that grok agent, strongest tier, unless the run has a cost limit: then the step stops and the step record's `fallbackRefused` says why (grok reports no cost) |
 | claude-code, Opus 5.5, no declared `grok` agent | the step stops |
 | grok, chosen by the switch | the step stops with the error: grok is the end of the chain, with no hop back to Claude and no loop |
 | grok, reached by the fallback | the step stops |
 
 Sandbox: the agent-inside image of a workflow with a `claude-code` agent installs the grok CLI
-too: release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
+too when the layer can use grok, that is when it declares a `grok` agent or its local agent setting
+(`agents/settings/agent.json`) is grok at `al gen`; a claude-only layer's image does not download
+it (switching to grok later needs `al gen` and a rebuild). The CLI is release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
 architecture (`al gen` writes the line into `env/Containerfile` from `tools/al` `CLI_PINS`; a failed
 download, a wrong sha256 or a wrong `grok --version` fails the image build with an `al:` error, see
 *Pinned agent CLIs*). A `#:setup` line that contains `x.ai/cli/` replaces it. When grok is
@@ -1669,6 +1673,12 @@ moved to the host. Flags the installed CLI does not list in `grok --help` (`--ad
 and only when the layer declares a `grok` agent or the run's switch chose grok, the run's container
 gets `~/.grok/auth.json` read-only (when it exists) over a writable `~/.grok`, and
 `XAI_API_KEY` / `GROK_API_KEY` by name only, whichever is set; a claude-only run gets neither.
+Each login folder in the container (`~/.claude`, `~/.grok`) is a tmpfs owned by the run user with
+mode 0700, so no other user in the container can write it. The run's copies of the logins,
+`agents/<run>/credentials/`, are deleted when the run ends; the host's own login files stay. A remote
+self-run (`host.py start`) gets `XAI_API_KEY` / `GROK_API_KEY` from the host's env file, by name and
+in its environment only, when grok is in use (the run's switch chose it or the layer declares a
+`grok` agent), the same way as the other agent keys.
 
 **When Fable hits its usage limit.** An agent call of a `claude-code` agent that is routed to
 `claude-fable-5-2` and refused at a usage or rate limit (a provider "usage limit reached" message

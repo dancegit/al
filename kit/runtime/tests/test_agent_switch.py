@@ -215,6 +215,31 @@ def test_after_limit_defines_every_hop(tmp_path):
     assert models.after_limit(with_grok, fell, "limit:provider") is None
 
 
+@pytest.mark.parametrize("limited", ["layer-run-usd", "max-cost"])
+def test_after_limit_refuses_an_unpriced_fallback_under_a_cost_limit(tmp_path, limited):
+    plain = models.overrides(None, [], None, environ={})
+    layer = FakeLayer(tmp_path, [CLAUDE, GROK])
+    if limited == "layer-run-usd":
+        layer.ir["budget"] = {"runUsd": 1.0}
+        over = plain
+    else:
+        over = models.overrides(None, [], "3", environ={})
+    opus = models.route(layer, CLAUDE, "base", "command", over)
+    assert opus.choice.model == OPUS
+    assert models.after_limit(layer, opus, "limit:seven_day", over) is None
+    assert "reports no cost" in models.refused_fallback(layer, opus, over)
+    # the priced Fable → Opus 5.5 hop is kept under the limit
+    fable = models.route(layer, CLAUDE, "heavy", "command", over)
+    assert models.after_limit(layer, fable, "limit:seven_day", over) == {"from": FABLE, "to": OPUS,
+                                                                       "reason": "limit:seven_day"}
+    assert models.refused_fallback(layer, fable, over) == ""
+    # without a cost limit the grok hop is given
+    free = FakeLayer(tmp_path, [CLAUDE, GROK])
+    hop = models.after_limit(free, models.route(free, CLAUDE, "base", "command", plain), "limit:seven_day", plain)
+    assert hop is not None and hop["agent"] == "grok"
+    assert models.refused_fallback(free, models.route(free, CLAUDE, "base", "command", plain), plain) == ""
+
+
 # ------------------------------------------------------------------------------------ the grok runner
 
 @pytest.fixture

@@ -19,7 +19,7 @@ import pytest
 from adw_modules import agents, decide, ir, models, usage
 from adw_modules import state as state_module
 from adw_modules.runner import main
-from test_usage import ADW_ID, CLAUDE, DATA, WEEKLY_RESET, _events, _layer, _state, clock  # noqa: F401 — clock is autouse
+from test_usage import ADW_ID, CLAUDE, DATA, WEEKLY_RESET, _events, _layer, _limits, _state, clock  # noqa: F401 — clock is autouse
 from fake_exec import write_executable
 
 FABLE, OPUS = "claude-fable-5-2", "claude-opus-5-5"
@@ -223,6 +223,29 @@ def test_an_opus_limit_after_the_fable_fallback_goes_on_to_grok(make_layer, mode
     seen = _fallbacks(layer_dir)
     assert [(e["from"], e["to"]) for e in seen] == [(FABLE, OPUS), (OPUS, GROK_MODEL)]
     assert _record(data, "plan")["ranOnFallback"] == "grok (opus usage limit)"
+
+
+@pytest.mark.parametrize("limited", ["layer-run-usd", "max-cost-flag"])
+def test_an_opus_limit_under_a_cost_limit_stops_without_grok(make_layer, model_claude, grok_cli, tmp_path, limited):
+    # grok reports no cost: under a cost limit the Opus limit is not retried on it (models.refused_fallback)
+    layer_dir = _layer(make_layer, agents=[CLAUDE, GROK], steps_=OPUS_STEP,
+                       budget_=_limits(run=100.0) if limited == "layer-run-usd" else None)
+    model_claude("subscription.jsonl", 0, "subscription.jsonl", 0)
+    model_claude.opus("subscription-rejected.jsonl", 1)
+    marker = tmp_path / "grok-was-called"
+    exe = tmp_path / "bin" / "fake-grok"
+    write_executable(exe, f"#!/bin/sh\ntouch {marker}\nexit 0\n")
+    flags = ["--max-cost", "3"] if limited == "max-cost-flag" else []
+    assert main("demo", layer_dir, ["x", "--adw-id", ADW_ID, *flags]) == 1
+    data = _state(layer_dir)
+    assert _agents(data) == [("claude", OPUS)]
+    assert not marker.exists()
+    plan = _record(data, "plan")
+    assert "reports no cost" in plan["fallbackRefused"]
+    assert "reports no cost" in data["agent_calls"][0]["fallbackRefused"]
+    assert "ranOnFallback" not in plan
+    assert data["usage"]["stopped"]["model"] == OPUS
+    assert _fallbacks(layer_dir) == []
 
 
 def test_without_a_grok_agent_an_opus_limit_stops_as_before(make_layer, model_claude):

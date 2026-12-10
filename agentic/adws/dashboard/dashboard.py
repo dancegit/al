@@ -6,7 +6,7 @@
 """al work dashboard: a live view of what the agents of one or more layers are doing.
 
   dashboard.py --layer path/to/app.al [--layer …] [--scan DIR …] [--port 8765] [--bind 127.0.0.1]
-               [--token T] [--open] [--read-only] [--no-start] [--workspace DIR …] [--workspace-depth N]
+               [--token T] [--password-file PATH] [--open] [--read-only] [--no-start] [--workspace DIR …] [--workspace-depth N]
                [--no-workspace] [--no-actions] [--jobs-dir DIR] [--al PATH] [--no-stand-in | --stand-in-only]
 
 It watches each layer's `agents/` (run state, run.log, step transcripts, check logs, slot locks,
@@ -59,6 +59,7 @@ import shlex
 import shutil
 import signal
 import socket
+import stat
 import statistics
 import subprocess
 import sys
@@ -74,7 +75,7 @@ from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, MutableMapping
 
 VERSION = "1"
 HERE = Path(__file__).resolve().parent
@@ -13488,6 +13489,157 @@ def execute_proposal(handler: "Handler", p: Proposal) -> tuple[int, dict[str, An
     return 502, {"error": str(result.get("error") or script_error("launcher", code, stderr)), "stderr": tail}
 
 
+# ============================================================================ password login
+# Opt-in: with a password (a file or AL_DASHBOARD_PASSWORD) every route needs a session cookie except the
+# login page and its two static files. The password is kept only as an HMAC under a per-process key;
+# sessions live in memory and end when the dashboard restarts.
+
+PASSWORD_ENV = "AL_DASHBOARD_PASSWORD"
+PASSWORD_FILE_ENV = "AL_DASHBOARD_PASSWORD_FILE"
+SESSION_COOKIE = "al_dashboard_session"
+SESSION_TTL = 12 * 3600
+SESSION_MAX = 64
+SESSION_RX = re.compile(r"^[A-Za-z0-9_-]{43}$")
+LOGIN_MAX_BODY = 1024
+LOGIN_MAX_FAILS = 5
+LOGIN_WINDOW = 60.0
+LOGIN_CLIENTS_MAX = 1024
+LOGIN_STATIC = ("login.js", "app.css")   # the static files served without a session
+
+
+def read_dashboard_password(environ: MutableMapping[str, str], path: str | None) -> str | None:
+    """The configured password from `environ[PASSWORD_ENV]` (always removed, so no child inherits it) or
+    the one-line file at `path`; None when neither is given. A ValueError names the source, never the
+    text; a file readable by group or others gets a warning on stderr (path and mode only)."""
+    from_env = environ.pop(PASSWORD_ENV, None) or None
+    if from_env is not None and path:
+        raise ValueError(f"give the password in {PASSWORD_ENV} or in a password file, not both")
+    if from_env is None and not path:
+        return None
+    if path:
+        source = f"password file {path}"
+        try:
+            info = os.stat(path)
+        except OSError as exc:
+            raise ValueError(f"password file {path}: {exc.strerror}") from None
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError(f"password file {path}: not a regular file")
+        mode = stat.S_IMODE(info.st_mode)
+        if mode & 0o077:
+            print(f"dashboard: password file {path} is readable by group or others (mode {mode:04o}); "
+                  f"chmod 600 it", file=sys.stderr)
+        try:
+            with open(path, "rb") as handle:
+                text = handle.read().decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"password file {path}: not UTF-8 text") from None
+        except OSError as exc:
+            raise ValueError(f"password file {path}: {exc.strerror}") from None
+        if text.endswith("\r\n"):
+            text = text[:-2]
+        elif text.endswith("\n"):
+            text = text[:-1]
+    else:
+        source, text = PASSWORD_ENV, from_env
+    if not text:
+        raise ValueError(f"{source}: empty")
+    if any(ch < " " or ch == "\x7f" for ch in text):
+        raise ValueError(f"{source}: the password must be one line without control characters")
+    return text
+
+
+class Login:
+    """The configured password as an HMAC, the sessions and the failed-login counts."""
+
+    def __init__(self, password: str, ttl: float = SESSION_TTL, clock: Callable[[], float] = time.time) -> None:
+        self._key = secrets.token_bytes(32)
+        self._mac = hmac.new(self._key, password.encode(), "sha256").digest()
+        self.ttl = ttl
+        self.clock = clock
+        self._lock = threading.Lock()
+        self._sessions: dict[str, float] = {}
+        self._fails: dict[str, list[float]] = {}
+
+    def check(self, given: str) -> bool:
+        mac = hmac.new(self._key, given.encode("utf-8", "surrogatepass"), "sha256").digest()
+        return hmac.compare_digest(mac, self._mac)
+
+    def open(self) -> str:
+        sid = secrets.token_urlsafe(32)
+        with self._lock:
+            now = self.clock()
+            for old in [k for k, until in self._sessions.items() if until <= now]:
+                del self._sessions[old]
+            self._sessions[sid] = now + self.ttl
+            while len(self._sessions) > SESSION_MAX:
+                del self._sessions[min(self._sessions, key=self._sessions.__getitem__)]
+        return sid
+
+    def valid(self, sid: str) -> bool:
+        if not isinstance(sid, str) or not SESSION_RX.match(sid):
+            return False
+        with self._lock:
+            until = self._sessions.get(sid)
+            if until is None:
+                return False
+            if until <= self.clock():
+                del self._sessions[sid]
+                return False
+            return True
+
+    def close(self, sid: str) -> None:
+        with self._lock:
+            self._sessions.pop(sid, None)
+
+    def _recent(self, client: str, now: float) -> list[float]:
+        kept = [t for t in self._fails.get(client, []) if t > now - LOGIN_WINDOW]
+        if kept:
+            self._fails[client] = kept
+        else:
+            self._fails.pop(client, None)
+        return kept
+
+    def blocked(self, client: str) -> float:
+        """Seconds until `client` may try a password again (0 = now)."""
+        with self._lock:
+            now = self.clock()
+            recent = self._recent(client, now)
+            if len(recent) < LOGIN_MAX_FAILS:
+                return 0.0
+            return max(0.0, recent[0] + LOGIN_WINDOW - now)
+
+    def failed(self, client: str) -> None:
+        with self._lock:
+            now = self.clock()
+            self._fails.setdefault(client, []).append(now)
+            if len(self._fails) > LOGIN_CLIENTS_MAX:
+                for other in list(self._fails):
+                    self._recent(other, now)
+                while len(self._fails) > LOGIN_CLIENTS_MAX:
+                    del self._fails[min(self._fails, key=lambda k: self._fails[k][-1])]
+
+    def cleared(self, client: str) -> None:
+        with self._lock:
+            self._fails.pop(client, None)
+
+
+def session_cookie(sid: str, max_age: int, secure: bool) -> str:
+    cookie = f"{SESSION_COOKIE}={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={max_age}"
+    return cookie + "; Secure" if secure else cookie
+
+
+def origin_matches_host(origin: str | None, host: str | None) -> str:
+    """"http" or "https" when `origin` names exactly this `host` under that scheme, else "" (also for an
+    empty origin or host). Exact string comparison: no hostname is configured."""
+    if not origin or not host:
+        return ""
+    if origin == f"http://{host}":
+        return "http"
+    if origin == f"https://{host}":
+        return "https"
+    return ""
+
+
 # ============================================================================ HTTP
 
 class DashboardServer(ThreadingHTTPServer):
@@ -13495,9 +13647,11 @@ class DashboardServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], model: Model, token: str | None, static_dir: Path,
-                 read_only: bool = False, no_start: bool = False, allow_start: bool = False) -> None:
+                 read_only: bool = False, no_start: bool = False, allow_start: bool = False,
+                 login: Login | None = None) -> None:
         self.model = model
         self.token = token
+        self.login = login
         self.read_only = read_only
         self.no_start = no_start
         self.allow_start = allow_start
@@ -13560,9 +13714,23 @@ class Handler(BaseHTTPRequestHandler):
                 return True, False
         return False, False
 
+    def _cookie(self, name: str) -> str:
+        """The value of the cookie `name` from the Cookie header, or ""."""
+        for part in self.headers.get("Cookie", "").split(";"):
+            key, _, value = part.strip().partition("=")
+            if key == name:
+                return value
+        return ""
+
+    def _session_ok(self) -> bool:
+        """No password configured, or a valid `al_dashboard_session` cookie."""
+        login = self.server.login
+        return login is None or login.valid(self._cookie(SESSION_COOKIE))
+
     def _host_ok(self) -> bool:
-        """DNS-rebinding guard when there is no token: only loopback Host headers are accepted."""
-        if self.server.token:
+        """DNS-rebinding guard when there is no token and no password: only loopback Host headers are
+        accepted (a token or a session replaces it)."""
+        if self.server.token or self.server.login is not None:
             return True
         host = (self.headers.get("Host") or "").strip()
         if not host:
@@ -13571,13 +13739,81 @@ class Handler(BaseHTTPRequestHandler):
         return is_loopback(name)
 
     def _origin_ok(self) -> bool:
-        """The request comes from this dashboard's own page: Origin is present and names the Host."""
-        origin, host = self.headers.get("Origin"), (self.headers.get("Host") or "").strip()
-        return bool(origin and host) and origin == f"http://{host}"
+        """The request comes from this dashboard's own page: Origin is present and names the Host
+        (`http://<Host>`; with a password `https://<Host>` too, a TLS proxy in front)."""
+        scheme = origin_matches_host(self.headers.get("Origin"), (self.headers.get("Host") or "").strip())
+        return scheme == "http" or (scheme == "https" and self.server.login is not None)
+
+    def _secure(self) -> bool:
+        """The browser says the page is served over TLS: its Origin is https://<Host>."""
+        return origin_matches_host(self.headers.get("Origin"), (self.headers.get("Host") or "").strip()) == "https"
+
+    def _login_guard(self) -> bytes | None:
+        """The checks of POST /api/login and /api/logout, with the write guard's messages, minus the
+        --read-only refusal: a loopback Host (or a token or password server), a password configured (404
+        otherwise), the token from the header or cookie, an Origin naming this Host, the X-AL-Dashboard
+        header, a JSON body of at most LOGIN_MAX_BODY bytes. Sends the refusal and returns None; else the
+        body. No refusal repeats the body."""
+        body = self._drain(LOGIN_MAX_BODY)
+        if not self._host_ok():
+            return self._error(403, "bad host")
+        if self.server.login is None:
+            return self._error(404, "not found")
+        if not self._authorised({})[0]:
+            return self._error(401, "token required")
+        if not self._origin_ok():
+            return self._error(403, "cross-origin request refused")
+        if self.headers.get(WRITE_HEADER) != "1":
+            return self._error(403, f"missing {WRITE_HEADER} header")
+        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._error(415, "application/json only")
+        if body is None:
+            return self._error(413, f"request body over {LOGIN_MAX_BODY} bytes")
+        return body
+
+    def _login(self) -> None:
+        """POST /api/login {"password": "…"}: a correct password opens a session (the
+        `al_dashboard_session` cookie); after LOGIN_MAX_FAILS wrong ones within LOGIN_WINDOW seconds the
+        client gets 429 and nothing is compared. Nothing is logged, published or written."""
+        body = self._login_guard()
+        if body is None:
+            return None
+        login = self.server.login
+        try:
+            request = json.loads(body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            request = None
+        if not isinstance(request, dict) or set(request) != {"password"} or not isinstance(request["password"], str):
+            return self._error(400, 'expected {"password": "..."}')
+        client = self.client_address[0]
+        wait = login.blocked(client)
+        if wait > 0:
+            return self._send(429, json_bytes({"error": "too many wrong passwords; wait and try again"}),
+                              "application/json; charset=utf-8", {"Retry-After": str(max(1, math.ceil(wait)))})
+        if not login.check(request["password"]):
+            login.failed(client)
+            return self._error(401, "wrong password")
+        login.cleared(client)
+        sid = login.open()
+        self._send(200, json_bytes({"ok": True}), "application/json; charset=utf-8",
+                   {"Set-Cookie": session_cookie(sid, int(login.ttl), self._secure())})
+
+    def _logout(self) -> None:
+        """POST /api/logout {}: ends this browser's session (if any) and clears the cookie."""
+        body = self._login_guard()
+        if body is None:
+            return None
+        self.server.login.close(self._cookie(SESSION_COOKIE))
+        self._send(200, json_bytes({"ok": True}), "application/json; charset=utf-8",
+                   {"Set-Cookie": session_cookie("", 0, self._secure())})
 
     def do_POST(self) -> None:  # noqa: N802 — the writes: the local model setting, starting work, settling a run, the workspace actions
         path = urllib.parse.urlsplit(self.path).path
         try:
+            if path == "/api/login":
+                return self._login()
+            if path == "/api/logout":
+                return self._logout()
             if path == "/api/settle":
                 return self._settle()
             if path == "/api/models":
@@ -13650,8 +13886,9 @@ class Handler(BaseHTTPRequestHandler):
         return data if length <= limit else None
 
     def _write_guard(self, max_body: int) -> bytes | None:
-        """Every check a write must pass, in one place: a loopback Host (or a token server), the
-        token from the header or cookie (never the URL), an Origin naming this Host, the
+        """Every check a write must pass, in one place: a loopback Host (or a token or password server),
+        the token from the header or cookie (never the URL), a valid session when a password is
+        configured, an Origin naming this Host, the
         X-AL-Dashboard header a plain form cannot send, a JSON body of at most `max_body` bytes, and
         no --read-only. Sends the refusal and returns None; else the body."""
         body = self._drain(max_body)
@@ -13659,6 +13896,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(403, "bad host")
         if not self._authorised({})[0]:   # header or cookie: a token in the URL is not accepted for a write
             return self._error(401, "token required")
+        if not self._session_ok():
+            return self._error(401, "login required")
         if not self._origin_ok():
             return self._error(403, "cross-origin request refused")
         if self.headers.get(WRITE_HEADER) != "1":
@@ -14807,14 +15046,16 @@ class Handler(BaseHTTPRequestHandler):
     def _voice_guard(self, max_body: int, kinds: tuple[str, ...] = ("application/json",),
                      session: bool = True) -> tuple[bytes, str] | None:
         """The write guard's checks, in the same order and with the same messages, minus the --read-only
-        refusal: a loopback Host (or a token server), the token from the header or cookie, an Origin naming
-        this Host, the X-AL-Dashboard header, a Content-Type of `kinds`, a body of at most `max_body`
+        refusal: a loopback Host (or a token or password server), the token from the header or cookie, a
+        valid session when a password is configured, an Origin naming this Host, the X-AL-Dashboard header, a Content-Type of `kinds`, a body of at most `max_body`
         bytes; then the `al_voice_session` cookie. Sends the refusal and returns None; else (body, session)."""
         body = self._drain(max_body)
         if not self._host_ok():
             return self._error(403, "bad host")
         if not self._authorised({})[0]:
             return self._error(401, "token required")
+        if not self._session_ok():
+            return self._error(401, "login required")
         if not self._origin_ok():
             return self._error(403, "cross-origin request refused")
         if self.headers.get(WRITE_HEADER) != "1":
@@ -15346,6 +15587,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(401, "token required")
         path = parsed.path
         try:
+            if self.server.login is not None:   # a password is configured: everything but the login page needs a session
+                session = self._session_ok()
+                if path == "/login":
+                    if session:
+                        return self._send(303, b"", "text/plain; charset=utf-8", {"Location": "/"})
+                    return self._static("login.html", set_cookie)
+                if path.startswith("/static/") and path[len("/static/"):] in LOGIN_STATIC:
+                    return self._static(path[len("/static/"):], False)
+                if not session:
+                    if path in {"/", "/index.html"}:
+                        extra = {"Location": "/login"}
+                        if set_cookie and self.server.token:
+                            extra["Set-Cookie"] = f"al_dashboard_token={self.server.token}; HttpOnly; SameSite=Strict; Path=/"
+                        return self._send(303, b"", "text/plain; charset=utf-8", extra)
+                    return self._error(401, "login required")
             if path in {"/", "/index.html"}:
                 return self._static("index.html", set_cookie)
             if path.startswith("/static/"):
@@ -15366,7 +15622,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._layer(query)
             if path == "/api/startable":
                 return self._startable(query)
-            if path in ("/api/start", "/api/models", "/api/promotion", "/api/settle", "/api/integrate", "/api/assign",
+            if path == "/api/session":
+                return self._json({"login": self.server.login is not None})
+            if path in ("/api/login", "/api/logout", "/api/start", "/api/models", "/api/promotion", "/api/settle", "/api/integrate", "/api/assign",
                         "/api/decider", "/api/decision", "/api/standin", "/api/voice/approve", "/api/testing", "/api/batch",
                         "/api/run-testing", "/api/approve", "/api/approve-resume", "/api/approve-ship", "/api/review-limit",
                         "/api/toolchain") or path in VOICE_POST:
@@ -15952,6 +16210,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--token", default=os.environ.get("AL_DASHBOARD_TOKEN") or None,
                         help="require this token on every request (needed for a non-loopback --bind); "
                              "also read from AL_DASHBOARD_TOKEN")
+    parser.add_argument("--password-file", metavar="PATH", default=os.environ.get(PASSWORD_FILE_ENV) or None,
+                        help="require a login with the password in this file (one line; mode 600: a file "
+                             "readable by group or others gets a warning); also read from "
+                             "AL_DASHBOARD_PASSWORD_FILE, or give the password itself in AL_DASHBOARD_PASSWORD. "
+                             "Off by default; --token and --read-only work as without it")
     parser.add_argument("--open", action="store_true", help="open the page in a browser")
     parser.add_argument("--poll", type=float, default=0.75, help="seconds between file polls (default 0.75)")
     parser.add_argument("--no-podman", action="store_true", help="never call podman")
@@ -15999,6 +16262,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="tests: run the speech service with its fake engines and the transcripts of FILE "
                              '({"transcripts": [...]})')
     args = parser.parse_args(argv)
+    args.login = None
+    if not args.stand_in_only:
+        try:
+            text = read_dashboard_password(os.environ, args.password_file)
+        except ValueError as exc:
+            parser.error(str(exc))
+        if text:
+            args.login = Login(text)
+        del text
     if args.in_container:
         args.no_voice = True
     if not args.layer and not args.scan and not args.workspace:
@@ -16006,8 +16278,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.stand_in_only and (args.read_only or args.no_stand_in or args.in_container):
         parser.error("--stand-in-only runs the stand-in's loop: it cannot be combined with --read-only, "
                      "--no-stand-in or --in-container")
-    if not args.stand_in_only and not is_loopback(args.bind) and not args.token:
-        parser.error(f"--bind {args.bind} is not a loopback address: refusing without --token")
+    if not args.stand_in_only and not is_loopback(args.bind) and not args.token and args.login is None:
+        parser.error(f"--bind {args.bind} is not a loopback address: refusing without --token or a password "
+                     "(--password-file)")
     return args
 
 
@@ -16065,7 +16338,7 @@ def make_model(args: argparse.Namespace) -> Model:
 def make_server(args: argparse.Namespace, static_dir: Path = STATIC_DIR) -> DashboardServer:
     model = make_model(args)
     return DashboardServer((args.bind, args.port), model, args.token, static_dir, read_only=args.read_only,
-                           no_start=args.no_start, allow_start=args.allow_start_in_container)
+                           no_start=args.no_start, allow_start=args.allow_start_in_container, login=args.login)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -16113,9 +16386,11 @@ def main(argv: list[str] | None = None) -> int:
     workspace = (f"{len(ws.entries)} repositories in {', '.join(home_short(str(r)) for r in ws.roots)} "
                  f"(depth {ws.depth})" if ws else "off")
     actions = server.model.actions_state()
+    login = ("  login: password (a session lasts 12 h; AL_DASHBOARD_PASSWORD or --password-file)\n"
+             if args.login is not None else "")
     print(f"al dashboard {where}\n  watching: {layers}\n"
           f"  models: {'read-only' if args.read_only else 'switchable from the Now view'}\n"
-          f"  start: {start_banner(args)}\n"
+          f"  start: {start_banner(args)}\n{login}"
           f"  stand-in: loop {server.model.standin_loop()}\n"
           f"  workspace: {workspace}\n"
           f"  actions: {'on (al: ' + home_short(str(server.model.al)) + ')' if actions['enabled'] else 'off: ' + actions['why']}\n"

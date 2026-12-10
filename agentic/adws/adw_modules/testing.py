@@ -489,6 +489,15 @@ def _units(template: str, chosen: selection.Selection) -> tuple[str, int]:
     return "files", len(chosen.files)
 
 
+def _passed(template: str, chosen: selection.Selection) -> list[str]:
+    """The items `selection.fill` substitutes for the form's unit (as `_units` counts them)."""
+    if "{tests}" in template:
+        return chosen.tests
+    if "{packages}" in template:
+        return chosen.packages
+    return chosen.files
+
+
 def _pct(value: float) -> str:
     return f"{value:.0f}" if abs(value - round(value)) < 0.05 else f"{value:.1f}"
 
@@ -739,15 +748,20 @@ def note_full_run(layer: Any, cmd: Any, seconds: float, log_text: str, commit: s
 
 
 def accounting(plan: CheckPlan, seconds: float, log_text: str, cmd_name: str, layer: Any) -> dict[str, Any]:
-    """What one check ran, for the record: {depth, asked, why, selected, units, strategies, ran,
-    total, seconds, full_seconds}; `ran` from the log when a parser reads it, else `selected`."""
+    """What one check ran, for the record: {depth, asked, why, selected, paths, routed, unselected,
+    units, strategies, ran, total, seconds, full_seconds}; `paths` is the list filled into the
+    targeted form (None without a selection); `ran` from the log when a parser reads it, else `selected`."""
     chosen = plan.selection
     selected = None
+    paths = None
     if chosen is not None:
         selected = _units(str(plan.command.get("targeted") or "{tests}"), chosen)[1] if plan.command else chosen.count
+        paths = list(_passed(str(plan.command.get("targeted") or "{tests}") if plan.command else "{tests}", chosen))
     ran = _ran(log_text)
     suite = suites(layer).get(cmd_name) or {}
     return {"depth": plan.depth, "asked": plan.asked, "why": plan.why, "selected": selected,
+            "paths": paths, "routed": dict(chosen.routed) if chosen is not None else {},
+            "unselected": list(chosen.unselected) if chosen is not None else [],
             "units": plan.units, "strategies": dict(chosen.by_strategy) if chosen is not None else {},
             "ran": ran if ran is not None else selected, "ran_from": "log" if ran is not None else "selection",
             "total": suite.get("tests"), "seconds": round(float(seconds or 0), 1),

@@ -55,11 +55,12 @@
                                    bring a codebase's existing agent setup (rule files, prompts, workflow
                                    scripts) into the layer, deterministically; reports what a person must decide
                                    (--dry-run --diff also prints the unified diff of every file it would write)
-  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start]
+  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start] [--password-file PATH]
                                    watch the runs of any layers (or every layer below a directory) live; it writes
                                    model settings (the Models panel), starts work (the Layers view) and runs al on a
                                    repository (the Repos view), off with --read-only (all of them), --no-start
                                    (starting) or --no-actions (actions)
+                                   --password-file PATH (or AL_DASHBOARD_PASSWORD) puts a login in front of it
   al dashboard … [--workspace DIR …] [--workspace-depth N] [--no-workspace] [--no-actions]
                                    also list the git repositories beside the layer's (or in DIR) with their al state,
                                    and run al on one from the page (scout, create, adopt, gen, check, verify, explain,
@@ -980,7 +981,7 @@ GENERATOR = "al 0.2"
 IMPROVE_DIR = ".al-improve"                 # run state of `al improve` inside a layer
 DASHBOARD_KIT = KIT / "dashboard"
 DASHBOARD_FILES = ("dashboard.py", "static/index.html", "static/app.js", "static/app.css", "static/voice.js",
-                   "static/voice-worklet.js")
+                   "static/voice-worklet.js", "static/login.html", "static/login.js")
 DASHBOARD_PODMAN_FILES = ("Containerfile", "run-in-podman.sh")
 
 # adws/dashboard.py: the same text for every machine (paths are resolved when it runs), so it is
@@ -1331,7 +1332,8 @@ AGENT_CLI_INSTALL = agent_cli_install(CLI_PINS)
 # a #:setup line that contains the marker already installs that CLI (and replaces the kit's pinned line)
 AGENT_CLI_MARK = {"claude-code": "claude.ai/", "codex": "@openai/codex", "grok": "x.ai/cli/",
                   "pi": "@earendil-works/pi-coding-agent"}
-# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
+# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets
+# each the layer can use: grok only when the layer declares a `grok` agent or its local agent setting is grok
 SANDBOX_CLIS = ("claude-code", "grok", "pi")
 
 
@@ -1910,14 +1912,29 @@ if __name__ == "__main__":
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id)
                 if (kinds is None or k in kinds) and AGENT_CLI_MARK[k] not in setup]
 
+    def grok_reachable(self) -> bool:
+        """Whether the layer can run on grok: it declares an agent with the id `grok` that is not a
+        claude-code or mock agent (the limit fallback's target, as models.declared_grok_agent), or its
+        local agent switch (agents/settings/agent.json) selects grok at `al gen`."""
+        if any(a.get("id") == "grok" and a.get("kind") not in ("claude-code", "mock") for a in self.ir["agents"]):
+            return True
+        try:
+            setting = json.loads((self.layer / "agents/settings/agent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(setting, dict) and setting.get("agent") == "grok"
+
     def switch_cli_lines(self, option_id: str) -> list[str]:
         """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
-        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent; none a #:setup line installs."""
-        if "claude-code" not in self.agent_kinds(option_id):
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent: grok only when the layer can use
+        grok (grok_reachable); none a #:setup line or agent_cli_lines (an agent of that kind) already installs."""
+        kinds = self.agent_kinds(option_id)
+        if "claude-code" not in kinds:
             return []
         setup = self.setup_text(option_id)
+        grok = self.grok_reachable()
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
-                if k != "claude-code" and AGENT_CLI_MARK[k] not in setup]
+                if k != "claude-code" and (k != "grok" or grok) and k not in kinds and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.
@@ -4658,6 +4675,8 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     if a.podman and (workspace or a.workspace_depth is not None or a.no_workspace or a.no_actions):
         raise AlError("--workspace and actions need the host (git and al); not with --podman")
     if a.podman:
+        if a.password_file:
+            raise AlError("--podman has its own token; --password-file does not apply")
         if a.bind or a.token or a.open:
             raise AlError("--podman publishes on 127.0.0.1 with its own token; --bind, --token and --open do not apply")
         return [str(DASHBOARD_KIT / "run-in-podman.sh"), "--port", str(a.port or 8765),
@@ -4676,12 +4695,15 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     argv += ["--no-workspace"] if a.no_workspace else []
     argv += ["--no-actions"] if a.no_actions else []
     argv += ["--author-agent", a.author_agent] if a.author_agent else []
+    argv += ["--password-file", str(a.password_file.resolve())] if a.password_file else []   # a path; the password never is on argv
     if a.token:
         env["AL_DASHBOARD_TOKEN"] = a.token   # not on argv, where `ps` would show it
     return argv, env
 
 
 def dashboard_cli(a: argparse.Namespace) -> int:
+    if a.remote is not None and a.password_file:
+        raise AlError("--password-file goes with a dashboard started here, not with --remote")
     if a.remote is not None:        # the dashboard of a deployed layer, through an ssh tunnel; nothing starts here
         return deploy_module().dashboard_remote(a, sys.modules[__name__])
     if a.remote_port is not None:
@@ -4761,6 +4783,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a layer (has agentic-layer.json) or a directory to scan for layers; default: .")
     p.add_argument("--port", type=int, default=None, help="the port on this machine (default 8765)"); p.add_argument("--bind")
     p.add_argument("--token", help="access token (needed for a non-loopback --bind; also AL_DASHBOARD_TOKEN)")
+    p.add_argument("--password-file", type=Path, metavar="PATH", help="require a login with the password in this file "
+                   "(mode 600; also AL_DASHBOARD_PASSWORD_FILE, or the password itself in AL_DASHBOARD_PASSWORD); "
+                   "--token and --read-only work as without it")
     p.add_argument("--open", action="store_true", help="open the page in a browser")
     p.add_argument("--podman", action="store_true", help="run it in its own locked-down podman container")
     p.add_argument("--read-only", action="store_true", help="the dashboard changes nothing: no model settings, no starts, no actions")

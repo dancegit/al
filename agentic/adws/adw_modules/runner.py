@@ -6,6 +6,7 @@ import getpass
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -684,6 +685,21 @@ def _decision_line(state: state_module.ADWState) -> str:
             + (f"; answered {answered}" if answered else ""))
 
 
+def _remove_credential_copies(layer_dir: Path, adw_id: str) -> None:
+    """Delete the run's login copies (`agents/<run>/credentials/`, made by the agent-inside
+    container's credential sync) when the run ends. Only that folder of the run, never the host's own
+    login files under the home folder."""
+    run_dir = (Path(layer_dir) / "agents" / str(adw_id)).resolve()
+    copies = (Path(layer_dir) / "agents" / str(adw_id) / "credentials").resolve()
+    if copies.parent != run_dir or copies.name != "credentials":
+        return   # a symlink led it out of the run's folder
+    home = Path.home().resolve()
+    if copies == home or copies in home.parents or any(copies == (home / login).resolve().parent
+                                                      for login, _ in envs.CREDENTIALS.values()):
+        return   # never the home folder or a folder of the host's own logins
+    shutil.rmtree(copies, ignore_errors=True)
+
+
 def _stopped(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stack: envs.EnvStack,
              failure: BaseException, args: argparse.Namespace) -> None:
     """A run stopped: here it is handed to a person and reported; on another host its work is
@@ -836,11 +852,18 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
                 print(f"[adw {state.adw_id}] warning: keeping the work failed: {type(exc).__name__}: {exc}")
                 stack.keep_worktree = True
             state.save(layer.layer_dir)
+        follower = getattr(stack, "_credential_follower", None)
         try:
             stack.teardown(state.status in ("passed", HANDED_OVER, "delivered"))
         except (StepFailed, LayerError, OSError) as exc:
             print(f"[adw {state.adw_id}] teardown failed: {exc}")
             state.status, exit_code = "failed", 1
+        if follower is not None:
+            follower.join(timeout=5)   # a sync in progress cannot write a copy back after the deletion
+        try:   # every status, also waiting: wrap_agent syncs a fresh copy on resume
+            _remove_credential_copies(layer.layer_dir, state.adw_id)
+        except OSError as exc:
+            print(f"[adw {state.adw_id}] warning: deleting the credential copies failed: {exc}")
         try:
             checkenv.close_all(state)
         except (StepFailed, LayerError, OSError) as exc:
