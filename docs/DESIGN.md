@@ -1277,6 +1277,8 @@ to its check, a re-check and the reviewers to the review step).
 | `slot.wait` | `pool` (runs / agents / checks), `limit`, `who` |
 | `slot.acquire` | `pool`, `slot`, `waited` (seconds), `who` |
 | `slot.release` | `pool`, `slot`, `held` (seconds), `who` |
+| `overlap.wait` | `for` (the run it waits for), `reason` (`same area: NAME` or `same hot file: PATH`), `areas`, `hot` (what its plan names, templates/areas.json); emitted in step `overlap` each time the run starts waiting for another run |
+| `overlap.go` | `waited` (seconds), `runs` (the runs it waited for), `override` (let go by `--parallel` or `al overlap … --go`), `merged` (the target branch was brought in before build), `behind` (its commits the worktree did not have) |
 | `env.container.start` / `env.container.stop` | `name` |
 | `env.build.start` | `image` (`al-<layer>:<hash>`), `recipe` (the hash) |
 | `env.build.end` | `image`, `recipe`, `status` (passed / failed), `seconds`, `size` (bytes, or null), `error` (`exit N`, `timed out after …`, or null) |

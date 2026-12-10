@@ -806,6 +806,7 @@ def _execute_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, A
 
 DELIVER_STEP = "deliver"
 PROVE_STEP = "prove"
+OVERLAP_STEP = "overlap"
 EVIDENCE_STEP = "evidence"
 FRESHEN_REVIEW_STEP = "freshen-review"
 FRESHEN_SHIP_STEP = "freshen-ship"
@@ -833,6 +834,32 @@ def _prove(layer: Any, state: Any, adw: dict[str, Any], env_stack: Any) -> None:
         state.save(layer.layer_dir)
         return
     _run_recorded(layer, state, PROVE_STEP, PROVE_STEP, lambda: proofplan.check(layer, state, adw, env_stack))
+
+
+def _overlap(layer: Any, state: Any, adw: dict[str, Any], env_stack: Any) -> None:
+    """After planning, before build: wait for a live run that changes the same area or hot file
+    (overlap.py, templates/areas.json), recorded as step `overlap` only when the run really waits."""
+    from . import overlap
+
+    blocker = overlap.gate(layer, state, adw, env_stack)
+    if blocker is None:
+        return
+    _run_recorded(layer, state, OVERLAP_STEP, OVERLAP_STEP, lambda: overlap.wait(layer, state, env_stack))
+    _import_sandboxed_head(env_stack, OVERLAP_STEP)
+    record = state.step_record(OVERLAP_STEP, OVERLAP_STEP)
+    record["detail"] = overlap.summary_line(state) or record.get("detail") or "ok"
+    state.save(layer.layer_dir)
+
+
+def _nothing_after(state: Any, name: str) -> bool:
+    """No step after the plan step `name` has started, except `prove` and `overlap`: a resume that
+    stopped there still passes the overlap gate; one resumed from build or later does not."""
+    names = [str(r.get("name")) for r in state.steps]
+    if name not in names:
+        return False
+    after = state.steps[names.index(name) + 1:]
+    return not any(int(r.get("attempts") or 0) > 0 for r in after
+                   if r.get("name") not in (PROVE_STEP, OVERLAP_STEP))
 
 
 def _review_kind(layer: Any, adw: dict[str, Any]) -> str:
@@ -896,6 +923,8 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
         prove = next((r for r in state.steps if r.get("name") == PROVE_STEP), None)
         if _plans(layer, step) and prove is not None and prove.get("status") != "passed":
             _prove(layer, state, adw, env_stack)  # a resume after a stop before the build (al approve)
+        if _plans(layer, step) and _nothing_after(state, name):
+            _overlap(layer, state, adw, env_stack)  # a resume after a stop at prove or while waiting
         return
     if kind == "check" and record.get("status") == "skipped" and record.get("baseline"):
         from . import approvals
@@ -933,6 +962,7 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
     _run_recorded(layer, state, name, kind, work, step)
     if _plans(layer, step):
         _prove(layer, state, adw, env_stack)
+        _overlap(layer, state, adw, env_stack)
 
 
 def _run_recorded(layer: Any, state: Any, name: str, kind: str, work: Any, step: dict[str, Any] | None = None) -> None:

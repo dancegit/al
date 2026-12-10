@@ -544,7 +544,8 @@ all guarded: the Models panel (see [Choose models and limit spending](#choose-mo
 changes the layer's local model setting, the Layers view starts work (see
 [Start work](#start-work-from-the-dashboard-or-the-command-line)), and a run page can settle a finished
 run (see the next section). Start it with `--read-only` to turn them all off, or `--no-start` to turn off
-starting only.
+starting only. On a terminal, `al status LAYER` lists the live runs: the step each is in, what it does,
+and which run it waits for.
 
 The Now view also has a **Stand-in** panel per layer. There you switch on a stand-in that proposes,
 or takes, the routine decisions a stopped run waits on you for, see what it did in its live log, and
@@ -1211,7 +1212,9 @@ workflows, and `al explain` says where their result goes.
 
 The prompt is the rest of the line (or stdin with `-`). `--class`, `--model-set`, `--model TIER=ID` and
 `--dry-run` work as for a workflow script; `--yes` confirms a shipping workflow or a repeated request;
-`--request-key K` makes a retry safe. Exit codes: the run's own (0 with `--detach`), 2 for an unknown
+`--request-key K` makes a retry safe; `--parallel` lets the run go at once where it would wait after
+planning for another run that changes the same files (see
+[Runs that change the same files wait their turn](#runs-that-change-the-same-files-wait-their-turn)). Exit codes: the run's own (0 with `--detach`), 2 for an unknown
 name, 3 refused by a limit, 4 needs `--yes`. The prompt is written to `agents/<run id>/request.md` and
 never put on a command line. To start a failed run again under a new id, use `al run … --replaces OLD`, or
 **Start again** on its run page (which reuses its recorded request): the new run records that it replaces
@@ -3094,6 +3097,77 @@ task and keep the best result, see `(fan-out …)` in the language reference.
 When one machine is not enough, `(placement auto #:hosts (home build-1 build-2))` lets runs execute
 on other machines you have deployed the layer to, while the merge stays on yours: see
 [Run on several machines](#run-on-several-machines).
+
+### Runs that change the same files wait their turn
+
+Runs started side by side that all change one large file conflict when they deliver: the second one to
+merge hits a conflict, spends a resolve round of an agent on it and runs every check again, so starting
+it early saved nothing. Tell the layer which parts of the code are such areas and which files are hot,
+and a run that would change what another live run is changing waits its turn instead, before it builds.
+Runs that do not overlap start and run in parallel as before.
+
+The declaration is a committed file of the layer, `templates/areas.json` (`al gen` never writes it):
+
+```json
+{"version": 1, "serialize": true, "areas": {"dashboard": ["kit/dashboard/**"]}, "hot": ["tools/al"]}
+```
+
+- `"areas"`: a name (lower case, digits and `-`) and its path patterns. `dir/**` is the folder and
+  everything under it; a plain path is that file or folder; anything else is a glob (`*.css`).
+- `"hot"`: single files (or patterns) that almost every change touches.
+- `"serialize"`: `true` puts runs that change the same area or hot file in a row; it is the default.
+  `"serialize": false` switches it off and keeps the declaration.
+- `"version"`: 1.
+
+Without the file nothing is declared and every run starts and runs exactly as before. A file that is
+not valid JSON, has an unknown key or a wrong type never stops a run: the run says what is wrong in its
+log and runs as without the file; `al overlap LAYER` names the problem too.
+
+**When it is decided.** At the start the request text gives an estimate: the paths it names, mapped to
+the areas and hot files. When that overlaps a run that is changing the same area, the start says so:
+
+```text
+run 2b3c4d5e started (layer: myapp, workflow sdlc)
+note: it will wait after planning for run 1a2b3c4d (same area: dashboard)
+```
+
+The decision itself is taken after planning, before build, from the paths the plan names. A run whose
+plan names an area or hot file that a live run has claimed (or that an earlier waiting run is queued for)
+waits in a step of its own, `overlap`, and gives its run slot back while it waits:
+
+```text
+[adw 2b3c4d5e] waiting for 1a2b3c4d (same area: dashboard)
+```
+
+When the other run has ended (delivered, handed over, failed or died), the waiting run brings the target
+branch into its worktree (it has built nothing yet, so this is a fast-forward), builds on top and merges
+without a conflict. Its summary says what happened (`overlap: area dashboard; waited 12 min for 1a2b3c4d
+(same area: dashboard); base refreshed: 3 commits of main`), and the dashboard's Now card and run page
+show the same `waiting for …` line, with a "queued" badge, as for a run waiting for a slot. A plan that
+names a file only in prose ("the dashboard script") is not seen, so that run runs in parallel as before;
+the paths a run was matched on are in its `state.json` (`overlap.paths`).
+
+**Who waits for whom.** `al status LAYER` lists the live runs, oldest first:
+
+```text
+$ al status myapp.al
+3 running (1 waiting for another run)
+1a2b3c4d  sdlc            Make the cart button blue               ▶ build: working · changing area dashboard
+2b3c4d5e  sdlc            Show the cart total                     ▶ overlap: waiting for 1a2b3c4d (same area: dashboard) for 6 min
+3c4d5e6f  sdlc            Round invoice totals                    ▶ build: working
+```
+
+`--json` gives the same rows with each run's `overlap` record; `al runs LAYER --view running --json`
+carries it too. `al overlap LAYER` shows the setting, the areas and hot files, and who waits for whom.
+
+**Letting a run go.** `al run LAYER /NAME … --parallel` starts a run that never waits for another one.
+For a run that is already waiting, however it was started, `al overlap LAYER RUN --go [--who NAME]` lets
+it go on at its next look (within seconds); the run records who let it go. A run that waits for a run
+that hangs alive keeps waiting on purpose (a real build can take hours): this is how you end it.
+
+**What does not wait.** Runs of workflows without a plan step (single-command runs, workflows that do
+not plan), integration, promotion and batch runs, fan-out candidates, and runs placed on another host
+neither wait nor claim an area.
 
 ## Step 14 — Change the layer later
 
