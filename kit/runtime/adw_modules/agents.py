@@ -1129,6 +1129,15 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                                       tier_from, args, directory, fallback=fallback,
                                       retry={"n": retries + 1, "session": again})
             hop = models.after_limit(layer, route, limit, state.overrides) if limit else None
+            if limit and not hop:
+                # the grok hop is refused under a cost limit (grok reports no cost): the step stops at
+                # the Opus limit as it would with no grok agent, and its record says why
+                refused = models.refused_fallback(layer, route, state.overrides)
+                if refused:
+                    if owner is not None:
+                        owner["fallbackRefused"] = refused
+                    call["fallbackRefused"] = refused
+                    print(f"[adw {state.adw_id}] step {step_name}: {refused}", flush=True)
             if hop:
                 # the model this call was routed to refused it at a limit: retry it once on what the
                 # resolver names (Fable → Opus 5.5, Opus 5.5 → the layer's declared grok agent, the

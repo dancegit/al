@@ -73,8 +73,11 @@ def test_grok_login_and_key_names_reach_the_agent_inside_argv(make_layer, monkey
     assert "GROK_API_KEY" not in argv
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
     copy = layer.layer_dir / "agents" / "1234abcd" / "credentials" / "grok.json"
-    tmpfs = start.index(f"{envs.CONTAINER_HOME}/.grok:rw,mode=1777,size=1g")
-    assert start[tmpfs - 1] == "--tmpfs"
+    tmpfs = start.index(f"type=tmpfs,destination={envs.CONTAINER_HOME}/.grok,tmpfs-mode=0700,tmpfs-size=1g,U=true")
+    assert start[tmpfs - 1] == "--mount"
+    assert not any("1777" in start[i + 1] for i, arg in enumerate(start[:-1])
+                   if (arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+                   or (arg == "--mount" and f"destination={envs.CONTAINER_HOME}/." in start[i + 1]))
     assert tmpfs < start.index(f"{copy}:{envs.CONTAINER_HOME}/.grok/auth.json:ro")
     stack.teardown(success=True)
 
@@ -91,7 +94,7 @@ def test_without_a_grok_login_only_the_key_name_is_forwarded(make_layer, monkeyp
     assert _adjacent(argv, "-e", "XAI_API_KEY")
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
     assert not any("/.grok" in arg for arg in start)
-    assert not any(".grok" in start[i + 1] for i, arg in enumerate(start[:-1]) if arg == "--tmpfs")
+    assert not any(".grok" in start[i + 1] for i, arg in enumerate(start[:-1]) if arg in ("--tmpfs", "--mount"))
     assert not any(SENTINEL in arg for call in [*calls, argv] for arg in call)
     stack.teardown(success=True)
 
@@ -101,6 +104,7 @@ def _under_home(start: list[str]) -> list[int]:
     below = f"{envs.CONTAINER_HOME}/"
     return [i + 1 for i, arg in enumerate(start[:-1])
             if (arg == "--tmpfs" and start[i + 1].startswith(below))
+            or (arg == "--mount" and f"destination={below}" in start[i + 1])
             or (arg == "-v" and start[i + 1].split(":")[1].startswith(below))]
 
 
@@ -214,6 +218,44 @@ def test_no_grok_key_value_in_records_of_a_chosen_grok_agent_inside_run(make_lay
     assert len(fake_grok.calls()) >= 1
 
 
+def test_credential_copies_are_deleted_at_teardown_and_host_logins_kept(make_layer, fake_grok, monkeypatch,
+                                                                        tmp_path) -> None:
+    bindir = tmp_path / "podman-bin"
+    bindir.mkdir()
+    (bindir / "podman").write_text(FAKE_PODMAN, encoding="utf-8")
+    (bindir / "podman").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    podman_log = tmp_path / "podman-argv.log"
+    monkeypatch.setenv("FAKE_PODMAN_ARGV", str(podman_log))
+    try:
+        host_init = Path("/proc/1/comm").read_text(encoding="utf-8").strip()
+    except OSError:
+        host_init = ""
+    monkeypatch.setattr(sandbox, "INIT_NAMES", tuple(name for name in sandbox.INIT_NAMES if name != host_init))
+    init_comm = tmp_path / "init-comm"
+    init_comm.write_text(sandbox.INIT_NAMES[0] + "\n", encoding="utf-8")
+    monkeypatch.setenv("FAKE_PODMAN_INIT", str(init_comm))
+    home = _home(tmp_path, monkeypatch, login=True)
+    (home / ".claude").mkdir()
+    (home / ".claude" / ".credentials.json").write_text(json.dumps({"login": "claude"}), encoding="utf-8")
+    host_files = {path: path.read_bytes()
+                  for path in (home / ".grok" / "auth.json", home / ".claude" / ".credentials.json")}
+    monkeypatch.setenv("XAI_API_KEY", SENTINEL)
+    monkeypatch.delenv("GROK_API_KEY", raising=False)
+    layer_dir = _switch_layer(_podman_environments(make_layer))
+    assert main("demo", layer_dir, ["x", "--adw-id", ADW_ID]) == 0
+    copies = layer_dir / "agents" / ADW_ID / "credentials"
+    recorded = podman_log.read_text()
+    # both copies were mounted into the container during the run
+    assert f"{copies / 'grok.json'}:{envs.CONTAINER_HOME}/.grok/auth.json:ro" in recorded
+    assert f"{copies / 'claude.json'}:{envs.CONTAINER_HOME}/.claude/.credentials.json:ro" in recorded
+    # and are gone when it ended, while the host's own logins are untouched
+    assert not copies.exists() or not any(copies.iterdir())
+    for path, data in host_files.items():
+        assert path.is_file() and path.read_bytes() == data, path
+    assert (layer_dir / "agents" / ADW_ID / "state.json").is_file()
+
+
 GROK_DECLARED = {"id": "grok", "kind": "custom", "command": "true", "status": "stable",
                  "models": [{"tier": "base", "model": "grok-x", "effort": "default"}]}
 
@@ -262,9 +304,12 @@ def test_the_claude_login_folder_is_a_writable_tmpfs(make_layer, monkeypatch, tm
     stack.setup()
     stack.wrap_agent(["claude", "-p", "hi"])
     start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
-    spec = f"{envs.CONTAINER_HOME}/.claude:rw,mode=1777,size=1g"
+    spec = f"type=tmpfs,destination={envs.CONTAINER_HOME}/.claude,tmpfs-mode=0700,tmpfs-size=1g,U=true"
     tmpfs = start.index(spec)
-    assert start[tmpfs - 1] == "--tmpfs"
+    assert start[tmpfs - 1] == "--mount"
+    assert not any("1777" in start[i + 1] for i, arg in enumerate(start[:-1])
+                   if (arg == "--tmpfs" and start[i + 1].startswith(f"{envs.CONTAINER_HOME}/."))
+                   or (arg == "--mount" and f"destination={envs.CONTAINER_HOME}/." in start[i + 1]))
     mount = next(i for i, arg in enumerate(start) if arg.endswith(f":{envs.CONTAINER_HOME}/.claude/.credentials.json:ro"))
     assert start[mount - 1] == "-v" and tmpfs < mount
     stack.teardown(success=True)
