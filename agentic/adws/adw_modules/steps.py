@@ -249,7 +249,8 @@ def run_check(layer: Any, state: Any, step: dict[str, Any], env_stack: Any,
     print(f"[adw {state.adw_id}] check {name}: {cmdenv.text(env_facts)}")
     _print_deferred(state, f"check {name}", deferred)
     with slots.slot(layer, "checks", f"adw {state.adw_id} check {name}"):
-        argv = stack.wrap(line)
+        with cmdenv.container_pytest_temp(stack):
+            argv = stack.wrap(line)
         events.emit("check.start", **span)
         started = time.monotonic()
         started_wall = time.time()
@@ -509,7 +510,8 @@ def run_logged(layer: Any, state: Any, env_stack: Any, command: dict[str, Any], 
     deferred = list(effective.get("deferredData") or [])
     print(f"[adw {state.adw_id}] {phase}: {command['name']}: {cmdenv.text(env_facts)}")
     _print_deferred(state, f"{phase}: {command['name']}", deferred)
-    argv = stack.wrap(line)
+    with cmdenv.container_pytest_temp(stack):
+        argv = stack.wrap(line)
     events.emit("check.start", **span)
     started = time.monotonic()
     started_wall = time.time()
