@@ -19,7 +19,7 @@ from typing import Any, TextIO
 
 from . import affected, approvals, assign, budget, checkenv, decide, delivery, delivery_request, envs, envsource
 from . import events, ir, models
-from . import nested_engine, notify, placement, prepare, sandbox, selfrun, skips, testing
+from . import nested_engine, notify, overlap, placement, prepare, sandbox, selfrun, skips, testing
 from . import state as state_module, steps
 from . import slots
 from .agents import CLASSES
@@ -124,6 +124,13 @@ where the run executes (only for a layer that declares (placement …)):
   --restart              with --adw-id: start a lost run again on another host (or --on HOST) from the
                          last commit it pushed
 
+runs that change the same files:
+  a layer that declares areas and hot files in templates/areas.json puts runs that change the same
+  ones in a row: after planning, before build, a run whose plan names an area or hot file another live
+  run is changing waits (step `overlap`, without a run slot) until that run has ended, then builds on
+  the target branch. --parallel lets this run go at once; `al overlap LAYER RUN --go` lets a run that
+  already waits go.
+
 notifications: a --dry-run sends none of the layer's (notify …) messages unless --notify is given.
 
 exit codes: 0 passed or handed-over (the workflow ran to its end; handed-over: a rejected review or a
@@ -172,6 +179,8 @@ def _parser(adw: str) -> argparse.ArgumentParser:
     parser.add_argument("--on", metavar="HOST", help="run on this host of the layer's (placement …)")
     parser.add_argument("--follow", action="store_true", help="follow --adw-id on its host again and finish it here")
     parser.add_argument("--restart", action="store_true", help="start the lost run --adw-id again on another host")
+    parser.add_argument("--parallel", action="store_true", help="do not wait for another run that changes the same "
+                        "area or hot file (templates/areas.json)")
     return parser
 
 
@@ -270,7 +279,15 @@ def _new_state(adw_name: str, adw: dict[str, Any], args: argparse.Namespace, req
         testing={"requested": testing.normalise(requested)} if requested else {},
     )
     _record_approvals(state, args)
+    _record_parallel(state, args)
     return state
+
+
+def _record_parallel(state: state_module.ADWState, args: argparse.Namespace) -> None:
+    """--parallel: this run does not wait for another run that changes the same files (overlap.py)."""
+    if getattr(args, "parallel", False):
+        state.overlap["override"] = {"who": str(getattr(args, "approved_by", "") or _user())[:80], "via": "start",
+                                     "at": state_module.now()}
 
 
 def _check_replaces(layer: Any, old: str) -> str:
@@ -350,6 +367,7 @@ def _resumed_state(layer: Any, adw_name: str, args: argparse.Namespace) -> state
     if getattr(args, "testing", None):  # a resume may ask for another depth; later checks use it
         state.testing["requested"] = testing.normalise(args.testing)
     _record_approvals(state, args)
+    _record_parallel(state, args)
     return state
 
 
@@ -383,6 +401,7 @@ def summary_lines(layer: Any, state: state_module.ADWState) -> list[str]:
         *([f"gate:      {gate}"] if gate else []),
         f"review:    {review}",
         *([f"proof:     {_proof_line(state)}"] if _proof_line(state) else []),
+        *([f"overlap:   {overlap.summary_line(state)}"] if overlap.summary_line(state) else []),
         f"cost:      {budget.summary(state)}",
         *([f"models:    {_models_line(state)}"] if state.agent_calls else []),
         f"ship:      {ship}",
@@ -804,6 +823,11 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
         label = request_label(state.prompt)
         print(f"[adw {state.adw_id}] class fixed from the request label: {state.klass}"
               + (f" ({label[1]})" if label else ""))
+    if not args.resume and not contained:
+        try:   # what the request names of the layer's areas and hot files (templates/areas.json)
+            overlap.at_start(layer, state)
+        except (LayerError, OSError) as exc:
+            print(f"[adw {state.adw_id}] warning: overlap estimate failed: {exc}")
     try:
         if request is not None and request.hooks is not None and not take_over:
             request.hooks.on_start(state)   # a taken-over run was announced when it was placed
