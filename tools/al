@@ -68,6 +68,7 @@
                                    snapshot, regen, reauthor, improve, restore)
   al run     LAYER /NAME [ARGS …] [--class C] [--model-set T] [--model T=ID …] [--detach] [--dry-run] [--yes]
              [--again] [--replaces OLD] [--testing light|standard|heavy] [--approve WHAT … [--who NAME]] [--on HOST]
+             [--parallel]
                                    start one of the layer's workflows, or one command or hop as a recorded run
                                    that never ships, exactly as the dashboard does; ARGS (or stdin) are the prompt;
                                    --replaces OLD starts run OLD again (it then reads as replaced by the new run);
@@ -76,7 +77,9 @@
                                    --approve WHAT pre-approves a decision only a person may take (vocabulary,
                                    edit:PATH, dependency:NAME), recorded with who and when;
                                    --on HOST: run it on that host of the layer's (placement …) instead of letting
-                                   the scheduler pick one
+                                   the scheduler pick one;
+                                   --parallel: do not wait after planning for another run that changes the same
+                                   area or hot file (templates/areas.json)
   al testing LAYER [--set light|standard|heavy | --reset | --full-before-ship RUN] [--json]
                                    the layer's testing policy, the level on this machine (a local setting,
                                    agents/settings/testing.json, never committed), typical minutes per level and
@@ -98,6 +101,13 @@
   al runs    LAYER prune --landed --older-than DAYS [--dry-run]
                                    remove the worktrees, containers, local branches and large scratch copies of
                                    landed or settled runs; their records (agents/<id>, artefacts/<id>) are kept
+  al status  LAYER [--json]        the live runs of the layer, oldest first: the step each is in, what it does, and
+                                   which run it waits for (same area or hot file, templates/areas.json)
+  al overlap LAYER [--json]        the layer's areas and hot files (templates/areas.json), whether runs that change
+                                   the same ones are put in a row, and who waits for whom
+  al overlap LAYER RUN --go [--who NAME]
+                                   let run RUN, waiting for another run, go on now (exit 3: it is not waiting,
+                                   4: no such run)
   al kpis    LAYER [--since YYYY-MM-DD] [--json|--md]
                                    numbers from the layer's run records: runs by outcome and why, attempts per step,
                                    review rounds, how often a person acted, time and cost; no names, paths or prompts
@@ -3707,6 +3717,35 @@ def layer_integrate_module(layer: Path):
     return integrate
 
 
+def layer_overlap_module(layer: Path):
+    """The layer's own overlap module (adw_modules/overlap.py), so `al overlap` and the layer's runs
+    read and write the same files."""
+    if not (layer / "agentic-layer.json").is_file() or not (layer / "adws/adw_modules/overlap.py").is_file():
+        if (layer / "agentic-layer.json").is_file() and (layer / "adws/adw_modules").is_dir():
+            raise AlError(f"{layer} was generated before `al overlap`: run `al gen {layer}`")
+        raise AlError(f"{layer} is not a generated layer: run `al gen {layer}` first")
+    for name in [n for n in sys.modules if n == "adw_modules" or n.startswith("adw_modules.")]:
+        del sys.modules[name]   # another layer's runtime may have been imported before
+    sys.path.insert(0, str(layer / "adws"))
+    try:
+        from adw_modules import overlap
+    except ImportError as exc:
+        raise AlError(f"cannot import the layer runtime from {layer / 'adws'}: {exc}") from exc
+    return overlap
+
+
+def overlap_cli(a: argparse.Namespace) -> int:
+    """al overlap LAYER [--json] | al overlap LAYER RUN --go [--who NAME]."""
+    if bool(a.run) != bool(a.go):
+        print("usage: al overlap LAYER [--json] | al overlap LAYER RUN --go [--who NAME]", file=sys.stderr)
+        return 2
+    layer = a.layer.resolve()
+    overlap = layer_overlap_module(layer)
+    if a.go:
+        return overlap.main(layer, ["go", a.run, "--who", a.who or _login_name()])
+    return overlap.main(layer, ["show", *(["--json"] if a.json else [])])
+
+
 def layer_assign_module(layer: Path):
     """The layer's own module of "Give to an agent" (adw_modules/assign.py), so `al assign`, the
     dashboard's button and the stand-in are the same code."""
@@ -4341,6 +4380,8 @@ def run_cli(a: argparse.Namespace) -> int:
     guarded = "by" in inspect.signature(launch.start).parameters
     if a.again and not guarded:
         raise AlError(f"{layer} was generated before the duplicate-start guard (--again): run `al gen {layer}`")
+    if getattr(a, "parallel", False) and "parallel" not in inspect.signature(launch.start).parameters:
+        raise AlError(f"{layer} was generated before --parallel: run `al gen {layer}`")
     words = list(a.args or [])
     if target.prompt:   # `al run L "/plan-chore tidy the readme"` (one quoted argument)
         words.insert(0, target.prompt)
@@ -4363,6 +4404,7 @@ def run_cli(a: argparse.Namespace) -> int:
                               **({"approvals": list(a.approve), "approved_by": a.who or _login_name()}
                                  if a.approve else {}),
                               **({"on": a.on} if a.on else {}),
+                              **({"parallel": True} if getattr(a, "parallel", False) else {}),
                               **({"by": "cli", "who": _login_name(), "via": "al run", "again": a.again}
                                  if guarded else {}))
     except KeyboardInterrupt:
@@ -4868,6 +4910,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--on", metavar="HOST", help="run on this host of the layer's (placement …); `home` is this machine")
     p.add_argument("--restart", metavar="RUN", help="start the lost run RUN again on another host (or --on HOST)")
     p.add_argument("--follow", metavar="RUN", help="follow RUN on its host again after its proxy here died, and finish it")
+    p.add_argument("--parallel", action="store_true",
+                   help="do not wait for another run that changes the same area or hot file")
     p = sub.add_parser("runs", help="what needs you among a layer's runs, and what landed or settled the others; prune leftovers",
                        description="List LAYER's runs that need someone (open hand-overs, waiting runs, failures nothing "
                        "replaces), each with its reason and next action; --view shows the running, landed or settled "
@@ -4884,6 +4928,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--landed", action="store_true", help="prune: only runs in the landed or settled bucket (required)")
     p.add_argument("--older-than", type=float, metavar="DAYS", help="prune: runs that ended more than DAYS ago")
     p.add_argument("--dry-run", action="store_true", help="prune: print what would be removed; change nothing")
+    p = sub.add_parser("status", help="the live runs of a layer: the step each is in, and which run it waits for",
+                       description="List LAYER's live runs, oldest first: the step each is in and what it does; a run "
+                       "waiting after planning for another run that changes the same area or hot file "
+                       "(templates/areas.json) says which run and why, and a run that changes one says which.")
+    p.add_argument("layer", type=Path)
+    p.add_argument("--json", action="store_true", help="print the live runs as JSON")
+    p = sub.add_parser("overlap", help="the layer's areas and hot files (templates/areas.json), who waits for whom; "
+                       "let a waiting run go",
+                       description="Show LAYER's areas and hot files (templates/areas.json), whether runs that change "
+                       "the same ones wait for each other (serialize), and which live run waits for which. "
+                       "RUN --go lets a waiting run go on now. Exit 0, 2 bad use, 3 RUN is not waiting, 4 no such run.")
+    p.add_argument("layer", type=Path)
+    p.add_argument("run", nargs="?", metavar="RUN", help="the waiting run to let go (with --go)")
+    p.add_argument("--go", action="store_true", help="let RUN go on now, without waiting")
+    p.add_argument("--who", metavar="NAME", help="who lets it go (default: your login name)")
+    p.add_argument("--json", action="store_true", help="print the settings and the live runs as JSON")
     p = sub.add_parser("kpis", help="numbers from a layer's run records: outcomes, attempts, review rounds, how often a "
                        "person acted, time and cost",
                        description="Count LAYER's runs by outcome (and why they were handed over or failed), attempts "
@@ -5406,8 +5466,10 @@ def main(argv: list[str] | None = None) -> int:
             return approve_cli(a)
         elif a.cmd == "run":
             return run_cli(a)
-        elif a.cmd in ("runs", "settle"):
+        elif a.cmd in ("runs", "settle", "status"):
             return runs_module().main(a, sys.modules[__name__])
+        elif a.cmd == "overlap":
+            return overlap_cli(a)
         elif a.cmd == "kpis":
             return al_kpis_module().main(a, sys.modules[__name__])
         elif a.cmd == "hosts":
