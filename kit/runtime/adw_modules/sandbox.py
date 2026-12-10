@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import checkenv, envs, envsource, events, gitsafe, images, nested_engine, slots
+from . import cache_volumes, checkenv, envs, envsource, events, gitsafe, images, nested_engine, slots
 from .errors import LayerError, StepFailed
 
 LEGACY_TAG = "latest"
@@ -883,6 +883,11 @@ def _fix(check: Check, option: dict[str, Any], cmds: dict[str, dict[str, Any]], 
         return f"check (service container #:id {service} …): its image, #:ready-cmd and #:ready-timeout"
     if name == "image":
         return f"build it: al sandbox {layer_dir} build"
+    if name == "container" and "timed out" in check.detail:
+        volumes = "; ".join(f"podman volume inspect al-cache-{cache}" for cache in option.get("caches") or [])
+        return ((f"check the cache volumes ({volumes}) and their size, capped by AL_CACHE_MAX_GB; " if volumes else
+                 "check the cache volumes and their size, capped by AL_CACHE_MAX_GB; ")
+                + "check for another podman command holding podman's lock, then start the run again")
     if name == "container":
         return f"see why the container does not start: al sandbox {layer_dir} build, then al sandbox {layer_dir} shell"
     return ""
@@ -904,14 +909,30 @@ def doctor(layer: Any, stack: Any, adw: dict[str, Any] | None, *, fast: bool = F
                 + (list(nested_engine.ROWS) if nested_engine.enabled(option) else []) + ["disk"])
     checks: list[Check] = []
     started_ok = True
+    caches = list(option.get("caches") or [])
+
+    def start() -> list[str]:
+        return stack._podman_argv(["sh", "-c", script]) if stack.podman_option else stack.wrap(script)
     try:
-        argv = stack._podman_argv(["sh", "-c", script]) if stack.podman_option else stack.wrap(script)
+        try:
+            argv = start()
+        except (StepFailed, LayerError) as exc:
+            if "timed out" not in str(exc) or re.search(r"sidecar (\S+) ", str(exc)):
+                raise
+            print("container start timed out; retrying once", flush=True)
+            for cache in caches:
+                cache_volumes.ensure_owned(cache)
+            argv = start()
     except (StepFailed, LayerError) as exc:
         started_ok = False
         message = str(exc)
         sidecar = re.search(r"sidecar (\S+) ", message)
         name = f"service:{sidecar.group(1)}" if sidecar else "container"
-        checks.append(Check(name, "miss", message.splitlines()[0][:300]))
+        if "timed out" in message and not sidecar:
+            message += ("; podman run did not finish within its limit: a cache volume chowned on start "
+                        f"(caches: {', '.join(caches) or 'none'}) or podman's lock held by another podman "
+                        "command is the usual cause")
+        checks.append(Check(name, "miss", message))
         checks += [Check(item, "skip", "the container did not start") for item in expected]
     if started_ok:
         try:
@@ -1009,6 +1030,11 @@ def preflight(layer: Any, state: Any, adw: dict[str, Any], stack: Any) -> list[C
     if not getattr(state, "image", ""):
         state.image = image_ref(layer)
     nested_engine.prepare(layer, state, option)
+    caches = list(option.get("caches") or [])
+    for cache in caches:
+        cache_volumes.ensure_owned(cache)
+    if "uv" in caches:
+        print(f"[adw {state.adw_id}] cache uv: {cache_volumes.prune_uv()}", flush=True)
     on = set(option.get("preflight", list(DEFAULT_PREFLIGHT)))
     checks = doctor(layer, stack, adw, fast=True, cmds=cmds, agent=agent,
                     browser=needs_browser(layer, adw) and "browser" in on, services="services" in on)
