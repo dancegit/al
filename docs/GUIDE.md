@@ -3241,9 +3241,10 @@ Either eject the template and move your edit into it, or discard the edit with
 
 `al gen LAYER --check` writes nothing and fails when generating now would change a generated file:
 a kit change (after updating al) or a definition change that was not regenerated yet. It names each file,
-and lists hand edits separately with the command that keeps them. Scaffolding (`tasks.md`,
-`expertise.yaml`), files that name this machine's paths, and prompts generated from your own `templates/`
-are never reported.
+and lists hand edits separately with the command that keeps them. `.al-manifest.json` is compared too: a
+manifest that does not match what `al gen` writes is reported as stale. Scaffolding (`tasks.md`,
+`expertise.yaml`) and files that name this machine's paths are never reported; a prompt generated from
+your own `templates/` is reported as stale when you changed its template but did not run `al gen` yet.
 
 ### Back up, regenerate or write the definition again
 
