@@ -52,7 +52,7 @@
   "adws/adw_modules/placement.py": "08fbfa1e66cad6e07f1790f85f2c75b827d4eab7202089354ea7ef341f257d4c",
   "adws/adw_modules/prepare.py": "14bcc18b1d849a081ca38b2c9d35444cee0c22bfd123b96b2400048aeafdbb66",
   "adws/adw_modules/privacy.py": "5ac6b2e27e315031c3eab49487bbe05db0ce69b7f3a28c34218e243a340bc5a1",
-  "adws/adw_modules/promotion.py": "58b5b904f224137f80c5654a14430cb949bade0c00ce040eb561677c90cea7b5",
+  "adws/adw_modules/promotion.py": "d92d0743ccd4c2e4ac69078dea645043f8fb82cc4e8d3f4fa2721add79352ef6",
   "adws/adw_modules/proofplan.py": "12ba7a22a17d6ec0537a52855ff9c1738982d3d20bbfac718a2d7e62c157c27e",
   "adws/adw_modules/recordsync.py": "9e3cb24cba1f780de60ff280efa2aa1f6f1a8174c6c7a5aaf66b173d00dd5a88",
   "adws/adw_modules/registry.py": "9f7d2f90ee7277cb08dfc42f429f29916c047110b2f8b03120f5c2156114e41f",

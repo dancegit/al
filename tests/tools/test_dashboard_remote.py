@@ -150,7 +150,7 @@ def test_tunnel_closes_on_sigterm(tmp_path):
         assert proc.stdout.readline().startswith("dashboard: ")
         pid = int(Path(f"{log}.pid").read_text())
         os.killpg(proc.pid, signal.SIGTERM)
-        proc.wait(timeout=20)
+        assert proc.wait(timeout=20) == 130
         deadline = time.time() + 5
         while time.time() < deadline and not bindable(port):
             time.sleep(0.05)
@@ -160,6 +160,46 @@ def test_tunnel_closes_on_sigterm(tmp_path):
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT], ids=["SIGTERM", "SIGINT"])
+def test_tunnel_closes_on_repeated_signals(tmp_path, sig):
+    host = make_host(tmp_path)
+    fake, log = make_fake_ssh(tmp_path, host, stubborn=True)    # ignores the signals: al has to terminate, wait 5 s, kill
+    free = listener()
+    port = free.getsockname()[1]
+    free.close()
+    env = {k: v for k, v in os.environ.items() if k not in ("AL_DASHBOARD_DRY_RUN", "AL_DEPLOY_LOCAL_HOST", "AL_APP_ROOT")}
+    env["PATH"] = f"{fake}{os.pathsep}{env['PATH']}"
+    proc = subprocess.Popen([str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
+    pid = None
+    try:
+        assert proc.stdout.readline().startswith("dashboard: ")
+        pid = int(Path(f"{log}.pid").read_text())
+        os.killpg(proc.pid, sig)
+        os.killpg(proc.pid, sig)                                      # two back to back
+        time.sleep(1)                                                 # al is now inside its terminate grace
+        os.killpg(proc.pid, sig)                                      # and one during cleanup
+        assert proc.wait(timeout=20) == 130
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            pytest.fail("the tunnel process outlived al")
+        assert bindable(port)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+        if pid is not None:
+            try:
+                os.kill(pid, signal.SIGKILL)                          # a failing run leaves no stubborn ssh behind
+            except ProcessLookupError:
+                pass
 
 
 def test_tunnel_reports_a_host_that_does_not_answer(tmp_path):
