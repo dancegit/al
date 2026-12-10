@@ -38,7 +38,9 @@ from typing import Any, Iterable, Iterator
 
 PI_TOOL_NAMES = {"read": "Read", "bash": "Bash", "edit": "Edit", "write": "Write", "grep": "Grep",
                  "find": "Glob", "ls": "LS"}
-LOCAL_SERVERS = {"qwen4-local": ("http://127.0.0.1:8080/health", "qwen4-server")}
+LOCAL_SERVERS = {"qwen4-local": ("http://127.0.0.1:8080/health", "qwen4-server"),
+                 # one llama.cpp router serving inkling-2-mini (heavy) and caveling-2-mini (light) on demand
+                 "inkling2-local": ("http://127.0.0.1:8081/health", "inkling2-server")}
 
 
 def _tool_name(name: str) -> str:
@@ -143,7 +145,7 @@ def translate_lines(lines: Iterable[str], model: str = "") -> Iterator[dict[str,
 
 
 def ensure_local_server(model: str, say=lambda s: None) -> None:
-    """Start the local llama.cpp server of a `qwen4-local/...` model when it is not answering."""
+    """Start the local llama.cpp server of a `qwen4-local/...` or `inkling2-local/...` model when it is not answering."""
     provider = model.split("/", 1)[0] if "/" in model else ""
     if provider not in LOCAL_SERVERS:
         return
