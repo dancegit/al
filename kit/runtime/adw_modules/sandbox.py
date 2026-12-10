@@ -53,6 +53,9 @@ INIT_NAMES = ("catatonit", "tini", "dumb-init", "podman-init", "docker-init")
 BROWSER_ARTEFACTS = {"image", "video", "trace"}
 AGENT_BINARIES = {"claude-code": ("claude", "claude"), "codex": ("codex", "codex"), "grok": ("grok", "grok"),
                   "pi": ("pi", "pi")}  # kind -> (binary, credential)
+# the text whose presence in env/Containerfile means the image installs that switch CLI; equal to
+# tools/al AGENT_CLI_MARK (a test in tests/tools keeps them equal)
+SWITCH_CLI_MARK = {"grok": "x.ai/cli/", "pi": "@earendil-works/pi-coding-agent"}
 NOOP_BUILTINS = {"cd", "export", "set", "source", ".", "true", ":", "unset", "umask", "shopt", "alias"}
 WRAPPERS = {"env", "exec", "command", "nohup", "time", "builtin"}
 MARK = "AL-DOCTOR"
@@ -678,6 +681,20 @@ def agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None,
         return None
     option = (stack.podman_option if stack is not None else None) or _stack_podman(layer, adw) or {}
     return found if option.get("agentInside") else None
+
+
+def missing_switch_cli(layer: Any, adw: dict[str, Any] | None, chosen: str) -> str:
+    """The binary the run's switch `chosen` needs inside the container that the layer's recipe
+    (env/Containerfile) does not install, else "". Host runs, the mock and agents that are not
+    claude-code need nothing; a missing recipe is left to the run's own "run `al gen`" error."""
+    need = agent_requirement(layer, adw, None, chosen)
+    if need is None or need[1] not in SWITCH_CLI_MARK:
+        return ""
+    try:
+        text = (Path(layer.layer_dir) / "env" / "Containerfile").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return need[0] if SWITCH_CLI_MARK[need[1]] not in text else ""
 
 
 def host_agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None) -> tuple[str, str] | None:
