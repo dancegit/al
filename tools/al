@@ -187,10 +187,11 @@
                                    nixpkgs in env/flake.lock
   al verify  LAYER [--cmd NAME …] [--timeout S] [--json]
                                    run the layer's codebase cmds on a throwaway worktree, in the ADWs' environment
-  al voice   LAYER setup|doctor [--json]
+  al voice   LAYER enable|setup|doctor [--json]
                                    the dashboard's voice helper ((voice kokoro …)): setup downloads the speech
                                    models recorded in adws/voice/models.json once and checks every sha256;
                                    doctor checks the files, loads both engines and measures their speed
+                                   enable declares (voice kokoro), writes adws/voice/, commits those paths, runs setup
   al notify-test LAYER [--event needs-human|failed|passed|shipped]
                                    send one marked test message through every (notify …) of the layer and report
                                    per notifier whether it was accepted
@@ -2546,6 +2547,55 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
                 changed.append(name)
         self.changed = changed
 
+    def write_only(self, keep: Callable[[str], bool]) -> list[str]:
+        """Write the generated outputs `keep` selects, as `flush` writes them, and record their sha256 in the
+        manifest; every other file and manifest entry stays as it is (`al voice LAYER enable`). prepare() must
+        have run. Refuses (HandEditError) to overwrite a hand edit of a kept file. Returns the changed paths."""
+        if not self.outputs:
+            raise AlError("Generator.write_only: prepare() has not run")
+        kept = sorted(rel for rel in self.outputs if keep(rel))
+        for rel in kept:
+            if self.outputs[rel][2] or self.outputs[rel][3]:
+                raise AlError(f"{rel} is scaffolding or machine-local: only `al gen` writes it")
+        old = load_manifest(self.layer)
+        edited = set(self.hand_edits(old))
+        for rel in kept:
+            path = self.layer / rel
+            content = self.outputs[rel][0]
+            if rel in edited or (path.is_file() and rel not in old and path.read_bytes() != content.encode("utf-8")):
+                raise HandEditError(self.hand_edit_message([rel]), [rel])
+        manifest_path = self.layer / MANIFEST
+        try:
+            record = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {"generator": GENERATOR}
+        except json.JSONDecodeError as exc:
+            raise AlError(f"{manifest_path} is not a manifest written by al ({exc}): run `al gen {self.layer}`") from exc
+        files = record.get("files", {}) if isinstance(record, dict) else None
+        if not isinstance(files, dict):
+            raise AlError(f"{manifest_path} is not a manifest of this al (its files are not an object): "
+                          f"run `al gen {self.layer}`")
+        changed: list[str] = []
+        for rel in kept:
+            content, mode, _keep, _local = self.outputs[rel]
+            path = self.layer / rel
+            files[rel] = sha256_text(content)
+            if path.is_file() and not path.is_symlink() and path.read_bytes() == content.encode("utf-8"):
+                if path.stat().st_mode & 0o777 != mode:
+                    path.chmod(mode)
+                    changed.append(rel)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink():
+                path.unlink()
+            path.write_text(content, encoding="utf-8")
+            path.chmod(mode)
+            changed.append(rel)
+        record["files"] = dict(sorted(files.items()))   # the format of flush: generator first, files sorted
+        text = json.dumps(record, indent=1) + "\n"
+        if not manifest_path.is_file() or manifest_path.read_text() != text:
+            manifest_path.write_text(text)
+            changed.append(MANIFEST)
+        return changed
+
 
 # ------------------------------------------------------------------------------------------
 # check
@@ -4275,10 +4325,230 @@ def _voice_service_module(serve: Path):
     return module
 
 
+# `al voice LAYER enable`: the declaration, the compiled definition, adws/voice/ and their manifest entries,
+# nothing else. kit/dashboard/dashboard.py mirrors VOICE_ENABLE_PATHS, VOICE_ENABLE_REQUEST and promoted_stage
+# (tests/tools/test_voice_enable_mirror.py holds them equal).
+VOICE_CLAUSE = "(voice kokoro)"
+VOICE_ENABLE_PATHS = ("agentic.rkt", "agentic-layer.json", ".al-manifest.json", "adws/voice")
+VOICE_ENABLE_MESSAGE = "al voice: enable the voice helper ((voice kokoro))"
+VOICE_ENABLE_REQUEST = ("Chore: enable the voice helper of this layer. Add the clause (voice kokoro) inside the "
+                        "(agentic-layer …) form of {dir}/agentic.rkt, regenerate the layer from that definition "
+                        "(al gen {dir}) and include the regenerated files. Change nothing else.")
+
+
+def add_voice_clause(text: str) -> str | None:
+    """`text` with "\\n  (voice kokoro)" inserted just before the closing bracket of the first top-level
+    (agentic-layer …) form; None without such a form or when it is not closed. Strings, `;` line comments,
+    nested #| … |# block comments and character literals (#\\( #\\)) are skipped; (), [] and {} count alike."""
+    opening, closing = "([{", ")]}"
+    i, n, depth, start = 0, len(text), 0, -1
+    while i < n:
+        c = text[i]
+        if c == ";":
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+            continue
+        if text.startswith("#|", i):
+            level, i = 1, i + 2
+            while i < n and level:
+                if text.startswith("#|", i):
+                    level, i = level + 1, i + 2
+                elif text.startswith("|#", i):
+                    level, i = level - 1, i + 2
+                else:
+                    i += 1
+            if level:
+                return None
+            continue
+        if text.startswith("#\\", i):
+            i += 3                       # the character itself, whatever it is; a name (#\space) reads as a word
+            continue
+        if c in opening:
+            if depth == 0:
+                start = i
+            depth += 1
+        elif c in closing:
+            if depth == 0:
+                return None
+            depth -= 1
+            if depth == 0:
+                head = re.match(r"\s*([^\s()\[\]{}\";]+)", text[start + 1:i])
+                if head and head.group(1) == "agentic-layer":
+                    return text[:i] + "\n  " + VOICE_CLAUSE + text[i:]
+        i += 1
+    return None
+
+
+def promoted_stage(ir: dict) -> dict | None:
+    """{"stage", "from", "branch"} when the layer is in-repo and its default branch is a stage agents may not
+    merge into that a promotion feeds: the definition reaches the default branch only by promotion, so a
+    commit on the checked-out branch is not how it changes. Read from the IR only; an older IR answers None."""
+    layer = ir.get("layer") if isinstance(ir, dict) else None
+    if not isinstance(layer, dict) or layer.get("kind") != "in-repo":
+        return None
+    codebase = ir.get("codebase") if isinstance(ir.get("codebase"), dict) else {}
+    branch = codebase.get("defaultBranch")
+    if not branch:
+        return None
+    for stage in ir.get("stages") or []:
+        if not isinstance(stage, dict) or stage.get("branch") != branch or stage.get("agentsMayMerge") is not False:
+            continue
+        for promotion in ir.get("promotions") or []:
+            if isinstance(promotion, dict) and promotion.get("to") == stage.get("name"):
+                return {"stage": stage.get("name"), "from": promotion.get("from"), "branch": branch}
+    return None
+
+
+def shipping_workflow(ir: dict) -> str:
+    """The first workflow that ships without a person (an auto review whose ship is merge or deploy, and a
+    ship step: the rule of launch.py that dashboard.ships_unattended mirrors), else the first with a ship
+    step, else ""."""
+    reviews = {r.get("id"): r for r in ir.get("reviews") or [] if isinstance(r, dict)}
+    adws = [a for a in ir.get("adws") or [] if isinstance(a, dict)]
+    shipping = [a for a in adws if any(isinstance(s, dict) and s.get("kind") == "ship" for s in a.get("steps") or [])]
+    for adw in shipping:
+        review = reviews.get(adw.get("review")) or {}
+        if review.get("kind") == "auto" and review.get("ship") in ("merge", "deploy"):
+            return str(adw.get("name") or "")
+    return str(shipping[0].get("name") or "") if shipping else ""
+
+
+def _voice_git(layer: Path, *args: str) -> subprocess.CompletedProcess:
+    return run(["git", "-C", str(layer), *args], check=False)
+
+
+def voice_enable(layer: Path) -> int:
+    """al voice LAYER enable: declare (voice kokoro) in agentic.rkt, write agentic-layer.json and adws/voice/
+    (and their manifest entries) only, commit exactly those paths when the layer is in a git repository, then
+    run the setup. Every refusal and every failure before the commit leaves the layer as it was."""
+    layer = layer.resolve()
+    if not (layer / "agentic.rkt").is_file() or not (layer / "agentic-layer.json").is_file():
+        raise AlError(f"{layer} is not a generated layer: run `al gen {layer}` first")
+    tools_module().need(tools_module().NEEDS["gen"], layer)
+    before = compile_layer(layer)
+    name = before.get("name") or layer.name
+    try:
+        on_disk = json.loads((layer / "agentic-layer.json").read_text())
+    except ValueError as exc:
+        raise AlError(f"{layer / 'agentic-layer.json'}: {exc}") from exc
+    if before.get("voice"):
+        if (on_disk.get("voice") and (layer / "adws/voice/serve.py").is_file()
+                and (layer / "adws/voice/models.json").is_file()):
+            print(f"al voice: layer {name} already declares (voice …): nothing to do")
+            return 0
+        raise AlError(f"{layer} declares (voice …) but was not generated since: run `al gen {layer}`")
+    gate = promoted_stage(before)
+    if gate is not None:
+        workflow = shipping_workflow(before)
+        request = VOICE_ENABLE_REQUEST.format(dir=(before.get("layer") or {}).get("dir") or ".")
+        start = (f'Start the change as a run: al run {layer} /{workflow} --class chore "{request}" '
+                 "(the dashboard's Enable voice does this for you)." if workflow else
+                 f"No workflow of this layer ships, so start the change yourself with this request: {request}")
+        print(f"al voice: the definition of {name} changes on stage {gate['from']} and reaches {gate['branch']} only "
+              f"by promotion, so nothing is committed here. {start} Voice is on in this checkout with the next "
+              f"promotion {gate['from']} → {gate['stage']}.", file=sys.stderr)
+        return 3
+    if json.dumps(before, indent=2, sort_keys=True) + "\n" != (layer / "agentic-layer.json").read_text():
+        raise AlError("agentic-layer.json is not what agentic.rkt compiles to now (the definition or the kit changed "
+                      f"since the last al gen): run `al gen {layer}` first; `al voice {layer} enable` adds the voice "
+                      "declaration and nothing else")
+    if not (layer / "adws/adw_modules/helper.py").is_file():
+        raise AlError(f"{layer} was generated before the voice helper: run `al gen {layer}` first")
+    top = _voice_git(layer, "rev-parse", "--show-toplevel")
+    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
+    if repo is not None:
+        dirty = _voice_git(layer, "status", "--porcelain", "-z", "--untracked-files=all", "--", *VOICE_ENABLE_PATHS)
+        if dirty.returncode != 0:
+            raise AlError(f"git status failed in {layer}: {dirty.stderr.strip()}")
+        paths = sorted({entry[3:] for entry in dirty.stdout.split("\0") if len(entry) > 3})
+        if paths:
+            raise AlError(f"{layer} has uncommitted changes in {', '.join(paths)}: commit or discard them first: "
+                          f"`al voice {layer} enable` commits exactly agentic.rkt, agentic-layer.json, "
+                          ".al-manifest.json and adws/voice/")
+    kept = {rel: (layer / rel).read_bytes() if (layer / rel).is_file() else None
+            for rel in ("agentic.rkt", "agentic-layer.json", MANIFEST)}
+    voice_dir = layer / "adws/voice"
+    had_dir = voice_dir.is_dir()
+    existing = {p for p in voice_dir.rglob("*")} if had_dir else set()
+    try:
+        new = add_voice_clause(kept["agentic.rkt"].decode("utf-8"))
+        not_found = AlError("could not find the (agentic-layer …) form in agentic.rkt: add (voice kokoro) inside it "
+                            f"by hand and run `al gen {layer}`")
+        if new is None:
+            raise not_found
+        (layer / "agentic.rkt").write_text(new, encoding="utf-8")
+        after = compile_layer(layer)
+        if not after.get("voice") or {k: v for k, v in after.items() if k != "voice"} != \
+                {k: v for k, v in before.items() if k != "voice"}:
+            raise not_found
+        gen = Generator(layer, after)
+        gen.prepare()
+        changed = gen.write_only(lambda rel: rel == "agentic-layer.json" or rel.startswith("adws/voice/"))
+        sha = ""
+        if repo is not None:
+            present = [p for p in VOICE_ENABLE_PATHS if (layer / p).exists()]
+            for argv in (["add", "--", *present],
+                         ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
+                          *tools_snapshot_identity(), "commit", "-q", "--no-verify", "-m", VOICE_ENABLE_MESSAGE,
+                          "--", *present]):
+                cp = _voice_git(layer, *argv)
+                if cp.returncode != 0:
+                    raise AlError(f"git {argv[0] if argv[0] != '-c' else 'commit'} failed in {layer}: "
+                                  f"{(cp.stderr or cp.stdout).strip()}")
+            sha = _voice_git(layer, "rev-parse", "HEAD").stdout.strip()
+    except BaseException:
+        for rel, data in kept.items():
+            if data is not None:
+                (layer / rel).write_bytes(data)
+        if voice_dir.is_dir():
+            for path in sorted(voice_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if path not in existing:
+                    path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
+            if not had_dir:
+                shutil.rmtree(voice_dir, ignore_errors=True)
+        if repo is not None:
+            _voice_git(layer, "reset", "-q", "--", *VOICE_ENABLE_PATHS)
+        raise
+    print(f"declared   {VOICE_CLAUSE} in agentic.rkt")
+    print("generated  " + (", ".join(changed) if changed else "nothing (already current)"))
+    if repo is not None:
+        print(f"committed  {sha[:12]} in {repo} ({len(present)} paths); not pushed: deliver it the way this "
+              "layer's changes are delivered")
+    else:
+        print("not a git repository: nothing committed")
+    serve = layer / "adws/voice/serve.py"
+    code = subprocess.call([sys.executable, str(serve), "setup", "--layer", str(layer)])
+    if code != 0:
+        print(f"al voice: the declaration is in place, but the speech models are not: run `al voice {layer} setup` "
+              "again", file=sys.stderr)
+        return code
+    print("voice is enabled: open the dashboard and press the microphone button")
+    return 0
+
+
+def tools_snapshot_identity() -> list[str]:
+    """The commit identity of tools/al_snapshot.py (and tools/al_improve.py)."""
+    if str(ROOT / "tools") not in sys.path:
+        sys.path.insert(0, str(ROOT / "tools"))
+    import al_snapshot
+    return list(al_snapshot.IDENTITY)
+
+
 def voice_cli(a: argparse.Namespace) -> int:
-    """al voice LAYER setup|doctor [--json]: the layer's own adws/voice/serve.py. `setup` (downloads and
+    """al voice LAYER enable|setup|doctor [--json]: `enable` is voice_enable; the others run the layer's own
+    adws/voice/serve.py. `setup` (downloads and
     checksums, standard library only) and a `doctor` that finds files missing run with this Python, so nothing
     but the recorded model files is fetched; a full `doctor` loads the engines with `uv run --script`."""
+    if a.action == "enable":
+        return voice_enable(a.layer)
     layer = a.layer.absolute()
     ir_path = layer / "agentic-layer.json"
     if not ir_path.is_file():
@@ -5232,9 +5502,22 @@ def main(argv: list[str] | None = None) -> int:
                        description="The voice helper of a layer that declares (voice kokoro …) runs speech "
                        "recognition (faster-whisper) and speech (Kokoro) on this machine. `setup` downloads only the "
                        "files recorded in adws/voice/models.json into ~/.cache/al/ ($AL_VOICE_CACHE, "
-                       "$AL_KOKORO_CACHE) and checks every sha256; after it the service runs offline.")
+                       "$AL_KOKORO_CACHE) and checks every sha256; after it the service runs offline. "
+                       "`enable` adds (voice kokoro) to agentic.rkt and writes only agentic-layer.json, adws/voice/ "
+                       "and their entries in .al-manifest.json: other generated files, hand edits and unrelated kit "
+                       "changes are never touched, and it never pushes. A layer whose definition reaches its default "
+                       "branch only by promotion is not committed to: it exits 3 and prints the run to start.")
     p.add_argument("layer", type=Path)
     actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("enable", help="declare (voice kokoro) in agentic.rkt, write the compiled definition and "
+                       "adws/voice/ only, commit exactly those paths when the layer is in a git repository, then run "
+                       "setup; does nothing when the layer already has voice",
+                       description="Adds (voice kokoro) to agentic.rkt, writes the compiled definition "
+                       "(agentic-layer.json) and adws/voice/ and records them in .al-manifest.json; no other generated "
+                       "file, hand edit or unrelated kit change is touched. In a git repository it commits exactly "
+                       "those paths and never pushes. Then it runs `al voice LAYER setup`. A layer whose definition "
+                       "reaches its default branch only by promotion is not committed to: it exits 3 and prints the "
+                       "run to start.")
     actions.add_parser("setup", help="download the speech models once and verify their checksums "
                        "(a second setup downloads nothing)")
     q = actions.add_parser("doctor", help="files, device, load times and measured speed of both engines; "
