@@ -480,3 +480,18 @@ def test_accounting_text_deferred_to_ci(tmp_path, make_layer):
                              selection=chosen, units="test files")
     text = testing.accounting_text(testing.accounting(plan, 3, "3 passed in 3.00s\n", "unit", layer))
     assert text.startswith("deferred-to-ci (") and "ran" in text
+
+
+def test_accounting_records_the_paths_passed(tmp_path, make_layer):
+    layer = _layer(make_layer, _python_repo(tmp_path), testing_ir={**_QUIET})
+    chosen = selection.Selection(tests=["tests/a.py", "tests/b.py"], by_strategy={"imports": 2},
+                                 routed={"x/tests/test_y.py": "other"}, unselected=["z/test_z.py"])
+    plan = testing.CheckPlan(depth="targeted", asked="targeted",
+                             command={"run": "pytest -q tests/a.py tests/b.py", "targeted": "pytest -q {tests}"},
+                             selection=chosen, units="test files")
+    acc = testing.accounting(plan, 2, "", "unit", layer)
+    assert acc["paths"] == ["tests/a.py", "tests/b.py"] and acc["selected"] == 2
+    assert acc["routed"] == {"x/tests/test_y.py": "other"} and acc["unselected"] == ["z/test_z.py"]
+    full = testing.accounting(testing.CheckPlan(depth="full", asked="full", command={"run": "pytest -q"}),
+                              2, "", "unit", layer)
+    assert full["paths"] is None and full["routed"] == {} and full["unselected"] == []
