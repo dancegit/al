@@ -42,9 +42,11 @@ def _directory(layer: Any) -> Path:
     return Path(named).expanduser() if named else Path(layer.layer_dir) / "agents" / ".slots"
 
 
-@contextmanager
-def slot(layer: Any, pool: str, who: str = "", poll: float = 0.5) -> Iterator[int]:
-    """Hold one slot of `pool` for the duration of the block; waits up to waitSeconds."""
+_HELD: dict[tuple[str, str], dict[str, Any]] = {}   # (pool, who) → {index, handle, acquired} while slot() holds it
+
+
+def _acquire(layer: Any, pool: str, who: str, poll: float = 0.5) -> tuple[int, int]:
+    """Take one slot of `pool`: (index, the locked handle); waits up to waitSeconds, then StepFailed."""
     config = limits(layer)
     limit = max(1, config[pool])
     directory = _directory(layer)
@@ -60,17 +62,14 @@ def slot(layer: Any, pool: str, who: str = "", poll: float = 0.5) -> Iterator[in
             except OSError:
                 os.close(handle)
                 continue
-            acquired = time.monotonic()
-            events.emit("slot.acquire", pool=pool, slot=index, waited=round(acquired - started, 3), who=who)
+            events.emit("slot.acquire", pool=pool, slot=index, waited=round(time.monotonic() - started, 3), who=who)
             try:
                 os.ftruncate(handle, 0)
                 os.write(handle, f"{os.getpid()} {who}\n".encode())
-                yield index
-            finally:
-                fcntl.flock(handle, fcntl.LOCK_UN)
-                os.close(handle)
-                events.emit("slot.release", pool=pool, slot=index, held=round(time.monotonic() - acquired, 3), who=who)
-            return
+            except OSError:
+                _release(pool, index, handle, who, time.monotonic())
+                raise
+            return index, handle
         if time.monotonic() >= deadline:
             raise StepFailed(who or pool, f"no free {pool} slot ({limit}) after {config['wait']}s")
         if not announced:
@@ -78,6 +77,50 @@ def slot(layer: Any, pool: str, who: str = "", poll: float = 0.5) -> Iterator[in
                        pool=pool, limit=limit, who=who)
             announced = True
         time.sleep(poll)
+
+
+def _release(pool: str, index: int, handle: int, who: str, acquired: float) -> None:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_UN)
+    finally:
+        os.close(handle)
+        events.emit("slot.release", pool=pool, slot=index, held=round(time.monotonic() - acquired, 3), who=who)
+
+
+@contextmanager
+def slot(layer: Any, pool: str, who: str = "", poll: float = 0.5) -> Iterator[int]:
+    """Hold one slot of `pool` for the duration of the block; waits up to waitSeconds. released()
+    may give it back for a while inside the block (the holder then names the slot taken after)."""
+    index, handle = _acquire(layer, pool, who, poll)
+    holder: dict[str, Any] = {"index": index, "handle": handle, "acquired": time.monotonic()}
+    key = (pool, who)
+    previous = _HELD.get(key)
+    _HELD[key] = holder
+    try:
+        yield index
+    finally:
+        if previous is None:
+            _HELD.pop(key, None)
+        else:
+            _HELD[key] = previous
+        if holder["handle"] is not None:
+            _release(pool, holder["index"], holder["handle"], who, holder["acquired"])
+
+
+@contextmanager
+def released(layer: Any, pool: str, who: str, poll: float = 0.5) -> Iterator[None]:
+    """Give the slot slot(layer, pool, who) holds back for the duration of the block, and take one
+    again (waiting as slot() does) when the block ends normally. Without such a slot: nothing. A block
+    left by an exception takes none again: the run is ending."""
+    holder = _HELD.get((pool, who))
+    if holder is None or holder.get("handle") is None:
+        yield
+        return
+    _release(pool, holder["index"], holder["handle"], who, holder["acquired"])
+    holder["handle"] = None
+    yield
+    index, handle = _acquire(layer, pool, who, poll)
+    holder.update(index=index, handle=handle, acquired=time.monotonic())
 
 
 def free_slots(layer: Any, pool: str) -> int:
