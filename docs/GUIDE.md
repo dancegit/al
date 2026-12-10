@@ -3056,6 +3056,14 @@ repository that al does not make for you.
 CI runs on pushes to `main` and `integration` and on pull requests into `main`. A difference between
 Python versions therefore shows on `integration` first.
 
+al's own layer is generated from this repository's kit. A change under `kit/` (runtime, dashboard,
+templates), `tools/` or `racket/` therefore implies a regenerated `agentic/`: run `tools/al gen agentic` and
+include the regenerated files in the same change. `tools/al gen agentic --check` fails and names every
+stale file. It runs in `tests/tools/test_own_layer.py`, which GitHub CI runs on every push to
+`integration`, and in `tests/integration/test_own_layer_current.py`, which a zero-touch run must pass
+before it ships. A run whose change includes regenerated files under `agentic/` goes to a person at the
+gate (`protected-path:`), like every change to the layer.
+
 ## Delivery
 
 - Style: sprint
@@ -3151,6 +3159,12 @@ Two ways forward:
 
 Either eject the template and move your edit into it, or discard the edit with
 `al gen ~/code/myapp.al --discard-edits`. `al check` reports the same thing.
+
+`al gen LAYER --check` writes nothing and fails when generating now would change a generated file:
+a kit change (after updating al) or a definition change that was not regenerated yet. It names each file,
+and lists hand edits separately with the command that keeps them. Scaffolding (`tasks.md`,
+`expertise.yaml`), files that name this machine's paths, and prompts generated from your own `templates/`
+are never reported.
 
 ### Back up, regenerate or write the definition again
 

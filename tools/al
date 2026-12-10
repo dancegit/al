@@ -17,6 +17,7 @@
   al compile LAYER                 agentic.rkt -> agentic-layer.json (validated against the schema)
   al gen     LAYER [--discard-edits]  compile + generate commands, HOPs, ADWs, env, triggers, forge files
   al gen     LAYER --list-edits    list the hand-edited generated files --discard-edits would overwrite; write nothing
+  al gen     LAYER --check         fail and name the generated files al gen would change now (a kit change not regenerated); write nothing
   al snapshot LAYER [--note TEXT] [--json] | --list [--json] | --restore ID [--dry-run]
                                    back up the layer folder (a commit plus an archive of agents/ when it is its own
                                    git repository, else a dated archive; a record in LAYER/.work/snapshots/), list
@@ -2471,6 +2472,28 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
         self.prepare()
         return self.hand_edits(load_manifest(self.layer))
 
+    def drift(self) -> tuple[list[str], list[str]]:
+        """(stale, hand-edited): the generated files `al gen` would change, write or remove now, and the
+        hand edits it would stop on; writes nothing. Declared hand edits are never stale: scaffolding
+        written once (yours), machine-local files, and outputs of a layer-local template (they follow
+        templates/, not the kit)."""
+        self.prepare()
+        old = load_manifest(self.layer)
+        edited = self.hand_edits(old)
+        stale: list[str] = []
+        for rel, (content, mode, keep, local) in sorted(self.outputs.items()):
+            if keep or local or rel in edited:
+                continue
+            path = self.layer / rel
+            # only the executable bit counts: git records no other, and a checkout's umask is not drift
+            if (not path.is_file() or path.is_symlink() or path.read_bytes() != content.encode("utf-8")
+                    or bool(path.stat().st_mode & 0o111) != bool(mode & 0o111)):
+                stale.append(rel)
+        for rel in sorted(set(old) - set(self.written)):
+            if (self.layer / rel).is_file() and rel not in edited:
+                stale.append(rel)
+        return stale, edited
+
     def generate(self, discard_edits: bool = False) -> list[str]:
         self.prepare()
         old = load_manifest(self.layer)
@@ -4765,6 +4788,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--discard-edits", action="store_true", help="overwrite generated files that were edited by hand")
     p.add_argument("--list-edits", action="store_true",
                    help="list the hand-edited generated files `--discard-edits` would overwrite; write nothing")
+    p.add_argument("--check", action="store_true",
+                   help="fail when generating now would change a generated file (a kit or definition change not "
+                        "regenerated yet); name the files; write nothing")
     p = sub.add_parser("snapshot", help="back up a layer folder, list its snapshots, or restore one")
     p.add_argument("layer", type=Path)
     p.add_argument("--note", metavar="TEXT", help="what the snapshot is for (default: \"by hand\")")
@@ -5271,9 +5297,25 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "gen":
             layer = a.layer.resolve()
             tools_module().need(tools_module().NEEDS["gen"], layer)
-            if a.list_edits and a.discard_edits:
-                raise AlError("gen: --list-edits and --discard-edits exclude each other")
+            if sum((a.check, a.list_edits, a.discard_edits)) > 1:
+                raise AlError("gen: --check, --list-edits and --discard-edits exclude each other")
             gen = Generator(layer, compile_layer(layer))
+            if a.check:
+                stale, edited = gen.drift()
+                for rel in stale:
+                    print(f"  stale            {rel}")
+                for rel in edited:
+                    print(f"  edited by hand   {rel}   {eject_hint(a.layer, rel)}")
+                if not stale and not edited:
+                    print(f"al gen --check: the generated files in {a.layer} are current")
+                    return 0
+                print(f"al gen --check: {len(stale) + len(edited)} generated file(s) in {a.layer} differ from what "
+                      f"`al gen {a.layer}` writes from the current kit and definition: run it and include the "
+                      "regenerated files in the same change")
+                if edited:
+                    print(f"(edited by hand: keep the change with the al eject command shown, or drop it with "
+                          f"al gen {a.layer} --discard-edits)")
+                return 1
             if a.list_edits:
                 edited = gen.pending_edits()
                 width = max((len(rel) for rel in edited), default=0)

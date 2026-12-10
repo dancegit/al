@@ -163,6 +163,9 @@ The default tier is everything not marked `slow` or `llm` (about three minutes).
 every agent step runs on the mock agent, either through `--dry-run` or because the fixture copy of
 the layer declares `(agent mock)`. It needs no network when `testbeds/<name>` holds the pinned
 commits (see below); without that local cache every session fetches the five pins from GitHub.
+It also checks al's own layer: `test_own_layer_current.py` fails when `tools/al gen agentic --check`
+finds a generated file under `agentic/` that the current kit would change, so a kit change that was
+not regenerated cannot pass the zero-touch gate.
 
 A `-m` on the command line replaces the default selection:
 
