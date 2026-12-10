@@ -13,6 +13,7 @@ import pytest
 
 from adw_modules import envs, envsource, ir, sandbox
 from adw_modules.errors import LayerError, StepFailed
+from fake_exec import write_executable
 
 FAKE = """#!/bin/sh
 printf '%s\\n' "$(basename "$0") $*" >> "$FAKE_LOG"
@@ -40,8 +41,7 @@ def fakes(tmp_path, monkeypatch) -> Path:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name in ("podman", "nix"):
-        (bin_dir / name).write_text(FAKE)
-        (bin_dir / name).chmod(0o755)
+        write_executable(bin_dir / name, FAKE)
     log = tmp_path / "calls.log"
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_LOG", str(log))

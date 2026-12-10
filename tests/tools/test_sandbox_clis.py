@@ -25,6 +25,7 @@ import fake_podman
 from conftest import PROVISION_LAYER, al, gen_provision_layer
 from deploy_host import test_pins
 from test_env_reuse_gen import gen, layer_for
+from fake_exec import write_executable
 
 pytestmark = pytest.mark.skipif(shutil.which("racket") is None, reason="needs racket")
 
@@ -122,11 +123,10 @@ def test_the_image_build_gets_the_grok_line_with_a_mocked_engine(app, tmp_path):
     state, received = tmp_path / "podman", tmp_path / "received-Containerfile"
     fake_podman.install(engine, state, tmp_path / "registry")
     # the engine records the Containerfile of the build context it is given, then the fake answers
-    (wrapper / "podman").write_text('#!/bin/sh\nif [ "$1" = build ]; then\n'
-                                    '  for last; do :; done\n'
-                                    f'  cp "$last/Containerfile" {received}\n'
-                                    f'fi\nexec {engine / "podman"} "$@"\n')
-    (wrapper / "podman").chmod(0o755)
+    write_executable(wrapper / "podman", '#!/bin/sh\nif [ "$1" = build ]; then\n'
+                                         '  for last; do :; done\n'
+                                         f'  cp "$last/Containerfile" {received}\n'
+                                         f'fi\nexec {engine / "podman"} "$@"\n')
     env = {"PATH": f"{wrapper}{os.pathsep}{os.environ['PATH']}", "AL_REGISTRY": "registry-sentinel.test/team",
            "XDG_CONFIG_HOME": str(tmp_path / "xdg")}
     al("sandbox", layer, "push", env=env)
@@ -187,11 +187,9 @@ def _fake_curl(tmp_path: Path) -> Path:
     ENSURE_CURL finds its tools and installs nothing."""
     fake = tmp_path / "fake-bin"
     fake.mkdir()
-    (fake / "curl").write_text(FAKE_CURL)
-    (fake / "curl").chmod(0o755)
+    write_executable(fake / "curl", FAKE_CURL)
     if shutil.which("xz") is None:
-        (fake / "xz").write_text("#!/bin/sh\nexit 1\n")
-        (fake / "xz").chmod(0o755)
+        write_executable(fake / "xz", "#!/bin/sh\nexit 1\n")
     return fake
 
 

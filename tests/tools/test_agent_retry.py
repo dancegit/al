@@ -19,6 +19,7 @@ from conftest import AL, KIT, LAYER_TEMPLATE, ROOT, sh, status
 
 sys.path.insert(0, str(ROOT / "tools"))
 import al_tools  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 DEFINITION = LAYER_TEMPLATE.format(root="../notes", placement="(layer sibling)")
 SESSION = "00000000-0000-4000-8000-00000000c0de"
@@ -54,8 +55,7 @@ def world(tmp_path: Path):
     record.mkdir()
     fake = tmp_path / "bin" / "claude"
     fake.parent.mkdir()
-    fake.write_text(FAKE_CLAUDE.format(python=sys.executable, record=str(record), definition=DEFINITION))
-    fake.chmod(0o755)
+    write_executable(fake, FAKE_CLAUDE.format(python=sys.executable, record=str(record), definition=DEFINITION))
     racket = al_tools.find("racket").path
     uv_cache = subprocess.run(["uv", "cache", "dir"], capture_output=True, text=True).stdout.strip()
     home = tmp_path / "home"

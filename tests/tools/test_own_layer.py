@@ -1,5 +1,6 @@
 """al's own layer (agentic/, in-repo, committed with the repository): its declared stand-in, what
-`al explain` says about it, and that the committed generated layer equals its definition."""
+`al explain` says about it, and that the committed generated layer equals its definition and that
+regenerating it from the current kit changes nothing."""
 from __future__ import annotations
 
 import dataclasses
@@ -47,6 +48,8 @@ def test_committed_own_layer_equals_its_definition() -> None:
     # run's own store (SANDBOX_GIT); outside a run SANDBOX_GIT is empty.
     cp = al("check", LAYER, ok=False, env=SANDBOX_GIT)
     assert cp.returncode == 0 and cp.stdout.strip().endswith("check: ok"), cp.stdout
+    cp = al("gen", LAYER, "--check", ok=False, env=SANDBOX_GIT)
+    assert cp.returncode == 0, "agentic/ is stale: run tools/al gen agentic and include the result\n" + cp.stdout
 
 
 def test_own_sandbox_image_carries_gitleaks() -> None:

@@ -14,6 +14,7 @@ from conftest import LAYER_TEMPLATE, ROOT, al, status
 
 sys.path.insert(0, str(ROOT / "tools"))
 import al_author  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 DEFINITION = LAYER_TEMPLATE.format(root="${root}", placement="(layer sibling)").replace('#:name "notes"', '#:name "${name}"')
 
@@ -143,8 +144,7 @@ def test_a_compiler_that_cannot_start_does_not_blame_the_file(app, tmp_path):
     # a racket that is there and executable but cannot be started (its interpreter does not exist)
     broken = tmp_path / "broken" / "racket"
     broken.parent.mkdir()
-    broken.write_text("#!/nonexistent/interpreter\n")
-    broken.chmod(0o755)
+    write_executable(broken, "#!/nonexistent/interpreter\n")
     cp = al("author", layer, "--agent", "mock", "--mock", mock, env={"AL_RACKET": str(broken)}, ok=False)
     assert cp.returncode == 4, cp.stdout + cp.stderr
     assert "racket" in cp.stderr and "--accept-existing" in cp.stderr and "could not be started" in cp.stderr
@@ -217,8 +217,7 @@ def fake_claude(tmp_path: Path) -> dict[str, str]:
     bin_dir = tmp_path / "fake-bin"
     bin_dir.mkdir()
     claude = bin_dir / "claude"
-    claude.write_text(FAKE_CLAUDE.format(python=sys.executable, definition=str(definition), stream=str(FINISHED_STREAM)))
-    claude.chmod(0o755)
+    write_executable(claude, FAKE_CLAUDE.format(python=sys.executable, definition=str(definition), stream=str(FINISHED_STREAM)))
     return {"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
 
 

@@ -13,6 +13,8 @@ from types import ModuleType
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS_TESTS = ROOT / "tests" / "tools"
 DASH_TESTS = ROOT / "kit" / "dashboard" / "tests"
+if str(ROOT / "tests") not in sys.path:     # tests/fake_exec.py, which the fixture builders import
+    sys.path.append(str(ROOT / "tests"))
 
 # bare names each folder's modules import from their siblings; they must resolve to that folder's copy
 _SIBLINGS = {TOOLS_TESTS: ("conftest",), DASH_TESTS: ("conftest", "fixtures", "start_layer", "fake_forgejo")}

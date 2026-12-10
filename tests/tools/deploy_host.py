@@ -33,6 +33,7 @@ _pspec.loader.exec_module(al_provision)  # type: ignore[union-attr]
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fake_podman  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 HOST_USER = "alhostuser"
 
@@ -111,8 +112,7 @@ class Host:
         if path.is_symlink() or path.exists():
             path.unlink()
         record = f'echo "$*" >> "$root/.calls/{name}.log"\n' if log else ""
-        path.write_text(f'#!/bin/sh\nroot="{self.root}"\n{record}{body}')
-        path.chmod(0o755)
+        write_executable(path, f'#!/bin/sh\nroot="{self.root}"\n{record}{body}')
         return path
 
     def runtime(self) -> "Host":
@@ -298,6 +298,5 @@ def make_fake_ssh(tmp_path: Path, host: Host) -> tuple[Path, Path]:
     terminated and writes its pid to <log>.pid."""
     bin_dir, log = tmp_path / "fake-ssh", tmp_path / "fake-ssh.log"
     bin_dir.mkdir()
-    (bin_dir / "ssh").write_text(FAKE_SSH.format(log=str(log), home=str(host.root), path=host.path))
-    (bin_dir / "ssh").chmod(0o755)
+    write_executable(bin_dir / "ssh", FAKE_SSH.format(log=str(log), home=str(host.root), path=host.path))
     return bin_dir, log

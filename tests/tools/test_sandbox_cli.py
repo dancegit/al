@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from conftest import LAYER_TEMPLATE, al
+from fake_exec import write_executable
 
 STUB = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -67,8 +68,7 @@ ENVIRONMENTS = "  (environment worktree)\n  (environment podman #:id box #:agent
 def podman(tmp_path: Path) -> dict:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
-    (bin_dir / "podman").write_text(STUB)
-    (bin_dir / "podman").chmod(0o755)
+    write_executable(bin_dir / "podman", STUB)
     state = tmp_path / "podman.json"
     state.write_text(json.dumps({"calls": [], "images": {}, "doctor_output": "",
                                  "build_lines": ["STEP 1/3: FROM docker.io/library/debian:stable-slim",

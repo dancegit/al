@@ -12,6 +12,7 @@ from adw_modules import envs, gitsafe
 from adw_modules.errors import StepFailed
 from adw_modules.ir import load
 from adw_modules.state import ADWState
+from fake_exec import write_executable
 
 ADW_ID = "5a5a0002"
 
@@ -144,8 +145,7 @@ def test_admin_dir_hooks_never_run_even_if_check_were_skipped(sandbox, tmp_path)
     """Belt and braces: the hardening flags alone neutralise an app-level hook (not just the integrity check)."""
     marker = tmp_path / "hook-ran"
     hook = sandbox.app_git / "hooks" / "post-commit"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    hook.chmod(0o755)
+    write_executable(hook, f"#!/bin/sh\ntouch {marker}\n")
     (sandbox.worktree / "x.txt").write_text("x")
     gitsafe.run(sandbox, ["add", "-A"], "test")
     gitsafe.run(sandbox, ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"], "test")

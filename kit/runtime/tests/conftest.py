@@ -13,6 +13,10 @@ import pytest
 RUNTIME = Path(__file__).resolve().parents[1]
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
+if str(RUNTIME.parents[1] / "tests") not in sys.path:   # tests/fake_exec.py; appended, so nothing in tests/ shadows a module
+    sys.path.append(str(RUNTIME.parents[1] / "tests"))
+
+from fake_exec import write_executable  # noqa: E402
 
 
 @pytest.fixture
@@ -22,8 +26,7 @@ def app_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-b", "main", str(app)], check=True, capture_output=True, text=True, timeout=30)
     (app / "app.py").write_text("print('hello')\n", encoding="utf-8")
     test_script = app / "test.sh"
-    test_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    test_script.chmod(0o755)
+    write_executable(test_script, "#!/bin/sh\nexit 0\n")
     subprocess.run(["git", "-C", str(app), "add", "app.py", "test.sh"], check=True, capture_output=True, text=True, timeout=30)
     subprocess.run(["git", "-C", str(app), "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "initial"], check=True, capture_output=True, text=True, timeout=30)
     return app

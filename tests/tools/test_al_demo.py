@@ -33,6 +33,7 @@ from conftest import AL, LAYER_TEMPLATE, ROOT, al, commit, git, sh
 
 sys.path.insert(0, str(ROOT / "tools"))
 import al_demo  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 PAGE = Path(__file__).resolve().parent / "data" / "demo" / "page.html"
 STAGES = ('  (stage dev #:branch "dev" #:from main)\n'
@@ -84,8 +85,7 @@ def build_app(tmp_path: Path) -> Path:
     app.mkdir()
     git(app, "init", "-q", "-b", "main")
     (app / "app.py").write_text("NOTES = []\n")
-    (app / "test.sh").write_text("#!/bin/sh\npython3 -c 'import app'\n")
-    (app / "test.sh").chmod(0o755)
+    write_executable(app / "test.sh", "#!/bin/sh\npython3 -c 'import app'\n")
     (app / ".gitignore").write_text("__pycache__/\n")
     commit(app, "the app")
     git(app, "checkout", "-q", "-b", "dev")

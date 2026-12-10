@@ -12,6 +12,7 @@ import pytest
 from adw_modules import events, ir, models
 from adw_modules.errors import LayerError
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "c0d9e700"
 TIERS = [{"tier": "base", "model": "claude-opus-5-5", "effort": "default"},
@@ -61,12 +62,11 @@ def fake_claude(tmp_path, monkeypatch):
     bindir.mkdir()
     record = tmp_path / "claude-argv.jsonl"
     exe = bindir / "claude"
-    exe.write_text("#!/usr/bin/env python3\nimport json, os, sys\nsys.stdin.read()\n"
-                   f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                   "print(json.dumps({'type': 'result', 'subtype': os.environ.get('FAKE_SUBTYPE', 'success'),"
-                   " 'is_error': os.environ.get('FAKE_SUBTYPE', 'success') != 'success', 'result': 'done',"
-                   " 'total_cost_usd': 0.1, 'num_turns': 1}))\n", encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, "#!/usr/bin/env python3\nimport json, os, sys\nsys.stdin.read()\n"
+                          f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                          "print(json.dumps({'type': 'result', 'subtype': os.environ.get('FAKE_SUBTYPE', 'success'),"
+                          " 'is_error': os.environ.get('FAKE_SUBTYPE', 'success') != 'success', 'result': 'done',"
+                          " 'total_cost_usd': 0.1, 'num_turns': 1}))\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
     def calls() -> list[list[str]]:

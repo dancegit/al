@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 from conftest import KIT, al, commit, git, mock_scripts, sh, status
+from fake_exec import write_executable
 
 ADW = "abcd0001"
 
@@ -237,8 +238,7 @@ def test_improve_runs_its_agents_isolated(in_repo, app, tmp_path) -> None:
     import sys
     record = tmp_path / "uv-calls.jsonl"
     wrapper = tmp_path / "uv-recorder"
-    wrapper.write_text(UV_RECORDER.format(python=sys.executable, record=str(record), uv=shutil.which("uv")))
-    wrapper.chmod(0o755)
+    write_executable(wrapper, UV_RECORDER.format(python=sys.executable, record=str(record), uv=shutil.which("uv")))
     generated = (in_repo / "commands" / "plan.md").read_text() + "\n- Every plan ends with Rollback.\n"
     scripts = mock_scripts(tmp_path, {"plan": plan("edit a prompt", "- plans end with Rollback"),
                                       "implement": {"raw_files": {"agentic/commands/plan.md": generated}}})

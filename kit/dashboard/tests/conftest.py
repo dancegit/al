@@ -16,11 +16,14 @@ import pytest
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE))
+if str(HERE.parents[2] / "tests") not in sys.path:     # tests/fake_exec.py; appended, so nothing in tests/ shadows a module
+    sys.path.append(str(HERE.parents[2] / "tests"))
 
 import dashboard  # noqa: E402
 import fixtures  # noqa: E402
 import start_layer  # noqa: E402
 import voice_fixtures  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 from fake_forgejo import FakeForgejo  # noqa: E402
 
 
@@ -43,8 +46,7 @@ def privacy_gate_passes(monkeypatch, tmp_path_factory):
     denylist."""
     directory = tmp_path_factory.mktemp("privacy")
     gitleaks = directory / "gitleaks"
-    gitleaks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    gitleaks.chmod(0o755)
+    write_executable(gitleaks, "#!/bin/sh\nexit 0\n")
     denylist = directory / "private-denylist.txt"
     denylist.write_text("zzqx-never-matches-zzqx\n", encoding="utf-8")
     monkeypatch.setenv("AL_GITLEAKS", str(gitleaks))

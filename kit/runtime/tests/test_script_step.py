@@ -9,6 +9,7 @@ from pathlib import Path
 
 from adw_modules import events, review
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "5c0e1a00"
 LEGACY = """#!/bin/sh
@@ -23,8 +24,7 @@ test "$1" != "fail"
 def _layer(make_layer, app_repo: Path) -> Path:
     script = app_repo / "adws" / "legacy.sh"
     script.parent.mkdir()
-    script.write_text(LEGACY, encoding="utf-8")
-    script.chmod(0o755)
+    write_executable(script, LEGACY)
     import subprocess
     subprocess.run(["git", "-C", str(app_repo), "add", "adws"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(app_repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "legacy"],

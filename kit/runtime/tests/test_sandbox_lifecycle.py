@@ -20,6 +20,7 @@ from adw_modules import events, images, sandbox
 from adw_modules.errors import LayerError, StepFailed
 from adw_modules.ir import load
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "5d5d0001"
 
@@ -151,7 +152,7 @@ def test_recipe_hash_changes_with_a_copied_file_and_its_mode(make_layer) -> None
     (tools / "run.sh").write_text("echo hello\n")
     second = sandbox.recipe_hash(layer)
     assert second != first
-    (tools / "run.sh").chmod(0o755)
+    write_executable(tools / "run.sh", "echo hello\n")
     assert sandbox.recipe_hash(layer) != second
 
 

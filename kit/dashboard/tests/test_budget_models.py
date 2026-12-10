@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import start_server, stop_server
+from fake_exec import write_executable
 
 RUNTIME = Path(__file__).resolve().parents[2] / "runtime"
 STOPPED, SCRIPTED = "aa000001", "aa000002"
@@ -28,8 +29,7 @@ def build_site(root: Path) -> Path:
     app.mkdir()
     subprocess.run(["git", "init", "-q", "-b", "main", str(app)], check=True)
     (app / "adws").mkdir()
-    (app / "adws" / "legacy.sh").write_text("#!/bin/sh\necho \"legacy ran: $*\"\n")
-    (app / "adws" / "legacy.sh").chmod(0o755)
+    write_executable(app / "adws" / "legacy.sh", "#!/bin/sh\necho \"legacy ran: $*\"\n")
     _git(app, "add", ".")
     _git(app, "commit", "-qm", "init")
     layer = root / "shop.al"

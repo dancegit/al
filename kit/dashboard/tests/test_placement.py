@@ -112,7 +112,7 @@ def test_an_unwritable_folder_is_refused(ws):
         pytest.skip("root may write anywhere")
     for placement, folder, named in (("beside", ws, "ws"), ("inside", ws / "fern", "ws/fern")):
         mode = folder.stat().st_mode & 0o7777
-        folder.chmod(0o555)
+        folder.chmod(0o555)  # a directory, never exec'd
         try:
             found = view(ws, "fern", placement)
         finally:

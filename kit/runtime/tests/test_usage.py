@@ -19,6 +19,7 @@ import pytest
 
 from adw_modules import budget, events, ir, models, usage
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "5ab5c001"
 DATA = Path(__file__).parent / "data" / "usage"
@@ -118,10 +119,9 @@ def transcript_claude(tmp_path, monkeypatch):
     bindir = tmp_path / "bin"
     bindir.mkdir()
     exe = bindir / "claude"
-    exe.write_text("#!/usr/bin/env python3\nimport os, sys\nsys.stdin.read()\n"
-                   "sys.stdout.write(open(os.environ['FAKE_TRANSCRIPT'], encoding='utf-8').read())\n"
-                   "sys.stdout.flush()\nsys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n", encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, "#!/usr/bin/env python3\nimport os, sys\nsys.stdin.read()\n"
+                          "sys.stdout.write(open(os.environ['FAKE_TRANSCRIPT'], encoding='utf-8').read())\n"
+                          "sys.stdout.flush()\nsys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
     def use(name: str, exit_code: int = 0) -> None:

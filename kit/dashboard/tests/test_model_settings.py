@@ -197,7 +197,7 @@ def test_read_only_mode_refuses_and_says_so(fx):
 def test_unwritable_settings_directory_says_why(models_server, fx):
     directory = settings_file(fx).parent
     directory.mkdir(parents=True)
-    directory.chmod(0o500)
+    directory.chmod(0o500)  # a directory, never exec'd
     try:
         models = view(models_server)
         assert models["writable"] is False and "agents/settings is not writable here" in models["why"]
@@ -205,7 +205,7 @@ def test_unwritable_settings_directory_says_why(models_server, fx):
         assert status == 409 and "al models LAYER --set TIER=ID" in data["error"]
         assert not settings_file(fx).exists()
     finally:
-        directory.chmod(0o700)
+        directory.chmod(0o700)  # a directory, never exec'd
 
 
 def test_unknown_layer_is_404(models_server):
