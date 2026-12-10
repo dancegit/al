@@ -400,7 +400,7 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
           detach: bool = True, spawn: Callable[..., Any] = _spawn, forge: Any = None,
           replaces: str = "", decider: str = "", testing: str | None = None, approvals: Iterable[str] = (),
           approved_by: str = "", on: str | None = None, by: str = "cli", who: str = "", via: str = "",
-          again: bool = False) -> dict[str, Any]:
+          again: bool = False, parallel: bool = False) -> dict[str, Any]:
     """Start `target` with `prompt` once per `request_key`; see the module docstring. `models` are
     TIER=MODEL_ID strings; `replaces` is the run this one starts again; `decider` is the stand-in's
     mode for this run (`--decider MODE`), "" for the layer's; `testing` the depth of this run's checks
@@ -409,7 +409,10 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
     confirm-ships | duplicate | refused | invalid | error, …}; EXIT maps the status to an exit code. `on` names
     the host of the layer's (placement …) the run executes on; without it the scheduler picks one.
     `by` (BYS), `who` and `via` say who started it and how (recorded in agents/starts.json); `again`
-    overrides the request guard (and the DUPLICATE_SECONDS window) and is recorded too."""
+    overrides the request guard (and the DUPLICATE_SECONDS window) and is recorded too. `parallel`
+    (`al run --parallel`) lets the run go at once where it would wait after planning for another run
+    that changes the same area or hot file (overlap.py); without it the result's `queued` note (and
+    `overlap`) says whom the request is expected to wait for."""
     model_list = [str(m) for m in models]
     layer_dir = Path(layer.layer_dir)
     shown = {"kind": target.kind, "name": target.name}
@@ -555,13 +558,18 @@ def start(layer: Any, target: Target, prompt: str, *, request_key: str, klass: s
         argv += ["--approve", item]
     argv += ["--approved-by", str(approved_by)] if approval_list and approved_by else []
     argv += ["--on", on] if on is not None else []
+    argv += ["--parallel"] if parallel else []
     limits = slots.limits(layer)
     # only a run that stays on this machine waits for one of its run slots
     stays = (target.kind != "workflow" or
              (on == "home" if on is not None else not isinstance(layer.ir.get("placement"), dict)))
     queued = (f"all {max(1, limits['runs'])} run slots are in use; it waits up to {limits['wait']} s"
               if stays and slots.free_slots(layer, "runs") == 0 else "")
-    result = _result("started", run_id=run_id, issue=created, queued=queued, existing=False, **base)
+    from . import overlap
+
+    waits = "" if parallel or target.kind != "workflow" else overlap.start_note(layer, prompt)
+    queued = "; ".join(part for part in (queued, waits) if part)
+    result = _result("started", run_id=run_id, issue=created, queued=queued, existing=False, overlap=waits, **base)
     if detach:
         with (run / LAUNCH_LOG).open("ab") as log:
             try:

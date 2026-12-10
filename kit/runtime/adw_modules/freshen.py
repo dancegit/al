@@ -15,6 +15,12 @@ before the review, and again before ship, the run looks at the target branch
 - it conflicts, before ship: the run stops the same way without resolving (a resolution would need
   a new review): `al integrate LAYER RUN` brings it in with a review of its own.
 
+A third moment comes before build, for a run that waited for another run changing the same area or
+hot file (step `overlap`, overlap.py): refresh_base brings the target branch into the worktree, which
+has built nothing yet (normally a fast-forward), so the build starts from what the other run delivered.
+A merge that cannot be made (e.g. an uncommitted change to a file the target changed) is left alone
+with a note; freshen-review brings the target in later, as for every run.
+
 Sandboxed runs use git only through delivery.tree_git / gitsafe, as delivery does; nothing is pushed.
 """
 from __future__ import annotations
@@ -205,4 +211,38 @@ def run(layer: Any, state: Any, adw: dict[str, Any], stack: Any, when: str) -> d
     events.say(f"[adw {state.adw_id}] {step}: merged {branch}, {len(files)} conflict(s) resolved", "freshen.result",
                step=step, merged=True, conflicts=files)
     state.save(layer.layer_dir)
+    return record
+
+
+def refresh_base(layer: Any, state: Any, stack: Any, step: str) -> dict[str, Any]:
+    """Before build (after an overlap wait): merge the target branch into the run's worktree.
+    {branch, behind, head, merged, note}; a merged refresh moves state.start_base to the target head,
+    so the run's own commits are counted past it. Never raises for a git failure; nothing is pushed."""
+    branch = layer.default_branch
+    record: dict[str, Any] = {"branch": branch, "behind": 0, "head": "", "merged": False, "note": ""}
+    if not getattr(state, "worktree", ""):
+        record["note"] = "no worktree"
+        return record
+    try:
+        head = _target_head(layer, state, stack, step)
+        if not head:
+            record["note"] = f"{branch} cannot be read"
+            return record
+        record["head"] = head
+        record["behind"] = _count(state, stack, f"HEAD..{head}", step)
+        if record["behind"] == 0:
+            return record
+        merged = delivery.tree_git(state, stack, [*IDENTITY, "merge", "--no-edit", head], step=step)
+        if merged.returncode == 0:
+            record["merged"] = True
+            state.start_base = head
+            return record
+        lines = (merged.stderr or merged.stdout or "").strip().splitlines()
+        with contextlib.suppress(LayerError, StepFailed, OSError, subprocess.SubprocessError):
+            delivery.tree_git(state, stack, ["merge", "--abort"], step=step)
+        record["note"] = (f"not merged before build: {lines[0] if lines else 'git merge failed'}; "
+                          "freshen-review brings it in")
+    except (LayerError, StepFailed, OSError, subprocess.SubprocessError) as exc:
+        record["note"] = f"not merged before build: {str(exc).splitlines()[0] if str(exc) else type(exc).__name__}; " \
+                         "freshen-review brings it in"
     return record
