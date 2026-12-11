@@ -1526,9 +1526,8 @@ def _dashboard_remote(a: Any, al: Any) -> int:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
-            if not stop:
-                for s, h in previous.items():
-                    signal.signal(s, h)
+            for s, h in previous.items():
+                signal.signal(s, h if not stop else signal.SIG_IGN)   # stopping: ignore late forwarded copies; a Python handler is reset to SIG_DFL at shutdown (exit 143)
 
 
 def dashboard_remote(a: Any, al: Any) -> int:
