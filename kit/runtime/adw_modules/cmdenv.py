@@ -25,6 +25,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -40,6 +41,29 @@ WORKERS_FLOOR = 2
 # The layer's host-local tool directories, never committed (al check flags a tracked one).
 TOOLCHAIN_FILE = Path("agents") / "settings" / "toolchain.json"
 TOOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+# In a run container /tmp is on the host disk (the container's overlay), so pytest keeps only its
+# newest base temp there, and in it only the failing tests' tmp_path.
+CONTAINER_PYTEST_ADDOPTS = "-o tmp_path_retention_count=1 -o tmp_path_retention_policy=failed"
+
+
+@contextlib.contextmanager
+def container_pytest_temp(stack: Any):
+    """While a check command is wrapped for a podman stack, put CONTAINER_PYTEST_ADDOPTS (before
+    any PYTEST_ADDOPTS the stack already carries) in `stack.env`, so it becomes a `-e` flag of that
+    one podman call. It is set only for the one wrap: the agent's own calls and the host's podman
+    process never see it. Host and nix stacks are left untouched."""
+    if not getattr(stack, "podman_option", None):
+        yield
+        return
+    saved = stack.env.get("PYTEST_ADDOPTS")
+    stack.env["PYTEST_ADDOPTS"] = CONTAINER_PYTEST_ADDOPTS + (f" {saved}" if saved else "")
+    try:
+        yield
+    finally:
+        if saved is None:
+            stack.env.pop("PYTEST_ADDOPTS", None)
+        else:
+            stack.env["PYTEST_ADDOPTS"] = saved
 
 
 def render_tools(tools: dict[str, str]) -> str:
