@@ -1384,12 +1384,29 @@ Helper:  Done. Started run 3 F A 2: Start plan-build: add a search box to the no
 - In the dock, when several layers have a voice helper and you did not pick the layer yourself (its page, or
   the dock's picker), the first question is which layer.
 
+The dock also moves you around. Say "open run c4f1", "show me the run that failed at evidence" or "go to
+needs you", and the dashboard switches to that page and says where it went, with what the page shows: the
+same reply already tells you why the run stopped, and your next question is about the new page. "Go back"
+and "home" work too. When several runs, layers or repositories match, it reads back two or three of them and
+asks which one. Moving around changes nothing, so it needs no yes; a change of state still does. Only the
+dock navigates, not a page's own panel.
+
 Set it up once per machine:
 
 ```bash
+al voice ~/code/myapp.al enable   # declares (voice kokoro), writes adws/voice/, commits those paths, runs setup
 al voice ~/code/myapp.al setup      # downloads the speech models, checks every sha256
 al voice ~/code/myapp.al doctor     # files, device, load times and measured speed
 ```
+
+`enable` turns voice on for a layer that has none, in one step: it adds `(voice kokoro)` to `agentic.rkt` and
+writes only the compiled definition, `adws/voice/` and their entries in `.al-manifest.json`; it never touches
+another generated file, a hand edit or an unrelated kit change, and it never pushes. A layer whose definition
+reaches its default branch only by promotion (an in-repo layer whose default branch is a stage agents may not
+merge into) is not committed to: `enable` exits 3 and prints the `al run` to start, and voice is on with the
+next promotion. The dashboard's **Enable voice** button (the layer page, its Voice card, and the dock's
+"layers without voice") does the same after a confirm step that shows what will change; for a promoted layer
+it starts that run for you.
 
 `setup` downloads only the files recorded in `adws/voice/models.json`: the faster-whisper model of
 `#:stt-model` (`base.en`, about 148 MB) into `$XDG_CACHE_HOME/al/voice/whisper/` and Kokoro's int8 model and

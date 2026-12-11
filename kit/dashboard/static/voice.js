@@ -123,7 +123,10 @@
   /** Mounts the voice helper panel for a layer (and, on a repository's panel, that repository) into
    * container; layer "*" is General, every layer. `opts.page` (a function) describes the page the person is
    * on: it goes with every turn, and the server builds what the helper sees from it; with `opts.opening`
-   * (the dock) the helper also says an opening line about each new page. Returns {el, destroy, pageChanged}. */
+   * (the dock) the helper also says an opening line about each new page. `opts.navigate` (a function; only the
+   * dock passes it, a page's own panel would not survive the route change) lets the helper switch the route:
+   * each turn then sends `nav: true`, and an answer's `navigate` ({hash, title} or {back: true}) is handed to
+   * it. Returns {el, destroy, pageChanged}. */
   function panel(container, opts) {
     const { h, api } = window.alUi;
     const layer = opts.layer;
@@ -813,6 +816,8 @@
         await loadTranscript();
         st.thinking -= 1;
         update();
+        // a navigation switches the route; the reply is still shown and spoken (the dock survives the switch)
+        if (answer.navigate && typeof opts.navigate === "function") opts.navigate(answer.navigate);
         const acts = answer.dialogue && answer.dialogue.decision === "yes" && answer.card && answer.card.state === "confirmed";
         if (acts) approveNow(answer.card);
         else if (reply && reply.speak && st.status && st.status.available) speak(reply);
@@ -832,6 +837,7 @@
       if (repo) body.repo = repo;
       const page = pageNow();
       if (page) body.page = page;
+      if (typeof opts.navigate === "function") body.nav = true;   // this panel can switch the route
       return exchange(body);
     }
 
@@ -953,7 +959,7 @@
     }
 
     // the marks of the helper's entries in the transcript: what was asked, what was read back, what was decided
-    const ENTRY_MARKS = { question: "question", readback: "read-back", decision: "decision", outcome: "result" };
+    const ENTRY_MARKS = { question: "question", readback: "read-back", decision: "decision", outcome: "result", navigation: "navigation" };
 
     function renderEntries(entries) {
       while (transcript.firstChild) transcript.removeChild(transcript.firstChild);
@@ -961,7 +967,7 @@
         const who = entry.who === "person" ? "You" : entry.who === "helper" ? "Helper" : "note";
         const kind = Object.prototype.hasOwnProperty.call(ENTRY_MARKS, entry.kind) ? entry.kind : "";
         const mark = kind === "decision" ? `decision: ${entry.decision || ""}` : ENTRY_MARKS[kind];
-        transcript.appendChild(h("li", { class: `voice-entry voice-${entry.who || "system"}${entry.echo ? " echo" : ""}${kind ? ` voice-kind-${kind}` : ""}`, dataset: { who: entry.who || "system" } },
+        transcript.appendChild(h("li", { class: `voice-entry voice-${entry.who || "system"}${entry.echo ? " echo" : ""}${kind ? ` voice-kind-${kind}` : ""}`, dataset: { who: entry.who || "system", ...(kind ? { kind } : {}) } },
           h("span", { class: "voice-who", text: who }), mark ? h("span", { class: "voice-mark", text: mark }) : null,
           h("span", { class: "voice-said", text: entry.text || "" }),
           entry.via === "voice" ? h("span", { class: "faint voice-via", text: " (spoken)" })

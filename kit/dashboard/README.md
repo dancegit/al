@@ -618,7 +618,8 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   `--max-turns 1`) in an empty temporary directory, or the mock agent's `mock/helper.json`. It answers with
   one JSON object per turn. Its only tools are a fixed, read-only registry inside the dashboard
   (`HELPER_TOOLS`: `list_runs`, `run_summary`, `run_documents`, `startables`, `repo_state`, `queue`,
-  `layers`, `needs_you`, `propose`; every one but `layers` takes an optional `layer`); it cannot read files,
+  `layers`, `needs_you`, `navigate`, `propose`; every one but `layers` and `navigate` takes an optional
+  `layer`); it cannot read files,
   run processes or write. Every tool result is redacted (see "Page context") before the agent reads it. Recognised speech is quoted to it
   as data. `needs_you` lists the layer's runs under Needs you, with why and what comes next. Read-only
   questions ("what is running", "what needs me", "what did run X do") are answered at once: no question,
@@ -668,6 +669,42 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   read-back, and the time left; its state line says "Waiting for your answer" (`data-state="asking"`) or
   "Waiting for yes or no" (`waiting`) beside listening, thinking and speaking. Every step works by keyboard
   (Tab, Enter or Space on the buttons) and by typing.
+
+- **Navigation.** In the dock the person says "open", "show" or "go to X" ("take me to", "bring up", "jump
+  to", "switch to"), "go back" or "home". The server recognises those forms itself, only while nothing is
+  asked (no agent call), and resolves X against its own data (`resolve_nav`): the fixed views (Now, Needs you,
+  the running runs, the runs list, Layers, Repos), the watched layers, the workspace's repositories (at most
+  200) and the newest runs (`NAV_RUNS`, 300: their title, the first `NAV_TEXT_CHARS` (400) characters of the
+  request, the layer, workflow, class, status, failed, current and waiting step, and for a run under Needs
+  you its reason). In order: an exact run id (in two layers: the target's, else "which one?"); a run id
+  prefix of 4 to 7 characters, also said one by one ("run c 4 f 1"); a layer, repository or view named exactly
+  (a word like "layer", "run" or "repository" narrows the kind); else every word is scored (equal, a prefix,
+  or close as heard) and the best match wins ("the run that failed at evidence"). Places within 0.1 of the
+  best are read back as "Which one: A; B; or C?" with at most `NAV_OPTIONS` (3) options as buttons, answered
+  by label, ordinal or run id; unclear twice, then nothing happens. A match goes to the page at once: the
+  answer of `POST /api/voice/turn` carries `navigate` and the reply is the destination's opening ("Opening run
+  c4f1a2b3 of layer shopfront. It is failed, stopped at test-ts: …"), so the same reply addresses the new page
+  and the next turn's context is that page. Words that match nothing go to the agent as before, and its
+  `navigate` tool does the same for free speech. Only the dock navigates (a page's own panel would not
+  survive the route change; the tool answers "navigation works from the voice dock"). Navigation is
+  read-only: it never creates a proposal and needs no yes; every change of state keeps the question,
+  read-back and yes. What is searched and said is capped and redacted as the page context is (below).
+- **Enable voice.** A layer without `(voice …)` offers **Enable voice** in three places: the dock's
+  "N layers without voice" list, the layer page's head (beside a "voice off" badge) and its **Voice**
+  settings card. The button posts `POST /api/voice/enable {layer}` for a confirm step that shows what runs and
+  what changes; Confirm sends the preview's nonce (single use, 10 minutes). For most layers this is the
+  workspace action `voice` (unlisted on the Repos view): a job runs `al voice LAYER enable`, which declares
+  `(voice kokoro)`, writes only the compiled definition and `adws/voice/`, commits exactly those paths when
+  the layer is in a git repository (never pushed) and downloads the speech models once; the page shows the
+  running step, then "voice is enabled" and reloads the layer, or "enabling voice failed: …" with a link to
+  the job. A layer whose definition reaches its default branch only by **promotion** (in-repo, the default
+  branch a stage agents may not merge into, fed by a promotion — al's own layer) is not committed to: Confirm
+  starts a run of the layer's shipping workflow (class `chore`, a fixed request and a request key fixed per
+  layer, so a second click finds the same run), and the dialog and the result say voice is on "with the next
+  promotion". The button is disabled, with why and the command to run by hand, on a `--read-only` or
+  `--no-actions` dashboard, without the al tool or a workspace, when the layer's repository is not in the
+  workspace, or (promotion) when starting is off or no workflow ships. `voice_status`'s `enable` is that view
+  (`null` for a layer with voice).
 
 ### Page context
 
@@ -1064,7 +1101,10 @@ part of the voice helper's page context: tool paths are never sent to it.
   SameSite=Strict); `recordings` is refused under `--read-only`. They talk and listen; none of them starts
   anything or changes a layer: `turn` never writes (a yes only moves the proposal to `confirmed`), and
   `clear` only forgets the dashboard's own transcript. `turn` takes `{layer, text, via: voice|text|click,
-  repo?, sure?, page?}` or `{layer, event: "timeout"}`, anything else is 400 (a malformed `page` is ignored).
+  repo?, sure?, nav?, page?}` or `{layer, event: "timeout"}`, anything else is 400 (a malformed `page` is
+  ignored; `nav` must be a boolean). `nav: true` (sent by the dock only) lets the helper navigate: the answer
+  then may carry `navigate`, `{hash, title}` (a route the server built) or `{back: true}`, which the dock
+  follows; without `nav` an answer never has it.
   `POST /api/voice/page {layer, page?, use?, open?}` tells the conversation the page the person is on, sets
   "Use this page" and, with `open`, adds the opening line once per page → `{page: {title, on, key}, target,
   reply}`; a malformed field is 400. Every route takes `layer: "*"` for General (404 with why when it is off).
@@ -1083,6 +1123,14 @@ part of the voice helper's page context: tool paths are never sent to it.
   `POST /api/start`, a job through the same code as `POST /api/action`, a resume, answer or stop through the
   layer's own `adws/dispatch.py --resume/--stop --json` (a stop sends SIGTERM to the run's process group on
   this host; the run ends `failed`, "stopped by a person").
+- **Enable voice.** `POST /api/voice/enable {layer, confirm?}` (see "Enable voice" under Voice helper) has
+  the full write guard (403 without the `X-AL-Dashboard` header and under `--read-only`); any other key, a
+  layer that is not a string or a `confirm` that is not a nonce-like string is 400, an unknown layer 404, a
+  layer that already has voice or an action that is unavailable (with why) 409. Without `confirm` it answers
+  the preview `{preview, mode: direct|promotion, layer, nonce, commands, writes, notice?, workflow?}`; with
+  the nonce: direct, the action `voice` through `Model.start_action` (202 `{job, …}`; an unknown, used,
+  expired or outdated nonce 409); promotion, a run through `start_checked` (202 `{run_id, url, existing,
+  notice, …}`).
 - **Served files** are limited to a watched layer's `agents/`, `artefacts/`, `specs/`, its
   `agentic-layer.json` / `agentic.rkt` and `EXPLAIN.md`. Traversal (`..`, encoded or not), absolute
   paths, NUL bytes and anything whose real path leaves that tree (symlinked files or directories)
@@ -1743,7 +1791,19 @@ speech, the layer question, actions under the target layer's rules, a layer with
 and redacted tool results; `tests/test_voice_general_http.py` `/api/voice/page`, "ignore the page", the
 `layer: "*"` routes and `--no-general`; `tests/test_browser_voice_general.py` the dock in General on a run's
 page with its opening and the chip following navigation and the toggle (`voice-general-run-1280.png`,
-`voice-general-page-off-1280.png`). `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
+`voice-general-page-off-1280.png`). `tests/test_voice_navigation.py` covers navigation without HTTP (the
+intents, exact run ids and prefixes, fuzzy titles, layer, repository and view names, a failed step's mention,
+"which one?", back and home, the destination's opening and the next turn's page, no yes for navigation but
+still for a change of state, the `navigate` tool, nothing while something is asked, caps and redaction);
+`tests/test_voice_navigation_http.py` `nav` and `navigate` over `POST /api/voice/turn`;
+`tests/test_browser_voice_nav.py` the dock navigating in Chromium (`voice-nav-run-1280.png`,
+`voice-nav-ambiguous-1280.png`). `tests/voice_enable_fixtures.py` builds the invented layers parcel-desk (no
+voice), charts and tide-table (promoted in-repo) and a fake al that enables voice; `tests/test_voice_enable.py`
+checks `voice_enable_view`, `tests/test_voice_enable_http.py` `POST /api/voice/enable` (preview, job, failure,
+single-use nonce, guards, the promotion run) and `tests/test_browser_voice_enable.py` the button, dialog,
+progress, result and error in Chromium (`voice-enable-confirm-1280.png`, `voice-enable-progress-1280.png`,
+`voice-enable-done-1280.png`, `voice-enable-promotion-1280.png`). Those browser tests also copy their screenshots to
+`.al-proof/voice-part-b/` when the repository root has a `.al-proof` folder. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
 `AL_VOICE_REAL=1` and the models set up) runs the same flow with the real engines.
 `tests/testing_fixtures.py` builds a layer with targeted testing as code (`build_testing_site`: the layer
 of `tests/start_layer.py` with a `testing` IR, commands with narrower forms, the sprint, six runs: targeted,

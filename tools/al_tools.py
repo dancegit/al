@@ -71,6 +71,7 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "init": ("git",), "check": ("git",), "verify": ("git",), "scout": ("git",),
     "create": ("git", "racket"), "adopt-all": ("git", "racket"), "result": (),
     "snapshot": ("git",),
+    "voice": ("racket", "git"),
 }
 
 

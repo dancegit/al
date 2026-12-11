@@ -1033,6 +1033,15 @@ td.reason .proposal { color: var(--accent); margin-top: 2px; overflow-wrap: anyw
 .voice-dock-head .spacer { flex: 1; }
 .voice-dock-layer { max-width: 180px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-2); border-radius: 4px; padding: 3px 6px; font: inherit; }
 .voice-dock-off { color: var(--waiting); overflow-wrap: anywhere; }
+.voice-dock-enable { margin: 0 0 8px; font-size: 12px; }
+.voice-dock-enable summary { cursor: pointer; color: var(--dim); }
+.voice-dock-enable-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-top: 6px; min-width: 0; }
+.voice-dock-enable-row > .mono { overflow-wrap: anywhere; }
+.voice-enable { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%; }
+.voice-enable .cmd { overflow-wrap: anywhere; }
+.voice-enable-status { overflow-wrap: anywhere; }
+.voice-enable-status.error { color: var(--failed); }
+.voice-enable-notice { margin: 8px 0; }
 .voice-dock .voice-host { margin: 0; }
 .voice-dock .voice-panel { border: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
 .voice-dock .voice-panel .voice-head h3 { display: none; }
