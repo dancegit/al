@@ -929,6 +929,7 @@
       "setup": [
         "pip install --no-cache-dir uv"
       ],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"

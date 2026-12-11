@@ -2371,6 +2371,10 @@
                 },
                 "type": "array"
               },
+              "shmSize": {
+                "description": "Size of the run container's /dev/shm (podman size syntax, e.g. 2g). Podman's 64 MB default makes headless Chromium renderers crash (SIGTRAP); sidecar services keep podman's default.",
+                "type": "string"
+              },
               "status": {
                 "const": "stable"
               },
@@ -2409,6 +2413,7 @@
               "scope",
               "services",
               "setup",
+              "shmSize",
               "status",
               "target",
               "tmpSize"
