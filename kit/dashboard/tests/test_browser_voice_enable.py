@@ -6,8 +6,8 @@ branch only by promotion says it takes effect with the next promotion, before an
 recorded: dashboard.start_via_layer patched, nothing starts for real); a failing al is reported with the job.
 The site of tests/voice_enable_fixtures.py; the fake speech engines; skipped without Playwright or Chrome.
 
-With AL_DASHBOARD_SHOTS=<directory> it saves voice-enable-confirm-1280.png, voice-enable-done-1280.png and
-voice-enable-promotion-1280.png, and a second copy to .al-proof/voice-part-b/ when the repository root has a
+With AL_DASHBOARD_SHOTS=<directory> it saves voice-enable-confirm-1280.png, voice-enable-progress-1280.png,
+voice-enable-done-1280.png and voice-enable-promotion-1280.png, and a second copy to .al-proof/voice-part-b/ when the repository root has a
 .al-proof folder (a run's worktree)."""
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ class Site:
 
 @pytest.fixture()
 def site(pw, tmp_path, monkeypatch) -> Iterator[Site]:  # noqa: F811
-    for name in ("AL_APP_ROOT", "AL_VOICE_TOKEN", "AL_DASHBOARD_TOKEN", "FAKE_AL_FAIL"):
+    for name in ("AL_APP_ROOT", "AL_VOICE_TOKEN", "AL_DASHBOARD_TOKEN", "FAKE_AL_FAIL", "FAKE_AL_HOLD"):
         monkeypatch.delenv(name, raising=False)
     found = Site(pw, vef.build(tmp_path / "site"))
     try:
@@ -87,7 +87,9 @@ def status_text(page: Any, key: str) -> str:
     return page.locator(f".voice-enable[data-layer='{key}'] .voice-enable-status").first.inner_text()
 
 
-def test_enable_voice_from_the_layer_page(site):
+def test_enable_voice_from_the_layer_page(site, monkeypatch, tmp_path):
+    release = tmp_path / "release-enable"
+    monkeypatch.setenv("FAKE_AL_HOLD", str(release))
     page = site.open("/layer/parcel-desk")
     page.wait_for_selector(HEAD.format(key="parcel-desk"), timeout=15000)
     assert page.locator("#main .run-head .badge.voice-off").inner_text() == "voice off"
@@ -100,8 +102,17 @@ def test_enable_voice_from_the_layer_page(site):
         assert name in dialog, name
     shot(page, "voice-enable-confirm-1280.png")
     page.click("#overlay [data-role='confirm']")
-    until(page, "[...document.querySelectorAll('.voice-enable-status')].some(e => e.textContent.includes('voice is enabled'))"
-          " || !!document.querySelector('#main .voice-host .voice-panel')", timeout=30000)
+    until(page, "[...document.querySelectorAll(\".voice-enable[data-layer='parcel-desk'] .voice-enable-status\")]"
+          ".some(e => e.textContent.startsWith('enabling voice… (job '))", timeout=15000)
+    text = status_text(page, "parcel-desk")
+    assert text.startswith("enabling voice… (job "), text
+    link = page.locator(".voice-enable[data-layer='parcel-desk'] .voice-enable-status a").first.get_attribute("href")
+    assert link.startswith("#/job/"), link
+    assert link.removeprefix("#/job/") in text, (link, text)
+    shot(page, "voice-enable-progress-1280.png")
+    release.write_text("")
+    until(page, "(() => { const b = [...document.querySelectorAll('#main .voice-settings .voice-settings-state .badge')]"
+          ".map(e => e.textContent); return b.includes('declared') && b.includes('available'); })()", timeout=30000)
     page.wait_for_selector("#main .voice-host .voice-panel", timeout=30000)
     until(page, "!document.querySelector('#main .run-head .badge.voice-off')", timeout=15000)
     page.click("#voice-button")

@@ -1801,8 +1801,8 @@ still for a change of state, the `navigate` tool, nothing while something is ask
 voice), charts and tide-table (promoted in-repo) and a fake al that enables voice; `tests/test_voice_enable.py`
 checks `voice_enable_view`, `tests/test_voice_enable_http.py` `POST /api/voice/enable` (preview, job, failure,
 single-use nonce, guards, the promotion run) and `tests/test_browser_voice_enable.py` the button, dialog,
-progress, result and error in Chromium (`voice-enable-confirm-1280.png`, `voice-enable-done-1280.png`,
-`voice-enable-promotion-1280.png`). Those browser tests also copy their screenshots to
+progress, result and error in Chromium (`voice-enable-confirm-1280.png`, `voice-enable-progress-1280.png`,
+`voice-enable-done-1280.png`, `voice-enable-promotion-1280.png`). Those browser tests also copy their screenshots to
 `.al-proof/voice-part-b/` when the repository root has a `.al-proof` folder. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
 `AL_VOICE_REAL=1` and the models set up) runs the same flow with the real engines.
 `tests/testing_fixtures.py` builds a layer with targeted testing as code (`build_testing_site`: the layer

@@ -6,7 +6,8 @@
                         whose definition reaches main only by promotion from integration)
   fake_al_enable(path)  a stand-in for the al tool: `doctor …` passes; `voice LAYER enable` does to the layer
                         what `al voice LAYER enable` does (the IR's voice, adws/voice/, the mock helper); with
-                        FAKE_AL_FAIL=1 it fails like a layer that is not current
+                        FAKE_AL_FAIL=1 it fails like a layer that is not current; with FAKE_AL_HOLD=<file> it
+                        waits, after its first line, until that file exists
   server_args(site)     the dashboard's arguments for the site
   fake_start(monkeypatch)  dashboard.start_via_layer recorded: a started run per request key (the same run again
                         for the same key), nothing started for real
@@ -32,7 +33,7 @@ FAIL_MESSAGE = "al: agentic-layer.json is not what agentic.rkt compiles to now"
 
 FAKE = '''#!{python}
 """A stand-in for the al tool (tests): `doctor`, and `voice LAYER enable` as al does it to a layer."""
-import json, os, shutil, sys
+import json, os, shutil, sys, time
 VOICE_IR = {voice_ir}
 VOICE_DIR = {voice_dir}
 RULES = {rules}
@@ -48,6 +49,14 @@ if len(args) == 3 and args[0] == "voice" and args[2] == "enable":
         sys.exit(1)
     layer = args[1]
     print("declared   (voice kokoro) in agentic.rkt", flush=True)
+    hold = os.environ.get("FAKE_AL_HOLD")
+    if hold:
+        deadline = time.monotonic() + 120
+        while not os.path.exists(hold):
+            if time.monotonic() > deadline:
+                print("fake al: hold not released", file=sys.stderr, flush=True)
+                sys.exit(1)
+            time.sleep(0.1)
     path = os.path.join(layer, "agentic-layer.json")
     with open(path) as handle:
         data = json.load(handle)
