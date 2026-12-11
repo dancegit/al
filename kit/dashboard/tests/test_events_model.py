@@ -222,6 +222,13 @@ def test_image_build_and_preflight_are_setup_bars(ev):
     assert data["timeline"]["bars"][:2] == setup                                 # at the top: before any step
 
 
+def test_a_refreshed_base_is_a_setup_bar(ev):
+    fixtures_events.add_refreshed_run(ev["layer"])
+    refreshed = bar(detail(model_for(ev["layer"]), "e1000008"), "setup:refresh:0")
+    assert (refreshed["level"], refreshed["step"], refreshed["label"], refreshed["start"], refreshed["end"],
+            refreshed["status"]) == (0, "", "base refreshed: merged 2 commit(s) of origin/main", T0 + 5, T0 + 5, "done")
+
+
 def test_an_open_image_build_is_the_current_action(ev):
     now = time.time()
     fixtures_events.add_setup_runs(ev["layer"], now)
