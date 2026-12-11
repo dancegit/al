@@ -8,6 +8,7 @@ import os
 import signal
 import socket
 import subprocess
+import sys
 import time
 import urllib.request
 from pathlib import Path
@@ -106,7 +107,7 @@ def test_tunnel_opens_waits_prints_and_closes_on_interrupt(tmp_path):
     free.close()
     env = {k: v for k, v in os.environ.items() if k not in ("AL_DASHBOARD_DRY_RUN", "AL_DEPLOY_LOCAL_HOST", "AL_APP_ROOT")}
     env["PATH"] = f"{fake}{os.pathsep}{env['PATH']}"
-    proc = subprocess.Popen([str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
+    proc = subprocess.Popen([sys.executable, str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         line = proc.stdout.readline()
@@ -144,7 +145,7 @@ def test_tunnel_closes_on_sigterm(tmp_path):
     free.close()
     env = {k: v for k, v in os.environ.items() if k not in ("AL_DASHBOARD_DRY_RUN", "AL_DEPLOY_LOCAL_HOST", "AL_APP_ROOT")}
     env["PATH"] = f"{fake}{os.pathsep}{env['PATH']}"
-    proc = subprocess.Popen([str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
+    proc = subprocess.Popen([sys.executable, str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
     try:
         assert proc.stdout.readline().startswith("dashboard: ")
@@ -171,7 +172,7 @@ def test_tunnel_closes_on_repeated_signals(tmp_path, sig):
     free.close()
     env = {k: v for k, v in os.environ.items() if k not in ("AL_DASHBOARD_DRY_RUN", "AL_DEPLOY_LOCAL_HOST", "AL_APP_ROOT")}
     env["PATH"] = f"{fake}{os.pathsep}{env['PATH']}"
-    proc = subprocess.Popen([str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
+    proc = subprocess.Popen([sys.executable, str(AL), "dashboard", str(tmp_path), "--remote", HOST, "--port", str(port)], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, start_new_session=True)
     pid = None
     try:
