@@ -60,17 +60,62 @@ let
       };
     };
 
+  # An agent CLI published as an npm package with dependencies (pi): built offline from the lock file
+  # al ships next to agent-cli.json (spec.npm.lock, spec.npm.manifest), every tarball pinned by the
+  # lock's integrity hashes and the whole dependency set by spec.npm.depsHash. Runs on Node >= minNode.
+  npmCli = kind: spec:
+    let
+      npm = spec.npm;
+      node =
+        let candidates = lib.filter (n: pkgs ? ${n} && lib.versionAtLeast pkgs.${n}.version npm.minNode)
+                                    [ "nodejs_24" "nodejs_22" "nodejs" ];
+        in if candidates == [ ] then throw "agent-cli: ${kind} needs Node >= ${npm.minNode}; the pinned nixpkgs has none (al sandbox LAYER update)"
+           else pkgs.${lib.head candidates};
+      src = pkgs.runCommand "${kind}-cli-src" { } ''
+        mkdir -p $out
+        cp ${./. + "/${npm.manifest}"} $out/package.json
+        cp ${./. + "/${npm.lock}"} $out/package-lock.json
+      '';
+      variables = lib.concatStringsSep " "
+        (lib.mapAttrsToList (name: value: "--set ${name} ${lib.escapeShellArg value}") (spec.env or { }));
+    in
+    pkgs.buildNpmPackage {
+      pname = kind;
+      version = npm.version;
+      inherit src;
+      nodejs = node;
+      npmDepsHash = npm.depsHash;
+      npmFlags = [ "--ignore-scripts" ];   # no install scripts: the lock's tarballs, nothing fetched at build time
+      dontNpmBuild = true;
+      nativeBuildInputs = [ pkgs.makeWrapper ];
+      installPhase = ''
+        runHook preInstall
+        mkdir -p $out/libexec/${kind} $out/bin
+        cp -r node_modules $out/libexec/${kind}/
+        makeWrapper ${node}/bin/node $out/bin/${spec.binary} \
+          --add-flags $out/libexec/${kind}/node_modules/${npm.package}/${npm.entry} ${variables}
+        runHook postInstall
+      '';
+      meta = {
+        description = "${kind} CLI ${npm.version} (npm, locked)";
+        license = if lib.elem kind agentCli.unfree then lib.licenses.unfree else lib.licenses.mit;
+        platforms = lib.platforms.linux ++ lib.platforms.darwin;
+      };
+    };
+
   # nixpkgs' package when the pinned nixpkgs has it at no less than minVersion (or there is no
-  # vendor release for this system); else the vendor release.
+  # vendor release for this system); else the vendor release (a single binary) or the locked npm build.
   agentCliPackage = kind:
     let
       spec = agentCli.${kind} or (throw "agent-cli: al knows no CLI for agent kind ${kind}");
       attr = spec.nixpkgs;
       inNixpkgs = pkgs ? ${attr};
       recent = inNixpkgs && lib.versionAtLeast (pkgs.${attr}.version or "0") spec.minVersion;
-      vendorHere = spec.fallback.systems ? ${system};
+      vendorHere = spec ? fallback && spec.fallback.systems ? ${system};
     in
-    if recent || (inNixpkgs && !vendorHere) then pkgs.${attr} else vendorCli kind spec;
+    if recent || (inNixpkgs && !vendorHere && !(spec ? npm)) then pkgs.${attr}
+    else if spec ? npm then npmCli kind spec
+    else vendorCli kind spec;
 
   byFeature = {
     # A headless browser: chromium, fonts, and the variables that make Playwright and Puppeteer use

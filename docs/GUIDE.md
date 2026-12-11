@@ -439,6 +439,7 @@ These lines never change the exit code, and with `--json` they go to standard er
 | Nix takes minutes or stalls | fetching nixpkgs | set `#:nixpkgs` to a local or pinned flake reference |
 | a command from your README fails on the clean copy although it works for you | your checkout has files the clean copy lacks (build output, caches), or the documented command was never run as written | find the command that works, put it in `LLM.txt` with its citation, and correct the document |
 | a command passes one time and fails the next | a test that depends on timing | do not use it as a check: an agent would be sent to "fix" it. Declare a deterministic variant, and fix the test |
+| headless Chromium crashes with SIGTRAP / coredumps from a run's container | `/dev/shm` too small for the renderers (podman's default is 64 MB) | al gives the run's container 1 GB; if a suite still needs more, raise it with `#:shm-size "2g"` on the podman option, then `al gen`; a browser started by a path of its own can also take `--disable-dev-shm-usage` (the image's chromium wrapper already does) |
 
 ### The container: `al sandbox`
 
@@ -497,6 +498,11 @@ doctor: 7 ok, 1 missed, 0 skipped
   older than 14 days by themselves. `prune --tests` also removes the containers and images al's own test
   suites left behind (those labelled `al.test`; see `tests/README.md`), printing `removed <ref>` for each
   and `pruned N test leftover(s)`; it never removes an unlabelled image or this layer's current image.
+
+Each run's own container gets a 1 GB `/dev/shm` (a tmpfs, which counts against `#:memory` only for what
+is written to it), instead of podman's 64 MB default that makes headless Chromium renderers crash.
+Sidecar services keep podman's default. Override it on the podman option:
+`(environment podman #:id box … #:shm-size "2g")`.
 
 A workflow that collects no screenshots does not need a browser; one whose environment has no sidecars
 skips that check. To turn the browser or sidecar check off for an environment anyway, give the podman
@@ -1534,6 +1540,15 @@ all get exactly that set, from one generated file `env/toolchain-dev.nix`:
 generated 61 files in /home/you/code/myapp.al (61 changed)
 lock: env/flake.lock written (no Nix on this host: built in the builder container docker.io/nixos/nix@sha256:b49cb33f…, store volume al-nix-store-b49cb33f3a7e)
 ```
+
+When the layer's agent switch (`agents/settings/agent.json`) selects `pi` and a toolchain's `agent-cli`
+serves a claude-code agent, `al gen` adds `pi` to that toolchain too, so the image can run pi inside.
+pi is built from the locked npm files `env/pi-cli.package.json` and `env/pi-cli.package-lock.json`
+(copied from `kit/toolchain/`), on Node ≥ 22.19. To move to a new pi version, update the dependency in
+`pi-cli.package.json` and `pi.npm.version`/`pi.minVersion` in `agent-cli.json`, and also `CLI_PINS["pi"]`
+in `tools/al` (the Containerfile path). Re-lock with `npm install --package-lock-only --ignore-scripts` in a
+directory holding the manifest as `package.json`, copy the lock back to `pi-cli.package-lock.json`, and
+set `pi.npm.depsHash` to the output of `prefetch-npm-deps pi-cli.package-lock.json`.
 
 The image is the layer's one image, named after its recipe like every sandbox image
 (see [The container: `al sandbox`](#the-container-al-sandbox)): `al-<layer>:<hash>`. With a toolchain the

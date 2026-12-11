@@ -1268,6 +1268,17 @@
   (check-equal? (box) #f)
   (check-equal? (box '#:nested-engine #t) #t))
 
+(test-case "podman #:shm-size defaults to \"1g\" and takes an override"
+  (define (box-form . fields)
+    (layer plan '(environment worktree) `(environment podman #:id box ,@fields)
+           '(adw a #:environment (worktree box) (steps (run plan #:command plan)))))
+  (define (box . fields)
+    (define ir (compile-layer-datum (apply box-form fields)))
+    (hash-ref (findf (lambda (o) (equal? (hash-ref o 'id) "box")) (hash-ref ir 'environments)) 'shmSize))
+  (check-equal? (box) "1g")
+  (check-equal? (box '#:shm-size "2g") "2g")
+  (check-rejects (box-form '#:shm-size 2) #rx"a string in double quotes"))
+
 (define (zero-touch in . envs)
   (apply warnings review-cmd '(review auto #:ship merge #:require-checks (test)) '(environment worktree)
          '(environment podman #:id box)

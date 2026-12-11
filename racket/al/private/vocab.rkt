@@ -394,6 +394,7 @@
   [services (list-of (ref service)) () "Sidecar services started with the run in the same pod (they share localhost with the run's container) and removed with it."]
   [pids-limit integer 2048 "Process limit inside the container."]
   [tmp-size string "8g" "Size limit of the run container's /tmp tmpfs (podman size syntax, e.g. 8g)."]
+  [shm-size string "1g" "Size of the run container's /dev/shm (podman size syntax, e.g. 2g). Podman's 64 MB default makes headless Chromium renderers crash (SIGTRAP); sidecar services keep podman's default."]
   [read-only-root boolean #f "Mount the image's root filesystem read-only; the worktree, caches, /tmp and the home directory stay writable."]
   [nested-engine boolean #f "Give the run's container a rootless podman of its own for tests that build or start containers. It stores everything in a per-run volume, cannot see the host's containers, images or socket, and stays inside the run's network and limits. Adds /dev/fuse to the container and nothing else: every capability stays dropped. One uid inside, so inner images that switch users do not work. The preflight refuses the run where the host cannot provide it."]
   [containerfile string "" "Path of the repository's own Containerfile or Dockerfile, relative to its root. The run builds it (from the run's worktree) as the base image; al adds only a thin final layer (run user home, #:packages, #:setup, #:browser, the agent CLI when #:agent-inside #t, no entrypoint). The repository's file is never edited."]
