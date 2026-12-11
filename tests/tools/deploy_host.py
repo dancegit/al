@@ -265,6 +265,7 @@ FAKE_SSH = '''#!/usr/bin/env python3
 """A recording ssh for tests: runs the command in the test host's directory instead of on a machine."""
 import http.server, json, os, subprocess, sys
 LOG, HOME, PATH = {log!r}, {home!r}, {path!r}
+STUBBORN = {stubborn!r}
 args, forward = sys.argv[1:], None
 with open(LOG, "a") as handle:
     handle.write(json.dumps(sys.argv) + "\\n")
@@ -286,17 +287,20 @@ if forward:
     server = http.server.HTTPServer((host, int(port)), Ok)
     with open(LOG + ".pid", "w") as handle:
         handle.write(str(os.getpid()))
+    if STUBBORN:
+        import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGINT, signal.SIG_IGN)
     server.serve_forever()
 sys.exit(subprocess.run(["sh", "-c", " ".join(rest)], env={{"HOME": HOME, "PATH": PATH, "LANG": "C"}}, cwd=HOME).returncode)
 '''
 
 
-def make_fake_ssh(tmp_path: Path, host: Host) -> tuple[Path, Path]:
+def make_fake_ssh(tmp_path: Path, host: Host, stubborn: bool = False) -> tuple[Path, Path]:
     """(a directory to put first on PATH, the log): `ssh` there appends its argv as one JSON line to
     the log, skips its options, and runs the remote command with sh under the host's HOME and PATH
     (stdin passes through). With -L 127.0.0.1:P:… it serves `200 ok` on 127.0.0.1:P until it is
-    terminated and writes its pid to <log>.pid."""
+    terminated and writes its pid to <log>.pid. A stubborn one ignores SIGTERM and SIGINT there, so
+    only SIGKILL ends it."""
     bin_dir, log = tmp_path / "fake-ssh", tmp_path / "fake-ssh.log"
     bin_dir.mkdir()
-    write_executable(bin_dir / "ssh", FAKE_SSH.format(log=str(log), home=str(host.root), path=host.path))
+    write_executable(bin_dir / "ssh", FAKE_SSH.format(log=str(log), home=str(host.root), path=host.path, stubborn=stubborn))
     return bin_dir, log
