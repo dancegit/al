@@ -138,7 +138,7 @@ def test_agent_inside_runs_the_agent_in_the_container(make_layer: object, monkey
     assert f"{ir_file}:{ir_file}:ro" in start                                # layer read-only, entry by entry …
     assert not any(arg.startswith(f"{layer.layer_dir}:") for arg in start)   # … never as a whole (other runs live there)
     assert f"{layer.layer_dir / 'specs'}:{layer.layer_dir / 'specs'}" in start  # … except where a run writes
-    assert "al-cache-uv:/caches/uv:U" in start and "--network" in start and start[start.index("--network") + 1] == "none"
+    assert "al-cache-uv:/caches/uv" in start and "al-cache-uv:/caches/uv:U" not in start and "--network" in start and start[start.index("--network") + 1] == "none"
     stack.teardown(success=True)
 
 
