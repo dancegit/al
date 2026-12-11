@@ -173,7 +173,7 @@ def hardening_flags(option: dict[str, Any]) -> list[str]:
 
     Verified against real rootless podman (tests/test_isolation_podman.py): with
     --userns=keep-id the container user IS the host uid, so the worktree, the quarantine and the
-    `:U` cache volumes are owned by it and nothing needs a capability: git add/commit, Python and
+    cache volumes (made its own once, cache_volumes.ensure_owned) are owned by it and nothing needs a capability: git add/commit, Python and
     cache writes all work with every capability dropped and no-new-privileges set. --read-only
     keeps the image immutable; /tmp is a private tmpfs (and HOME=/tmp/home lives in it, created at
     container start, or is a tmpfs of its own when a login is mounted); bind mounts and named
@@ -455,7 +455,8 @@ class EnvStack:
         sandbox.quarantine.mkdir(parents=True, exist_ok=True)
         mounts += ["-v", f"{sandbox.admin}:{sandbox.admin}", "-v", f"{sandbox.quarantine}:{sandbox.quarantine}"]
         for name in option.get("caches", []):
-            mounts += ["-v", f"al-cache-{name}:/caches/{name}:U"]
+            # no :U: it chowns the whole volume on every start; cache_volumes.ensure_owned fixes it once
+            mounts += ["-v", f"al-cache-{name}:/caches/{name}"]
         return mounts
 
     def _labels(self) -> list[str]:
