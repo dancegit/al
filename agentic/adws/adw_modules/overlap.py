@@ -287,7 +287,10 @@ def at_start(layer: Any, state: Any) -> None:
     found = blockers(Path(layer.layer_dir), state.adw_id, estimate, "")
     if not found:
         return
-    other = next(run for run in live_runs(Path(layer.layer_dir), state.adw_id) if run["id"] == found[0]["id"])
+    other = next((run for run in live_runs(Path(layer.layer_dir), state.adw_id) if run["id"] == found[0]["id"]),
+                 None)
+    if other is None:
+        return   # the blocker has ended since: no wait to announce (the gate after planning decides again)
     areas = sorted(set(estimate["areas"]) & set(other["overlap"].get("areas") or []))
     named = f"area {areas[0]}" if areas else \
         f"hot file {sorted(set(estimate['hot']) & set(other['overlap'].get('hot') or []))[0]}"

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -215,6 +217,72 @@ def test_released_gives_the_slot_back_and_takes_one_again(make_layer):
     assert slots.free_slots(layer, "runs") == 1
     with slots.released(layer, "runs", "adw 00000000"):   # no slot held: nothing happens
         assert slots.free_slots(layer, "runs") == 1
+
+
+def test_at_start_proceeds_when_the_blocker_ends_before_the_lookup(make_layer, held, monkeypatch, capsys):
+    layer_dir = _layer(make_layer)
+    _other(layer_dir, FIRST, {"areas": ["storefront"], "claimed": state_module.now()})
+    held.append(state_module.hold_run(layer_dir, FIRST))
+    layer = ir.load(layer_dir)
+    real = overlap.live_runs
+    calls: list[int] = []
+
+    def ends_in_between(layer_dir, but):   # the blocker is live inside blockers(), gone at the lookup
+        calls.append(1)
+        return real(layer_dir, but) if len(calls) == 1 else []
+
+    monkeypatch.setattr(overlap, "live_runs", ends_in_between)
+    state = ADWState(adw_id=SECOND, adw="build-it", prompt="change shop/static/app.js")
+    overlap.at_start(layer, state)
+    assert len(calls) == 2
+    assert state.overlap["estimate"]
+    assert "will wait" not in capsys.readouterr().out
+
+
+def test_released_takes_the_next_free_slot_before_a_new_start_and_past_the_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv(slots.SLOTS_DIR_ENV, raising=False)
+    def layer(wait: int) -> SimpleNamespace:
+        return SimpleNamespace(layer_dir=str(tmp_path), ir={"concurrency": {"maxRuns": 1, "waitSeconds": wait}})
+
+    layer_r, layer_n = layer(1), layer(30)
+    outcome: dict[str, object] = {}
+
+    def new_start() -> None:
+        try:
+            outcome["n"] = slots._acquire(layer_n, "runs", "adw N", poll=0.05)
+        except Exception as error:   # recorded and asserted on below
+            outcome["n_error"] = error
+
+    who = "adw R"
+    with slots.slot(layer_r, "runs", who, poll=0.05):
+        holding = slots.released(layer_r, "runs", who, poll=0.05)
+        holding.__enter__()
+        blocker = slots._acquire(layer_r, "runs", "adw B", poll=0.05)
+
+        def returning() -> None:
+            try:
+                holding.__exit__(None, None, None)
+                outcome["r"] = slots._HELD[("runs", who)]["handle"]
+            except Exception as error:
+                outcome["r_error"] = error
+
+        thread_r = threading.Thread(target=returning)
+        thread_r.start()
+        time.sleep(0.3)
+        thread_n = threading.Thread(target=new_start)
+        thread_n.start()
+        time.sleep(1.6)   # past R's waitSeconds
+        slots._release("runs", blocker[0], blocker[1], "adw B", time.monotonic())
+        thread_r.join(timeout=10)
+        assert not thread_r.is_alive()
+        assert "r_error" not in outcome, outcome.get("r_error")
+        assert outcome.get("r") is not None
+        assert "n" not in outcome and "n_error" not in outcome
+    thread_n.join(timeout=10)
+    assert not thread_n.is_alive()
+    assert "n_error" not in outcome, outcome.get("n_error")
+    index, handle = outcome["n"]
+    slots._release("runs", index, handle, "adw N", time.monotonic())
 
 
 def _behind_main(make_layer, app_repo):
