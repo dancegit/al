@@ -90,6 +90,7 @@ def test_nix_and_podman_argv_shapes(make_layer: object, monkeypatch: object) -> 
     assert len(starts) == 1
     start = starts[0]
     assert "--userns=keep-id" in start and "--network" not in start and "--memory" in start and "--cpus" in start
+    assert start[start.index("--shm-size") + 1] == envs.DEFAULT_SHM_SIZE   # headless chromium needs more than 64 MB
     assert f"{state.worktree}:{state.worktree}" in start                    # worktree at its host path
     assert f"{layer.app_root / '.git'}:{layer.app_root / '.git'}:ro" in start  # git metadata, read-only, not the app tree
     assert not any(arg.startswith(f"{layer.app_root}:") for arg in start)   # the app working tree is never mounted

@@ -160,6 +160,9 @@ def credential_home_tmpfs(relpath: str) -> str:
 
 
 DEFAULT_PIDS_LIMIT = 2048
+# /dev/shm of the run's container. Podman's 64 MB default makes headless Chromium renderers (browser
+# tests, screenshots) die with SIGTRAP/SIGBUS under load; tmpfs only uses what is written, within --memory.
+DEFAULT_SHM_SIZE = "1g"
 DEFAULT_TMP_SIZE = "8g"
 READY_POLL_SECONDS = 1.0
 
@@ -491,6 +494,7 @@ class EnvStack:
         namespace = ["--pod", self._pod] if self._pod else self._network_flags()
         return [*namespace, "--security-opt", "label=disable", *hardening_flags(option), *self._labels(),
                 "--memory", str(option["memory"]), "--cpus", str(option["cpus"]),
+                "--shm-size", str(option.get("shmSize") or DEFAULT_SHM_SIZE),
                 "-w", str(self.state.worktree), *self._podman_mounts()]
 
     def _ensure_pod(self) -> str | None:
