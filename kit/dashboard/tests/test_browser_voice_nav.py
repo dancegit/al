@@ -95,6 +95,14 @@ def test_go_back_and_home_switch_the_route(dock):
     page.wait_for_selector(DOCK_PANEL, timeout=10000)
 
 
+def test_go_back_on_the_first_entry_goes_home(dock):
+    page = dock.open("/layers")
+    open_dock(page)
+    say(page, "go back")
+    until(page, "location.hash === '#/now'", timeout=30000)
+    assert page.url.startswith(dock.running.base)
+
+
 def test_ambiguous_target_shows_the_options(dock):
     page = dock.open("/now")
     open_dock(page)

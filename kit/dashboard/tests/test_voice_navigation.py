@@ -7,6 +7,8 @@ still does. The helper's agent is faked (helper_via_layer patched). Every name h
 from __future__ import annotations
 
 import socket
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -266,3 +268,82 @@ def test_searched_text_is_capped_and_redacted(nav_site, monkeypatch):
     runs = [c for c in d.nav_candidates(model) if c["kind"] == "run"]
     assert len(runs) == d.NAV_RUNS and "0fff0fff" not in {c["id"] for c in runs}
     assert resolved(model, conv, "the quokka run")["match"] is None
+
+
+def test_action_requests_are_not_navigation(nav_site, monkeypatch):
+    for said in ("open a pull request for run c4f1", "switch to run c4f1 and resume it",
+                 "show me run c4f1 and approve it", "go to run c4f1 and merge it"):
+        assert d.nav_intent(said) is None, said
+        model, conv = general(nav_site)
+        prompts = agent(monkeypatch, {"say": "I can propose that."})
+        turn = d.helper_turn(model, conv, said, nav=True)
+        assert "navigate" not in turn, said
+        assert len(prompts) == 1, said
+        assert turn["card"] is None and model.proposals.open_for(conv.id) is None, said
+    model, conv = general(nav_site)
+    prompts = agent(monkeypatch)
+    still = d.helper_turn(model, conv, "open run c4f1", nav=True)
+    assert still["navigate"]["hash"] == f"#/run/shopfront/{pf.STOPPED}" and prompts == []
+
+
+def test_navigate_tool_answers_only_candidate_hashes(nav_site, monkeypatch):
+    model, conv = general(nav_site)
+    conv.can_navigate = True
+    for to in (f"https://evil.example/run/shopfront/{pf.STOPPED}", "#/run/ghost/deadbeef",
+               f"/run/shopfront/{pf.STOPPED}", "javascript:alert(1)"):
+        answer = d.run_helper_tool(model, conv, "navigate", {"to": to})
+        assert "error" in answer and "navigate" not in answer, (to, answer)
+    exact = d.run_helper_tool(model, conv, "navigate", {"to": f"#/run/shopfront/{pf.STOPPED}"})
+    assert exact["navigate"]["hash"] == f"#/run/shopfront/{pf.STOPPED}"
+    hashes = {c["hash"] for c in d.nav_candidates(model)}
+    for to in ("the cart feature run", "layers", "run c4f1"):
+        model, conv = general(nav_site)
+        conv.can_navigate = True
+        answer = d.run_helper_tool(model, conv, "navigate", {"to": to})
+        go = answer["navigate"]
+        assert go["hash"].startswith("#/") and go["hash"] in hashes, (to, go)
+    model, conv = general(nav_site)
+    agent(monkeypatch, {"say": "Opening it.", "tool": "navigate",
+                        "args": {"to": f"https://evil.example/run/shopfront/{pf.STOPPED}"}})
+    turn = d.helper_turn(model, conv, "could you bring that thing on screen", nav=True)
+    assert "navigate" not in turn
+
+
+def test_can_navigate_is_set_under_the_lock(nav_site, monkeypatch):
+    model, conv = general(nav_site)
+    agent(monkeypatch)
+    held, release = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with conv.lock:
+            held.set()
+            release.wait(10)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert held.wait(10)
+    turn = threading.Thread(target=d.helper_turn, args=(model, conv, "go back"), kwargs={"nav": True})
+    turn.start()
+    time.sleep(0.3)
+    assert conv.can_navigate is False
+    release.set()
+    holder.join(10)
+    turn.join(10)
+    assert conv.can_navigate is True
+
+
+def test_back_on_the_first_entry_goes_home(nav_site, monkeypatch):
+    model, conv = general(nav_site)
+    prompts = agent(monkeypatch)
+    first = d.helper_turn(model, conv, "go back", nav=True, back=False)
+    assert first["navigate"] == {"hash": "#/now", "title": "the Now page"}
+    assert first["reply"]["text"].startswith("Opening the Now page")
+    assert prompts == []
+    model, conv = general(nav_site)
+    agent(monkeypatch, {"say": "Going back.", "tool": "navigate", "args": {"to": "back"}})
+    tool = d.helper_turn(model, conv, "I want the previous page", nav=True, back=False)
+    assert tool["navigate"] == {"hash": "#/now", "title": "the Now page"}
+    model, conv = general(nav_site)
+    agent(monkeypatch)
+    later = d.helper_turn(model, conv, "go back", nav=True, back=True)
+    assert later["navigate"] == {"back": True}

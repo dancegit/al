@@ -63,3 +63,20 @@ def test_ambiguous_over_http_then_the_choice(nav_server, monkeypatch):
     chosen = voice.turn(options[0]["label"], via="click", nav=True)
     assert chosen["navigate"]["hash"] == options[0]["value"] and chosen["dialogue"]["state"] == "idle"
     assert prompts == []
+
+
+def test_turn_back_flag_on_the_first_entry_goes_home(nav_server, monkeypatch):
+    recorded(monkeypatch)
+    voice = client(nav_server)
+    status, first = voice.post("/api/voice/turn", {"layer": "*", "text": "go back", "via": "text", "nav": True,
+                                                   "back": False})
+    assert status == 200 and first["navigate"]["hash"] == "#/now"
+    later = voice.turn("go back", nav=True)
+    assert later["navigate"] == {"back": True}
+
+
+def test_back_must_be_a_boolean(nav_server):
+    voice = client(nav_server)
+    status, body = voice.post("/api/voice/turn", {"layer": "*", "text": "go back", "via": "text", "nav": True,
+                                                  "back": "yes"})
+    assert status == 400 and '"back"?: true|false' in body["error"]

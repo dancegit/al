@@ -830,6 +830,13 @@
       }
     }
 
+    /** Whether the history has an earlier dashboard entry: the Navigation API's entries() are same-origin
+     * only, so index 0 is the first dashboard entry; false without the API. */
+    function canGoBack() {
+      const entry = window.navigation && window.navigation.currentEntry;
+      return !!(entry && entry.index > 0);
+    }
+
     function turn(said, via) {
       const body = { layer, text: said, via };
       if (typeof opts.sure === "function") body.sure = !!opts.sure();   // did the person choose this layer?
@@ -837,7 +844,10 @@
       if (repo) body.repo = repo;
       const page = pageNow();
       if (page) body.page = page;
-      if (typeof opts.navigate === "function") body.nav = true;   // this panel can switch the route
+      if (typeof opts.navigate === "function") {   // this panel can switch the route
+        body.nav = true;
+        body.back = canGoBack();   // without an earlier dashboard entry, "go back" opens Now
+      }
       return exchange(body);
     }
 

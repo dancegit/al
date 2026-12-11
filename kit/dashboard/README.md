@@ -685,7 +685,14 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   answer of `POST /api/voice/turn` carries `navigate` and the reply is the destination's opening ("Opening run
   c4f1a2b3 of layer shopfront. It is failed, stopped at test-ts: …"), so the same reply addresses the new page
   and the next turn's context is that page. Words that match nothing go to the agent as before, and its
-  `navigate` tool does the same for free speech. Only the dock navigates (a page's own panel would not
+  `navigate` tool does the same for free speech. A target that names an action (a word of `NAV_ACTIONS`:
+  approve, resume, retry, merge, pull, pr, start, stop, cancel, ship, deploy, push, …) is not navigation:
+  "open a pull request for run c4f1" or "show me run c4f1 and approve it" goes to the agent, and the action
+  still needs the yes. The `navigate` tool takes names, as heard, or a candidate's exact hash: a URL, a path
+  or a hash that is not a candidate is refused (`NAV_ADDRESS_RX`) and nothing navigates. Each dock turn
+  sends `back` (whether the Navigation API reports an earlier dashboard entry; false without the API): on the
+  first entry "go back" answers `{hash: "#/now"}` and opens Now instead of leaving the dashboard. Only the
+  dock navigates (a page's own panel would not
   survive the route change; the tool answers "navigation works from the voice dock"). Navigation is
   read-only: it never creates a proposal and needs no yes; every change of state keeps the question,
   read-back and yes. What is searched and said is capped and redacted as the page context is (below).

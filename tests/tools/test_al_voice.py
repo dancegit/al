@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import AL, KIT, LAYER_TEMPLATE, al, git, sh, status
+from conftest import AL, KIT, LAYER_TEMPLATE, al, git, sh, status, write_executable
 
 FILES = {"whisper": {"config.json": b'{"a": 1}\n', "model.bin": b"M" * 300_000, "tokenizer.json": b"{}\n",
                      "vocabulary.txt": b"a\nb\n"},
@@ -187,7 +187,11 @@ PROMOTED = (LAYER_TEMPLATE.replace(
 
 
 def committed(layer: Path) -> Path:
-    """Everything in the layer's repository committed once, so the commit of `enable` can be inspected."""
+    """Everything in the layer's repository committed once, so the commit of `enable` can be inspected. The
+    repository gets a local identity and no signing: `enable` commits with the repository's configuration."""
+    git(layer, "config", "user.name", "t")
+    git(layer, "config", "user.email", "t@t")
+    git(layer, "config", "commit.gpgsign", "false")
     git(layer, "add", "-A")
     git(layer, *IDENTITY, "commit", "-q", "--allow-empty", "-m", "the layer")
     return layer
@@ -317,6 +321,111 @@ def test_enable_restores_everything_when_the_commit_fails(sibling, enable_env) -
     assert not (layer / "adws/voice").exists()
     (layer / ".git/index.lock").unlink()
     assert status(layer) == ""
+
+
+def hook(tmp_path: Path, layer: Path, script: str) -> None:
+    """A pre-commit hook in tmp_path/hooks, set as the layer repository's own core.hooksPath (a local setting
+    overrides a global one)."""
+    hooks = tmp_path / "hooks"
+    write_executable(hooks / "pre-commit", "#!/bin/sh\n" + script)
+    git(layer, "config", "core.hooksPath", str(hooks))
+
+
+def test_enable_commits_as_the_user_and_runs_the_hooks(sibling, tmp_path, enable_env, monkeypatch) -> None:
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):
+        monkeypatch.delenv(name, raising=False)                     # an identity in the environment wins over config
+    layer = committed(sibling)
+    git(layer, "config", "user.name", "Layer Person")
+    git(layer, "config", "user.email", "person@example.invalid")
+    hook(tmp_path, layer, f"touch '{tmp_path / 'hook-ran'}'\nexit 0\n")
+    al("voice", layer, "enable", env=enable_env)
+    assert git(layer, "log", "-1", "--format=%an <%ae>") == "Layer Person <person@example.invalid>"
+    assert (tmp_path / "hook-ran").exists()
+    assert head_paths(layer) == ENABLED_PATHS
+
+
+def test_enable_rolls_back_when_a_hook_refuses(sibling, tmp_path, enable_env) -> None:
+    layer = committed(sibling)
+    hook(tmp_path, layer, "echo 'pre-commit: a secret in adws/voice/serve.py' >&2\nexit 1\n")
+    before = snapshot(layer)
+    head = git(layer, "rev-parse", "HEAD")
+    cp = al("voice", layer, "enable", env=enable_env, ok=False)
+    assert cp.returncode != 0
+    assert "git commit failed" in cp.stderr and "pre-commit: a secret in adws/voice/serve.py" in cp.stderr
+    assert snapshot(layer) == before
+    assert status(layer) == ""
+    assert git(layer, "rev-parse", "HEAD") == head
+
+
+@pytest.mark.parametrize("kind", ["git", "plain"])
+def test_enable_rollback_is_complete(sibling, monkeypatch, kind) -> None:
+    monkeypatch.setenv("AL_SANDBOX_OFFLINE", "1")
+    monkeypatch.delenv("AL_APP_ROOT", raising=False)
+    layer = sibling
+    module = tool()
+    real = module.Generator.write_only
+
+    def inject(*_args, **_kwargs):
+        raise module.AlError("injected")
+
+    # Case overwritten: an older serve.py, recorded in the manifest, is overwritten by enable and then restored.
+    older = layer / "adws/voice/serve.py"
+    older.parent.mkdir(parents=True)
+    older.write_bytes(b"# an older serve.py\n")
+    older.chmod(0o644)
+    record = json.loads((layer / ".al-manifest.json").read_text())
+    record["files"]["adws/voice/serve.py"] = hashlib.sha256(b"# an older serve.py\n").hexdigest()
+    (layer / ".al-manifest.json").write_text(json.dumps(record, indent=1) + "\n")
+    if kind == "git":
+        committed(layer)
+    else:
+        shutil.rmtree(layer / ".git")
+    kept = {rel: (layer / rel).read_bytes() for rel in ("agentic.rkt", "agentic-layer.json", ".al-manifest.json")}
+
+    def overwrite(self, keep):
+        real(self, keep)
+        inject()
+
+    monkeypatch.setattr(module.Generator, "write_only", overwrite)
+    with pytest.raises(module.AlError, match="injected"):
+        module.voice_enable(layer)
+    assert older.read_bytes() == b"# an older serve.py\n"
+    assert older.stat().st_mode & 0o7777 == 0o644
+    for name in ("listen.py", "say.py", "models.json"):
+        assert not (layer / "adws/voice" / name).exists(), name
+    for rel, data in kept.items():
+        assert (layer / rel).read_bytes() == data, rel
+    if kind == "git":
+        assert status(layer) == ""
+
+    # Case created manifest: a .al-manifest.json that enable wrote is removed again, with adws/voice/.
+    shutil.rmtree(layer / "adws/voice")
+    del record["files"]["adws/voice/serve.py"]
+    (layer / ".al-manifest.json").unlink()
+    if kind == "git":
+        git(layer, "add", "-A")
+        git(layer, "commit", "-q", "-m", "no manifest, no voice")
+
+    def create(self, keep):
+        (self.layer / ".al-manifest.json").write_text(json.dumps(record, indent=1) + "\n")
+        (self.layer / "adws/voice").mkdir(parents=True, exist_ok=True)
+        (self.layer / "adws/voice/serve.py").write_text("# written by enable\n")
+        inject()
+
+    monkeypatch.setattr(module.Generator, "write_only", create)
+    with pytest.raises(module.AlError, match="injected"):
+        module.voice_enable(layer)
+    assert not (layer / ".al-manifest.json").exists()
+    assert not (layer / "adws/voice").exists()
+    if kind == "git":
+        assert status(layer) == ""
+
+
+def test_enable_help_and_guide_say_one_commit() -> None:
+    phrase = "one commit in the layer's repository"
+    for text in (al("voice", "x", "enable", "--help").stdout, al("voice", "--help").stdout,
+                 (AL.parent.parent / "docs/GUIDE.md").read_text()):
+        assert phrase in " ".join(text.split())
 
 
 def test_enable_on_a_promoted_layer_changes_nothing_and_names_the_run(in_repo, enable_env) -> None:
