@@ -443,10 +443,10 @@ def wait(layer: Any, state: Any, env_stack: Any) -> dict[str, Any]:
                         text = wait_text(found["id"], found["reason"])
                         record["waiting"] = {"for": found["id"], "reason": found["reason"],
                                              "since": state_module.now(), "text": text}
-                        state.save(layer_dir)
                         events.say(f"[adw {state.adw_id}] {text}", "overlap.wait",
                                    **{"for": found["id"], "reason": found["reason"],
                                       "areas": record.get("areas") or [], "hot": record.get("hot") or []})
+                        state.save(layer_dir)
                 time.sleep(POLL_SECONDS)
         _close_waiting(record)
         record["refresh"] = freshen.refresh_base(layer, state, env_stack, STEP)
