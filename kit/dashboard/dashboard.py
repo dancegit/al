@@ -11598,6 +11598,7 @@ class Conversation:
         self.opened_on = ""
         self.pending_text = ""
         self.can_navigate = False   # whether this panel can switch the route (the dock); set per turn
+        self.can_back = True   # whether the dock has an earlier dashboard entry; set per turn
         self.lock = threading.RLock()
 
     def set_page(self, model: Any, raw: Any) -> dict[str, Any] | None:
@@ -12288,12 +12289,20 @@ NAV_BACK_RX = re.compile(r"^(please )?(go |take me |navigate )?back( please)?$")
 NAV_HOME_RX = re.compile(r"^(please )?((go|take me|navigate) )?(to )?(the )?(home|start)( page)?( please)?$")
 NAV_OPEN_RX = re.compile(r"^(please )?(open|show( me)?|go to|take me to|navigate to|bring up|jump to|switch to) "
                          r"(?P<target>.+?)( please)?$")
+# The words of an action (_ACTION_HINT's kinds, a pull request, merge/ship/deploy): an utterance that names one
+# ("open a pull request for run c4f1", "show me run c4f1 and approve it") is not navigation; it goes to the agent.
+NAV_ACTIONS = frozenset(("approve", "approval", "settle", "resume", "retry", "merge", "pull", "pr", "start", "stop",
+                         "cancel", "answer", "assign", "promote", "ship", "deploy", "push", "enable", "landed",
+                         "superseded", "abandoned"))
+# What the agent may not pass to `navigate` unless it is a candidate's exact hash: a hash, a path, a URL.
+NAV_ADDRESS_RX = re.compile(r"^\s*[#/]|://|^\s*[a-z][a-z0-9+.-]*:(?!\s)", re.I)
 _NAV_HEX = re.compile(r"[0-9a-f]+")
 
 
 def nav_intent(text: Any) -> dict[str, Any] | None:
     """The navigation the person's words ask for: {"kind": "back"}, {"kind": "home"}, {"kind": "open", "target"},
-    else None (a target with no word outside NAV_STOP, "open it", is None)."""
+    else None (a target with no word outside NAV_STOP, "open it", is None; a target that names an action,
+    a word of NAV_ACTIONS, is None too, so the request goes to the agent)."""
     said = " ".join(_words(text))
     if not said:
         return None
@@ -12304,6 +12313,8 @@ def nav_intent(text: Any) -> dict[str, Any] | None:
     match = NAV_OPEN_RX.match(said)
     if match:
         target = match.group("target").strip()
+        if any(w in NAV_ACTIONS for w in target.split()):
+            return None
         if any(w not in NAV_STOP for w in target.split()):
             return {"kind": "open", "target": target}
     return None
@@ -12525,10 +12536,11 @@ def nav_choice(text: Any, gap: Gap | None, candidates: list[dict[str, Any]]) -> 
 def nav_go(model: "Model", conv: Conversation, destination: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """What the helper says and the navigation the dock follows, for a candidate, {"kind": "back"} or
     {"kind": "home"}. With the page on, the destination becomes the conversation's page at once and its
-    opening is said ("Opening run …"), so the dock does not say it a second time."""
-    if destination.get("kind") == "back":
+    opening is said ("Opening run …"), so the dock does not say it a second time. "back" without an earlier
+    dashboard entry in the dock (`conv.can_back` false) opens the home page instead."""
+    if destination.get("kind") == "back" and conv.can_back:
         return "Going back.", {"back": True}
-    if destination.get("kind") == "home":
+    if destination.get("kind") in ("home", "back"):
         hash_, title, _names = NAV_VIEWS[0]
     else:
         hash_, title = destination["hash"], destination["title"]
@@ -12785,12 +12797,19 @@ def _tool_propose(model: "Model", conv: Conversation, args: dict[str, Any]) -> d
 
 def _tool_navigate(model: "Model", conv: Conversation, args: dict[str, Any]) -> dict[str, Any]:
     """Switch the dashboard to what the person named (read-only, no yes): {"navigate", "say"} for one place,
-    {"asked": "target", "say"} when several match (the person is asked which), else an `error` the agent reads."""
+    {"asked": "target", "say"} when several match (the person is asked which), else an `error` the agent reads.
+    `to` is a name, as heard: an address (a URL, a path, a hash) is refused unless it is a candidate's exact hash."""
     to = args.get("to")
     if not isinstance(to, str) or not 1 <= len(to) <= 200:
         raise ToolRefused("to is what the person named, as heard (1 to 200 characters); or back; or home")
     if not conv.can_navigate:
         raise ToolRefused("navigation works from the voice dock: the microphone button in the top bar")
+    if NAV_ADDRESS_RX.search(to):
+        exact = next((c for c in nav_candidates(model) if c["hash"] == to.strip()), None)
+        if exact is None:
+            raise ToolRefused("to is what the person named, as heard, not a URL or a route that is not on the dashboard")
+        say, go = nav_go(model, conv, exact)
+        return {"navigate": go, "say": say}
     said = " ".join(_words(to))
     if said in ("back", "go back", "home", "go home"):
         say, go = nav_go(model, conv, {"kind": "back" if said.endswith("back") else "home"})
@@ -13076,7 +13095,7 @@ def _reply(conv: Conversation, text: str, card: str | None = None, sentences: in
 
 
 def helper_turn(model: "Model", conv: Conversation, text: str, via: str = "text", event: str = "",
-                page: Any = None, nav: bool = False) -> dict[str, Any]:
+                page: Any = None, nav: bool = False, back: bool = True) -> dict[str, Any]:
     """One turn of the conversation. While the helper waits for something (`conv.dialogue`), the server alone
     handles the person's words: the answer to a question fills the draft action and the next question or
     the read-back follows; yes to a read-back confirms the proposal (nothing is written here: the page then
@@ -13091,12 +13110,14 @@ def helper_turn(model: "Model", conv: Conversation, text: str, via: str = "text"
     recognised by the server, only while nothing is asked; X is resolved by resolve_nav ("which one?" when
     several match) and the agent's `navigate` tool does the same for free speech. Navigation never creates a
     proposal and needs no yes; the answer's `navigate` ({hash, title} or {back: true}) is what the dock follows.
+    `back`: the dock has an earlier dashboard entry; false makes "go back" open Now ({hash: "#/now", title}).
     → {"entries": [...], "reply": {"id", "text", "speak"} | None, "card": card_view | None, "dialogue": view,
     "navigate"?}."""
-    conv.can_navigate = bool(nav)
     if page is not None:
         conv.set_page(model, page)
     with conv.lock:
+        conv.can_navigate = bool(nav)
+        conv.can_back = bool(back)
         dialogue = conv.dialogue
         start = len(conv.entries)
 
@@ -15889,7 +15910,8 @@ class Handler(BaseHTTPRequestHandler):
     def _voice_turn(self) -> None:
         """POST /api/voice/turn {layer, text, via: voice|text|click, repo?, sure?, nav?} → helper_turn: {entries,
         reply, card, dialogue, navigate?}. `nav: true` (the dock) lets the helper switch the route: the answer's
-        `navigate` ({hash, title} or {back: true}) is what the dock follows. `via: click` is a button of the panel (an option, Yes, No, Cancel) sending the
+        `navigate` ({hash, title} or {back: true}) is what the dock follows; `back: false` says the dock has no
+        earlier dashboard entry, and "go back" then answers the home page's hash. `via: click` is a button of the panel (an option, Yes, No, Cancel) sending the
         same words a person would say; `sure` says whether the person chose this layer (the dock's picker or
         the page they are on) or the dock picked it. {layer, event: "timeout"} and nothing else: the person
         did not answer the question or the read-back in time, which is a no. This route never writes: a yes
@@ -15899,7 +15921,7 @@ class Handler(BaseHTTPRequestHandler):
             return None
         data, session = parsed
         usage = (f'expected {{"layer", "text" (1 to {MAX_TURN_TEXT} characters), "via": "voice"|"text"|"click", "repo"?, '
-                 f'"sure"?: true|false, "nav"?: true|false, "page"?: {{"view", "layer"?, "run"?, "step"?, "repo"?, "params"?, "selected"?, '
+                 f'"sure"?: true|false, "nav"?: true|false, "back"?: true|false, "page"?: {{"view", "layer"?, "run"?, "step"?, "repo"?, "params"?, "selected"?, '
                  f'"selection"?}}}} or {{"layer", "event": "timeout"}}')
         event = data.get("event")
         if "event" in data:
@@ -15910,7 +15932,7 @@ class Handler(BaseHTTPRequestHandler):
             text, via = data.get("text"), data.get("via") or "text"
             if not isinstance(text, str) or not text.strip() or len(text) > MAX_TURN_TEXT \
                     or via not in ("voice", "text", "click") or not isinstance(data.get("sure", True), bool) \
-                    or not isinstance(data.get("nav", False), bool):
+                    or not isinstance(data.get("nav", False), bool) or not isinstance(data.get("back", True), bool):
                 return self._error(400, usage)
         found = self._voice_layer(data["layer"], helper=True)
         if found is None:
@@ -15921,7 +15943,7 @@ class Handler(BaseHTTPRequestHandler):
         elif data.get("sure") is False and not conv.layer_answered:
             conv.layer_sure = False
         answer = helper_turn(self.server.model, conv, " ".join(text.split()), via, event or "", page=data.get("page"),
-                             nav=data.get("nav") is True)
+                             nav=data.get("nav") is True, back=data.get("back") is not False)
         if conv.general or conv.page is not None or not conv.page_on or "page" in data:   # what the page chip shows
             answer = {**answer, "page": self._page_view(conv)}
         return self._json(answer)

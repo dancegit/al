@@ -866,7 +866,8 @@
   }
 
   /** Where the voice dock's helper sends the person: back in the history, or to a route the server built
-   * (`#/…`); anything else is ignored. */
+   * (`#/…`); anything else is ignored. The dock tells the server whether there is an earlier dashboard
+   * entry (`back` in each turn); when there is none, the server answers the home page's hash, not `back`. */
   function voiceNavigate(nav) {
     if (!nav || typeof nav !== "object") return;
     if (nav.back === true) history.back();

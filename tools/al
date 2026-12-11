@@ -4474,8 +4474,10 @@ def _voice_git(layer: Path, *args: str) -> subprocess.CompletedProcess:
 
 def voice_enable(layer: Path) -> int:
     """al voice LAYER enable: declare (voice kokoro) in agentic.rkt, write agentic-layer.json and adws/voice/
-    (and their manifest entries) only, commit exactly those paths when the layer is in a git repository, then
-    run the setup. Every refusal and every failure before the commit leaves the layer as it was."""
+    (and their manifest entries) only, then, when the layer is in a git repository, make one commit in the layer
+    repository with exactly those paths, with the user's git identity and the repository's hooks, then run the
+    setup. Every refusal and every failure up to and including the commit (a refusing hook too) leaves the layer
+    as it was."""
     layer = layer.resolve()
     if not (layer / "agentic.rkt").is_file() or not (layer / "agentic-layer.json").is_file():
         raise AlError(f"{layer} is not a generated layer: run `al gen {layer}` first")
@@ -4525,6 +4527,9 @@ def voice_enable(layer: Path) -> int:
     voice_dir = layer / "adws/voice"
     had_dir = voice_dir.is_dir()
     existing = {p for p in voice_dir.rglob("*")} if had_dir else set()
+    kept_voice = {p: (p.read_bytes(), p.stat().st_mode & 0o7777)
+                  for p in existing if p.is_file() and not p.is_symlink()}
+    kept_links = {p: os.readlink(p) for p in existing if p.is_symlink()}
     try:
         new = add_voice_clause(kept["agentic.rkt"].decode("utf-8"))
         not_found = AlError("could not find the (agentic-layer …) form in agentic.rkt: add (voice kokoro) inside it "
@@ -4543,22 +4548,29 @@ def voice_enable(layer: Path) -> int:
         if repo is not None:
             present = [p for p in VOICE_ENABLE_PATHS if (layer / p).exists()]
             for argv in (["add", "--", *present],
-                         ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false",
-                          *tools_snapshot_identity(), "commit", "-q", "--no-verify", "-m", VOICE_ENABLE_MESSAGE,
-                          "--", *present]):
+                         ["commit", "-q", "-m", VOICE_ENABLE_MESSAGE, "--", *present]):
                 cp = _voice_git(layer, *argv)
                 if cp.returncode != 0:
-                    raise AlError(f"git {argv[0] if argv[0] != '-c' else 'commit'} failed in {layer}: "
-                                  f"{(cp.stderr or cp.stdout).strip()}")
+                    why = " (a hook or your git configuration refused it)" if argv[0] == "commit" else ""
+                    raise AlError(f"git {argv[0]} failed in {layer}{why}: {(cp.stderr or cp.stdout).strip()}")
             sha = _voice_git(layer, "rev-parse", "HEAD").stdout.strip()
     except BaseException:
         for rel, data in kept.items():
             if data is not None:
                 (layer / rel).write_bytes(data)
+            elif (layer / rel).exists() or (layer / rel).is_symlink():
+                (layer / rel).unlink()
         if voice_dir.is_dir():
             for path in sorted(voice_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
                 if path not in existing:
                     path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
+            for path, (data, mode) in kept_voice.items():
+                path.write_bytes(data)
+                path.chmod(mode)
+            for path, target in kept_links.items():
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+                os.symlink(target, path)
             if not had_dir:
                 shutil.rmtree(voice_dir, ignore_errors=True)
         if repo is not None:
@@ -4579,14 +4591,6 @@ def voice_enable(layer: Path) -> int:
         return code
     print("voice is enabled: open the dashboard and press the microphone button")
     return 0
-
-
-def tools_snapshot_identity() -> list[str]:
-    """The commit identity of tools/al_snapshot.py (and tools/al_improve.py)."""
-    if str(ROOT / "tools") not in sys.path:
-        sys.path.insert(0, str(ROOT / "tools"))
-    import al_snapshot
-    return list(al_snapshot.IDENTITY)
 
 
 def voice_cli(a: argparse.Namespace) -> int:
@@ -5573,17 +5577,22 @@ def main(argv: list[str] | None = None) -> int:
                        "$AL_KOKORO_CACHE) and checks every sha256; after it the service runs offline. "
                        "`enable` adds (voice kokoro) to agentic.rkt and writes only agentic-layer.json, adws/voice/ "
                        "and their entries in .al-manifest.json: other generated files, hand edits and unrelated kit "
-                       "changes are never touched, and it never pushes. A layer whose definition reaches its default "
+                       "changes are never touched, and it never pushes. It makes one commit in the layer's repository "
+                       "with exactly those paths, with your git identity and after the repository's hooks; a refused "
+                       "commit leaves the layer as it was. A layer whose definition reaches its default "
                        "branch only by promotion is not committed to: it exits 3 and prints the run to start.")
     p.add_argument("layer", type=Path)
     actions = p.add_subparsers(dest="action", required=True)
     actions.add_parser("enable", help="declare (voice kokoro) in agentic.rkt, write the compiled definition and "
-                       "adws/voice/ only, commit exactly those paths when the layer is in a git repository, then run "
-                       "setup; does nothing when the layer already has voice",
+                       "adws/voice/ only, make one commit in the layer's repository with exactly those paths (your "
+                       "git identity, after the repository's hooks; a refused commit leaves the layer as it was), "
+                       "never push, then run setup; does nothing when the layer already has voice",
                        description="Adds (voice kokoro) to agentic.rkt, writes the compiled definition "
                        "(agentic-layer.json) and adws/voice/ and records them in .al-manifest.json; no other generated "
-                       "file, hand edit or unrelated kit change is touched. In a git repository it commits exactly "
-                       "those paths and never pushes. Then it runs `al voice LAYER setup`. A layer whose definition "
+                       "file, hand edit or unrelated kit change is touched; it never pushes. In a git repository "
+                       "it makes one commit in the layer's repository with exactly those paths, with your git "
+                       "identity and after the repository's hooks; a refused commit leaves the layer as it was, and "
+                       "the hook's message is printed. Then it runs `al voice LAYER setup`. A layer whose definition "
                        "reaches its default branch only by promotion is not committed to: it exits 3 and prints the "
                        "run to start.")
     actions.add_parser("setup", help="download the speech models once and verify their checksums "
