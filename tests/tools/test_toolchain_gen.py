@@ -232,8 +232,16 @@ def test_the_image_browser_is_the_dev_shm_safe_wrapper() -> None:
         assert "chromium-unwrapped" not in text, path
 
 
-def test_guide_documents_shm_size_and_pi() -> None:
+def test_guide_documents_pi() -> None:
     guide = (ROOT / "docs/GUIDE.md").read_text()
-    for needle in ("#:shm-size", "SIGTRAP", "pi-cli.package-lock.json",
+    for needle in ("pi-cli.package-lock.json",
                    "npm install --package-lock-only --ignore-scripts", "prefetch-npm-deps"):
         assert needle in guide, needle
+
+
+def test_shm_size_is_documented_only_when_the_runtime_passes_it() -> None:
+    """The guide, the reference and the vocabulary may promise a /dev/shm size only if the run
+    container is started with --shm-size (kit/runtime/adw_modules/envs.py)."""
+    runtime = "--shm-size" in (KIT / "runtime/adw_modules/envs.py").read_text()
+    for doc in (ROOT / "docs/GUIDE.md", ROOT / "docs/AL-DSL.llms.txt", ROOT / "racket/al/private/vocab.rkt"):
+        assert ("shm-size" in doc.read_text().replace("disable-dev-shm-usage", "")) == runtime, doc

@@ -299,7 +299,6 @@
       "setup": [
         "true"
       ],
-      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"

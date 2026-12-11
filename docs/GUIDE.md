@@ -439,7 +439,6 @@ These lines never change the exit code, and with `--json` they go to standard er
 | Nix takes minutes or stalls | fetching nixpkgs | set `#:nixpkgs` to a local or pinned flake reference |
 | a command from your README fails on the clean copy although it works for you | your checkout has files the clean copy lacks (build output, caches), or the documented command was never run as written | find the command that works, put it in `LLM.txt` with its citation, and correct the document |
 | a command passes one time and fails the next | a test that depends on timing | do not use it as a check: an agent would be sent to "fix" it. Declare a deterministic variant, and fix the test |
-| headless Chromium crashes with SIGTRAP / coredumps from a run's container | `/dev/shm` too small for the renderers (podman's default is 64 MB) | al gives the run's container 1 GB; if a suite still needs more, raise it with `#:shm-size "2g"` on the podman option, then `al gen`; a browser started by a path of its own can also take `--disable-dev-shm-usage` (the image's chromium wrapper already does) |
 
 ### The container: `al sandbox`
 
@@ -498,11 +497,6 @@ doctor: 7 ok, 1 missed, 0 skipped
   older than 14 days by themselves. `prune --tests` also removes the containers and images al's own test
   suites left behind (those labelled `al.test`; see `tests/README.md`), printing `removed <ref>` for each
   and `pruned N test leftover(s)`; it never removes an unlabelled image or this layer's current image.
-
-Each run's own container gets a 1 GB `/dev/shm` (a tmpfs, which counts against `#:memory` only for what
-is written to it), instead of podman's 64 MB default that makes headless Chromium renderers crash.
-Sidecar services keep podman's default. Override it on the podman option:
-`(environment podman #:id box … #:shm-size "2g")`.
 
 A workflow that collects no screenshots does not need a browser; one whose environment has no sidecars
 skips that check. To turn the browser or sidecar check off for an environment anyway, give the podman
