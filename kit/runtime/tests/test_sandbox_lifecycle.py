@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from adw_modules import events, images, sandbox
+from adw_modules import cache_volumes, events, images, sandbox
 from adw_modules.errors import LayerError, StepFailed
 from adw_modules.ir import load
 from adw_modules.runner import main
@@ -527,8 +527,10 @@ def test_parse_doctor_output_and_table_put_misses_first() -> None:
 class _Stack:
     """Just what doctor() reads from an EnvStack; wrap returns a sh -c that prints `output`."""
 
-    def __init__(self, option: dict, worktree: Path, output: str = "", error: Exception | None = None) -> None:
+    def __init__(self, option: dict, worktree: Path, output: str = "", error: Exception | None = None,
+                 errors: list[Exception | None] | None = None) -> None:
         self.podman_option, self.cwd, self.error, self.output = option, worktree, error, output
+        self.errors = list(errors or [])   # consumed one per call, before `error`
         self.state = SimpleNamespace(worktree=str(worktree), image="", adw_id=ADW_ID)
         self.scripts: list[str] = []
         self.argvs: list[list[str]] = []
@@ -540,7 +542,11 @@ class _Stack:
 
     def wrap(self, script: str) -> list[str]:
         self.scripts.append(script)
-        if self.error:
+        if self.errors:
+            error = self.errors.pop(0)
+            if error:
+                raise error
+        elif self.error:
             raise self.error
         return ["sh", "-c", f"printf '%b' {json.dumps(self.output)}"]
 
@@ -593,6 +599,35 @@ def test_doctor_reports_a_sidecar_that_never_becomes_ready(make_layer, tmp_path)
     assert checks[0].name == "service:db" and checks[0].status == "miss" and "(service container #:id db" in checks[0].fix
     assert {c.status for c in checks[1:]} == {"skip"}
     assert {"git", "init", "disk", "command:test"} <= {c.name for c in checks[1:]}
+
+
+_TIMEOUT = "podman container start failed: Command [" + "'-v', " * 200 + "] timed out after 300 seconds"
+
+
+def test_doctor_reports_the_full_cause_of_a_container_start_timeout(make_layer, tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(cache_volumes, "ensure_owned", lambda name, say=print: None)
+    layer = _workflow_layer(make_layer)
+    stack = _Stack({**layer.ir["environments"][1], "caches": ["uv"]}, tmp_path,
+                   error=StepFailed("environment setup", _TIMEOUT))
+    checks = sandbox.doctor(layer, stack, layer.adw("demo"), fast=True)
+    row = next(c for c in checks if c.name == "container")
+    assert row.status == "miss" and len(row.detail) > 300
+    assert "timed out after 300 seconds" in row.detail and "caches: uv" in row.detail
+    assert row.detail.endswith("is the usual cause")
+    assert "al-cache-uv" in row.fix and "AL_CACHE_MAX_GB" in row.fix
+    assert len(stack.argvs) == 2   # retried once, then reported
+
+
+def test_doctor_retries_a_container_start_that_timed_out_once(make_layer, tmp_path, monkeypatch) -> None:
+    owned: list[str] = []
+    monkeypatch.setattr(cache_volumes, "ensure_owned", lambda name, say=print: owned.append(name))
+    layer = _workflow_layer(make_layer)
+    stack = _Stack({**layer.ir["environments"][1], "caches": ["uv"]}, tmp_path, "AL-DOCTOR\\tgit\\tok\\tfine\\n",
+                   errors=[StepFailed("environment setup", _TIMEOUT)])
+    checks = sandbox.doctor(layer, stack, layer.adw("demo"), fast=True)
+    assert len(stack.argvs) == 2 and owned == ["uv"]
+    assert not [c for c in checks if c.name == "container"]
+    assert next(c for c in checks if c.name == "git").status == "ok"
 
 
 def test_doctor_script_of_a_scope_command_option_has_no_init_probe(make_layer, tmp_path) -> None:

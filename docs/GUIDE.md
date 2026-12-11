@@ -483,7 +483,10 @@ doctor: 7 ok, 1 missed, 0 skipped
   browser when the workflow collects screenshots or videos, the sidecars) and exits 1 if anything is
   missing. Credential values are never printed. Before its last line (`doctor: N ok, N missed, N skipped`)
   it prints the same `coverage:` lines as `al verify` (checks without `#:covers`, source paths no check
-  covers); they do not change the exit code.
+  covers); they do not change the exit code. Cache volumes (`al-cache-<name>`, the `cache:` rows) are
+  mounted without `:U`: preflight checks the owner of each volume's top directory and fixes it once, and
+  prunes the uv cache at most once a day when it is larger than `AL_CACHE_MAX_GB` (default 20, `0` =
+  never) and no run holds its lock.
 - `shell [--env ID]` — a shell in such a container, to try a command the way a run would; the copy and
   the container are removed when you leave it.
 - `build [--no-cache]` — build now, with the output as it happens (otherwise the next run does it).
