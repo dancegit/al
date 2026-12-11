@@ -1372,7 +1372,7 @@ def runs_in(adw: dict, environments: dict) -> tuple[str, str]:
 
 
 TOOLCHAIN_KIT = KIT / "toolchain"
-TOOLCHAIN_FILES = ("features.nix", "agent-cli.json")   # copied into env/ unchanged
+TOOLCHAIN_FILES = ("features.nix", "agent-cli.json", "pi-cli.package.json", "pi-cli.package-lock.json")   # copied into env/ unchanged
 NIX_SYSTEMS = '[ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ]'
 
 
@@ -1924,6 +1924,22 @@ if __name__ == "__main__":
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id)
                 if (kinds is None or k in kinds) and AGENT_CLI_MARK[k] not in setup]
 
+    def pi_switched(self) -> bool:
+        """Whether the layer's local agent switch (agents/settings/agent.json) selects pi at `al gen`."""
+        try:
+            setting = json.loads((self.layer / "agents/settings/agent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(setting, dict) and setting.get("agent") == "pi"
+
+    def with_switch_clis(self, t: dict) -> dict:
+        """A toolchain whose agent-cli feature serves a claude-code agent also gets the pi CLI when the
+        agent switch selects pi (the Nix counterpart of switch_cli_lines): its image then runs pi inside."""
+        if "agent-cli" in t.get("features", []) and "claude-code" in t.get("agentClis", []) \
+                and "pi" not in t["agentClis"] and self.pi_switched():
+            return {**t, "agentClis": [*t["agentClis"], "pi"]}
+        return t
+
     def grok_reachable(self) -> bool:
         """Whether the layer can run on grok: it declares an agent with the id `grok` that is not a
         claude-code or mock agent (the limit fallback's target, as models.declared_grok_agent), or its
@@ -2063,7 +2079,7 @@ if __name__ == "__main__":
         for f in TOOLCHAIN_FILES:
             self.write(f"env/{f}", (TOOLCHAIN_KIT / f).read_text())
         for t in toolchains:
-            self.write(f"env/toolchain-{t['id']}.nix", toolchain_nix(t))
+            self.write(f"env/toolchain-{t['id']}.nix", toolchain_nix(self.with_switch_clis(t)))
         self.write("env/flake.nix", toolchain_flake(name, toolchains, envs.get("nix-devshell")))
         podman = envs.get("podman")
         if podman and podman.get("toolchain"):
