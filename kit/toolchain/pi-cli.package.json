@@ -1,0 +1,9 @@
+{
+  "name": "al-pi-cli",
+  "version": "1.8.0",
+  "private": true,
+  "description": "The pi CLI for al sandbox images (Nix toolchain feature agent-cli); lock with: npm install --package-lock-only --ignore-scripts",
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.8.0"
+  }
+}
