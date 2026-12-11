@@ -835,7 +835,8 @@ def _prove(layer: Any, state: Any, adw: dict[str, Any], env_stack: Any) -> None:
         state.proof_plan = {"plan": state.plan, "table": "absent"}
         state.save(layer.layer_dir)
         return
-    _run_recorded(layer, state, PROVE_STEP, PROVE_STEP, lambda: proofplan.check(layer, state, adw, env_stack))
+    _run_recorded(layer, state, PROVE_STEP, PROVE_STEP, lambda: proofplan.check(layer, state, adw, env_stack),
+                  env_stack=env_stack)
 
 
 def _overlap(layer: Any, state: Any, adw: dict[str, Any], env_stack: Any) -> None:
@@ -882,7 +883,7 @@ def _freshen(layer: Any, state: Any, adw: dict[str, Any], env_stack: Any, when: 
         return  # an integration or promotion run brings its target in itself
     if freshen.behind(layer, state, env_stack) > 0:
         _run_recorded(layer, state, f"freshen-{when}", "freshen",
-                      lambda: freshen.run(layer, state, adw, env_stack, when))
+                      lambda: freshen.run(layer, state, adw, env_stack, when), env_stack=env_stack)
 
 
 def _before_review(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], env_stack: Any) -> None:
@@ -895,7 +896,7 @@ def _before_review(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, 
     _freshen(layer, state, adw, env_stack, "review")
     if proofplan.has_table(state) or state.approvals:
         _run_recorded(layer, state, EVIDENCE_STEP, EVIDENCE_STEP,
-                      lambda: evidence.run(layer, state, adw, step, env_stack))
+                      lambda: evidence.run(layer, state, adw, step, env_stack), env_stack=env_stack)
     else:
         evidence.prepare_context(layer, state, adw, step, env_stack)
 
@@ -906,7 +907,8 @@ def _import_sandboxed_head(env_stack: Any, step_name: str) -> None:
     The worktree's HEAD (`<app>/.git/worktrees/<id>/HEAD`) is a reachability root for every host
     git command in the app repository (fetch, fsck, gc), so it must never name a commit that only
     the run's quarantine has. A step may have moved it (a commit in the container, commit_pending,
-    a review round, a freshen merge): import what it needs through gitsafe, strictly, as ship does."""
+    a review round, a freshen merge, a deliver merge): import what it needs through gitsafe, strictly,
+    as ship does. `_run_recorded` calls it after every recorded step, also one that fails or waits."""
     sandbox = getattr(env_stack, "sandbox", None)
     if sandbox is None or not Path(sandbox.worktree).is_dir():
         return
@@ -915,6 +917,15 @@ def _import_sandboxed_head(env_stack: Any, step_name: str) -> None:
     if gitsafe.run_app(sandbox, ["rev-list", "--single-worktree", "--quiet", "--objects", head, "--not", "--all"],
                        step_name, check=False).returncode != 0:
         gitsafe.import_objects(sandbox, head, step_name)
+
+
+def _import_after_failure(env_stack: Any, step_name: str) -> None:
+    """`_import_sandboxed_head` after a step that failed or waits: an import error is printed, never
+    raised, so the step's own error stays the one raised and recorded."""
+    try:
+        _import_sandboxed_head(env_stack, step_name)
+    except (StepFailed, OSError, subprocess.SubprocessError) as exc:
+        print(f"[adw] {step_name}: the worktree's HEAD was not imported after the failure: {exc}")
 
 
 def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], env_stack: Any) -> None:
@@ -951,7 +962,7 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
         from . import delivery
 
         _run_recorded(layer, state, DELIVER_STEP, DELIVER_STEP,
-                      lambda: delivery.before_ship(layer, state, adw, step, env_stack))
+                      lambda: delivery.before_ship(layer, state, adw, step, env_stack), env_stack=env_stack)
     elif kind == "ship" and review_outcome(state)[0] is not False and not env_stack.read_only:
         _freshen(layer, state, adw, env_stack, "ship")
     if kind == "review":
@@ -959,16 +970,18 @@ def run_step(layer: Any, state: Any, adw: dict[str, Any], step: dict[str, Any], 
 
     def work() -> None:
         _execute_step(layer, state, adw, step, env_stack)
-        _import_sandboxed_head(env_stack, name)
 
-    _run_recorded(layer, state, name, kind, work, step)
+    _run_recorded(layer, state, name, kind, work, step, env_stack=env_stack)
     if _plans(layer, step):
         _prove(layer, state, adw, env_stack)
         _overlap(layer, state, adw, env_stack)
 
 
-def _run_recorded(layer: Any, state: Any, name: str, kind: str, work: Any, step: dict[str, Any] | None = None) -> None:
-    """Run `work` as step `name`: its record in state.json, its step.start/step.end events."""
+def _run_recorded(layer: Any, state: Any, name: str, kind: str, work: Any, step: dict[str, Any] | None = None,
+                  env_stack: Any = None) -> None:
+    """Run `work` as step `name`: its record in state.json, its step.start/step.end events. With a
+    sandboxed `env_stack`, the worktree's HEAD is imported into the app afterwards, also after a
+    failure or a wait (`_import_sandboxed_head`), so host git in the app never sees a HEAD it lacks."""
     record = state.step_record(name, kind)
     attempts = int(record.get("attempts", 0)) + 1
     events.say(f"[adw {state.adw_id}] step {name} ({kind}) start", "step.start", step=name, kind=kind, attempt=attempts)
@@ -983,7 +996,12 @@ def _run_recorded(layer: Any, state: Any, name: str, kind: str, work: Any, step:
                    seconds=round(time.monotonic() - started, 3))
 
     try:
-        work()
+        try:
+            work()
+        except Exception:
+            _import_after_failure(env_stack, name)
+            raise
+        _import_sandboxed_head(env_stack, name)
     except StepWaiting as exc:
         ended("waiting", str(exc), f"[adw {state.adw_id}] step {name} ({kind}) waiting: {exc.reason}")
         raise
