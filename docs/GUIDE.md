@@ -1539,6 +1539,15 @@ generated 61 files in /home/you/code/myapp.al (61 changed)
 lock: env/flake.lock written (no Nix on this host: built in the builder container docker.io/nixos/nix@sha256:b49cb33f…, store volume al-nix-store-b49cb33f3a7e)
 ```
 
+When the layer's agent switch (`agents/settings/agent.json`) selects `pi` and a toolchain's `agent-cli`
+serves a claude-code agent, `al gen` adds `pi` to that toolchain too, so the image can run pi inside.
+pi is built from the locked npm files `env/pi-cli.package.json` and `env/pi-cli.package-lock.json`
+(copied from `kit/toolchain/`), on Node ≥ 22.19. To move to a new pi version, update the dependency in
+`pi-cli.package.json` and `pi.npm.version`/`pi.minVersion` in `agent-cli.json`, and also `CLI_PINS["pi"]`
+in `tools/al` (the Containerfile path). Re-lock with `npm install --package-lock-only --ignore-scripts` in a
+directory holding the manifest as `package.json`, copy the lock back to `pi-cli.package-lock.json`, and
+set `pi.npm.depsHash` to the output of `prefetch-npm-deps pi-cli.package-lock.json`.
+
 The image is the layer's one image, named after its recipe like every sandbox image
 (see [The container: `al sandbox`](#the-container-al-sandbox)): `al-<layer>:<hash>`. With a toolchain the
 hash also covers `env/flake.lock` and the toolchain's declaration, so a changed lock or declaration is

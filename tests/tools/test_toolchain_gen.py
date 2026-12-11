@@ -5,6 +5,9 @@ generates no toolchain file and no `toolchains` key (golden files under tests/to
 Regenerate the goldens after an intended change with AL_UPDATE_GOLDEN=1."""
 from __future__ import annotations
 
+import importlib.machinery
+import importlib.util
+import json
 import os
 import re
 import shutil
@@ -120,9 +123,12 @@ def test_three_consumers_import_one_package_set(tmp_path, app) -> None:
         "FROM localhost/al-notes-toolchain-dev:latest\n")
 
 
+KIT_TOOLCHAIN_FILES = ("features.nix", "agent-cli.json", "pi-cli.package.json", "pi-cli.package-lock.json")
+
+
 def test_features_nix_and_agent_cli_json_are_copied(tmp_path, app) -> None:
     layer = generate(tmp_path, TOOLCHAIN_LAYER, app)
-    for name in ("features.nix", "agent-cli.json"):
+    for name in KIT_TOOLCHAIN_FILES:
         assert (layer / "env" / name).read_bytes() == (KIT / "toolchain" / name).read_bytes(), name
 
 
@@ -142,3 +148,100 @@ def test_al_check_requires_toolchain_files(tmp_path, app) -> None:
     (layer / "env/toolchain-dev.nix").unlink()
     cp = al("check", layer, ok=False)
     assert cp.returncode == 1 and "PROBLEM: missing env/toolchain-dev.nix" in cp.stdout, cp.stdout
+
+
+def test_al_check_requires_the_pi_lock_files(tmp_path, app) -> None:
+    layer = generate(tmp_path, TOOLCHAIN_LAYER, app)
+    (layer / "env/pi-cli.package-lock.json").unlink()
+    cp = al("check", layer, ok=False)
+    assert cp.returncode == 1 and "PROBLEM: missing env/pi-cli.package-lock.json" in cp.stdout, cp.stdout
+
+
+BROWSER_ONLY_LAYER = TOOLCHAIN_LAYER.replace("#:features (browser agent-cli)", "#:features (browser)")
+assert BROWSER_ONLY_LAYER != TOOLCHAIN_LAYER
+
+
+@pytest.mark.parametrize("switch,source", [
+    ("none", TOOLCHAIN_LAYER), ("grok", TOOLCHAIN_LAYER), ("pi", TOOLCHAIN_LAYER), ("pi", BROWSER_ONLY_LAYER),
+], ids=["no-switch", "grok-switch", "pi-switch", "pi-switch-without-agent-cli"])
+def test_pi_joins_agent_clis_only_with_the_pi_switch(tmp_path, app, switch, source) -> None:
+    """The Nix counterpart of the Containerfile's switch CLIs: a toolchain whose agent-cli feature serves
+    a claude-code agent gets pi only when the layer's agent switch selects pi."""
+    layer = tmp_path / "notes.al"
+    layer.mkdir()
+    (layer / "agentic.rkt").write_text(source.format(root=os.path.relpath(app, layer), placement="(layer sibling)"))
+    if switch != "none":
+        (layer / "agents/settings").mkdir(parents=True)
+        (layer / "agents/settings/agent.json").write_text(json.dumps({"agent": switch, "version": 1}))
+    al("gen", layer)
+    toolchain = (layer / "env/toolchain-dev.nix").read_text()
+    if source is BROWSER_ONLY_LAYER:
+        assert '"pi"' not in toolchain, toolchain
+    elif switch == "pi":
+        assert 'agents = [ "claude-code" "pi" ];' in toolchain, toolchain
+    else:
+        assert 'agents = [ "claude-code" ];' in toolchain and '"pi"' not in toolchain, toolchain
+
+
+def _tool():
+    loader = importlib.machinery.SourceFileLoader("al_tool_toolchain_gen", str(ROOT / "tools/al"))
+    spec = importlib.util.spec_from_loader("al_tool_toolchain_gen", loader)
+    tool = importlib.util.module_from_spec(spec)
+    loader.exec_module(tool)
+    return tool
+
+
+def test_pi_npm_pins_agree() -> None:
+    """The Nix pin (agent-cli.json and its npm lock files) and the Containerfile pin (CLI_PINS) name one
+    pi version."""
+    toolchain = KIT / "toolchain"
+    pi = json.loads((toolchain / "agent-cli.json").read_text())["pi"]
+    npm = pi["npm"]
+    tool = _tool()
+    version = npm["version"]
+    assert version == pi["minVersion"] == tool.CLI_PINS["pi"]["version"]
+    package = npm["package"]
+    assert package == "@earendil-works/pi-coding-agent"
+    manifest = json.loads((toolchain / npm["manifest"]).read_text())
+    lock = json.loads((toolchain / npm["lock"]).read_text())
+    assert manifest["dependencies"][package] == version
+    assert lock["packages"][f"node_modules/{package}"]["version"] == version
+    for name in (npm["manifest"], npm["lock"]):
+        assert (toolchain / name).is_file() and name in tool.TOOLCHAIN_FILES, name
+    assert npm["depsHash"].startswith("sha256-")
+
+
+def test_the_image_browser_is_the_dev_shm_safe_wrapper() -> None:
+    """Nothing in the image execs chromium directly: its only chromium is the wrapper that adds
+    --no-sandbox and --disable-dev-shm-usage, and the browser variables point at it."""
+    features = (KIT / "toolchain/features.nix").read_text()
+    lines = features.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip().startswith("browserWrapper ="))
+    exec_line = next(line for line in lines[start:] if "exec " in line)
+    assert "--disable-dev-shm-usage" in exec_line and "--no-sandbox" in exec_line, exec_line
+    image = features[features.index("imageFeature = name:"):]
+    image = image[:image.index("} else byFeature")]
+    packages = next(line for line in image.splitlines() if "packages =" in line)
+    assert "browserWrapper" in packages and "chromium" not in packages, packages
+    assert 'env = browserEnv "${browserWrapper}/bin/chromium";' in image, image
+    for path in [*(p for p in KIT.rglob("*") if p.is_file()), ROOT / "tools/al"]:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (UnicodeDecodeError, OSError):
+            continue
+        assert "chromium-unwrapped" not in text, path
+
+
+def test_guide_documents_pi() -> None:
+    guide = (ROOT / "docs/GUIDE.md").read_text()
+    for needle in ("pi-cli.package-lock.json",
+                   "npm install --package-lock-only --ignore-scripts", "prefetch-npm-deps"):
+        assert needle in guide, needle
+
+
+def test_shm_size_is_documented_only_when_the_runtime_passes_it() -> None:
+    """The guide, the reference and the vocabulary may promise a /dev/shm size only if the run
+    container is started with --shm-size (kit/runtime/adw_modules/envs.py)."""
+    runtime = "--shm-size" in (KIT / "runtime/adw_modules/envs.py").read_text()
+    for doc in (ROOT / "docs/GUIDE.md", ROOT / "docs/AL-DSL.llms.txt", ROOT / "racket/al/private/vocab.rkt"):
+        assert ("shm-size" in doc.read_text().replace("disable-dev-shm-usage", "")) == runtime, doc

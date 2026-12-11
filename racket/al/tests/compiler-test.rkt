@@ -1268,6 +1268,11 @@
   (check-equal? (box) #f)
   (check-equal? (box '#:nested-engine #t) #t))
 
+(test-case "podman has no #:shm-size until the runtime passes --shm-size"
+  (check-rejects (layer plan '(environment worktree) '(environment podman #:id box #:shm-size "2g")
+                        '(adw a #:environment (worktree box) (steps (run plan #:command plan))))
+                 #rx"unknown field #:shm-size"))
+
 (define (zero-touch in . envs)
   (apply warnings review-cmd '(review auto #:ship merge #:require-checks (test)) '(environment worktree)
          '(environment podman #:id box)
