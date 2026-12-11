@@ -2483,10 +2483,11 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
         return self.hand_edits(load_manifest(self.layer))
 
     def drift(self) -> tuple[list[str], list[str]]:
-        """(stale, hand-edited): the generated files `al gen` would change, write or remove now, and the
-        hand edits it would stop on; writes nothing. Declared hand edits are never stale: scaffolding
-        written once (yours), machine-local files, and outputs of a layer-local template (they follow
-        templates/, not the kit)."""
+        """(stale, hand-edited): the generated files `al gen` would change, write or remove now,
+        `.al-manifest.json` included, and the hand edits it would stop on; writes nothing. Never
+        reported: scaffolding written once (yours) and machine-local files (`.al-manifest.local.json`
+        included). An output of a layer-local template is reported like any other generated file when
+        the template changed and was not regenerated."""
         self.prepare()
         old = load_manifest(self.layer)
         edited = self.hand_edits(old)
@@ -2502,7 +2503,16 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
         for rel in sorted(set(old) - set(self.written)):
             if (self.layer / rel).is_file() and rel not in edited:
                 stale.append(rel)
+        path = self.layer / MANIFEST
+        if not path.is_file() or path.read_text() != self.manifest_text(False):
+            stale.append(MANIFEST)
         return stale, edited
+
+    def manifest_text(self, local: bool) -> str:
+        """The text `flush()` writes to the committed manifest (local=False) or the machine-local one."""
+        files = {rel: sha256_text(content) for rel, (content, _m, keep, is_local) in sorted(self.outputs.items())
+                 if not keep and is_local == local}
+        return json.dumps({"generator": GENERATOR, "files": files}, indent=1) + "\n"
 
     def generate(self, discard_edits: bool = False) -> list[str]:
         self.prepare()
@@ -2547,9 +2557,7 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
                 (self.layer / stale).unlink()
                 changed.append(stale)
         for name, local in ((MANIFEST, False), (LOCAL_MANIFEST, True)):
-            files = {rel: sha256_text(content) for rel, (content, _m, keep, is_local) in sorted(self.outputs.items())
-                     if not keep and is_local == local}
-            text = json.dumps({"generator": GENERATOR, "files": files}, indent=1) + "\n"
+            text = self.manifest_text(local)
             path = self.layer / name
             if not path.is_file() or path.read_text() != text:
                 path.write_text(text)

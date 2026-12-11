@@ -3139,9 +3139,14 @@ waits in a step of its own, `overlap`, and gives its run slot back while it wait
 [adw 2b3c4d5e] waiting for 1a2b3c4d (same area: dashboard)
 ```
 
-When the other run has ended (delivered, handed over, failed or died), the waiting run brings the target
-branch into its worktree (it has built nothing yet, so this is a fast-forward), builds on top and merges
-without a conflict. Its summary says what happened (`overlap: area dashboard; waited 12 min for 1a2b3c4d
+When the other run has ended (delivered, handed over, failed, died, or stopped for a person's approval,
+for example for a protected path after green checks), the waiting run goes on. A stopped run no longer
+blocks, so the runs queued behind it go ahead; if it is approved and resumed later, it keeps its claim and
+goes on without waiting, so the two may then meet at delivery, where the usual conflict handling applies.
+The waiting run takes a run slot again, ahead of newly started runs and without the slot wait limit, and
+merges the target branch into its worktree. That is a merge commit when the plan step committed. A merge
+that conflicts is aborted, the summary says so in a note, and the build continues from the old base
+(freshen-review brings the target in later). Its summary says what happened (`overlap: area dashboard; waited 12 min for 1a2b3c4d
 (same area: dashboard); base refreshed: 3 commits of main`), and the dashboard's Now card and run page
 show the same `waiting for …` line, with a "queued" badge, as for a run waiting for a slot. A plan that
 names a file only in prose ("the dashboard script") is not seen, so that run runs in parallel as before;
@@ -3236,9 +3241,10 @@ Either eject the template and move your edit into it, or discard the edit with
 
 `al gen LAYER --check` writes nothing and fails when generating now would change a generated file:
 a kit change (after updating al) or a definition change that was not regenerated yet. It names each file,
-and lists hand edits separately with the command that keeps them. Scaffolding (`tasks.md`,
-`expertise.yaml`), files that name this machine's paths, and prompts generated from your own `templates/`
-are never reported.
+and lists hand edits separately with the command that keeps them. `.al-manifest.json` is compared too: a
+manifest that does not match what `al gen` writes is reported as stale. Scaffolding (`tasks.md`,
+`expertise.yaml`) and files that name this machine's paths are never reported; a prompt generated from
+your own `templates/` is reported as stale when you changed its template but did not run `al gen` yet.
 
 ### Back up, regenerate or write the definition again
 
