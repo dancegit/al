@@ -526,7 +526,7 @@ Declare any number. Default when omitted: `(review human)`.
 - **`(review agent …)`** — An agent reviews the diff against the spec, with artefacts as proof, and posts a structured verdict. A human still merges.
   - `#:command` (name of a declared command; default review) — Review command.
   - `#:artefacts` (list of name of a declared artefact; default ()) — Artefacts attached as proof.
-  - `#:reviewers` (integer; default 1) — Independent review agents; all must pass ('double agent check').
+  - `#:reviewers` (integer; default 2) — Independent review agents; all must pass ('double agent check').
   - `#:agent` (name of a declared agent, or ""; default "") — Agent the reviewer steps run on; empty = the workflow's agent. A different agent here (another vendor or model) reviews the first one's work. The patch and implement steps of a review round stay on the workflow's agent.
   - `#:max-retries` (integer; default 3) — Patch-and-re-review attempts on blockers before stopping for a human.
   - `#:body-cmd` (name of a declared cmd, or ""; default "") — Codebase command whose standard output opens the PR description (see review human).
@@ -534,7 +534,7 @@ Declare any number. Default when omitted: `(review human)`.
 - **`(review auto …)`** — Zero-touch: agent review + deterministic gates; if everything passes the change ships without a human.
   - `#:command` (name of a declared command; default review) — Review command.
   - `#:artefacts` (list of name of a declared artefact; default ()) — Artefacts collected, stored and given to the reviewer as proof.
-  - `#:reviewers` (integer; default 1) — Independent review agents; all must pass.
+  - `#:reviewers` (integer; default 2) — Independent review agents; all must pass.
   - `#:agent` (name of a declared agent, or ""; default "") — Agent the reviewer steps run on; empty = the workflow's agent (see review agent).
   - `#:max-retries` (integer; default 3) — Patch-and-re-review attempts on blockers.
   - `#:ship` (pr | merge | deploy; default merge) — On pass: open PR only, merge to the default branch, or merge and run the deploy command.

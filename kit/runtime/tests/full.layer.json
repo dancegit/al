@@ -1559,7 +1559,7 @@
         "test",
         "e2e"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "deploy",
       "status": "stable"
     }
