@@ -1673,7 +1673,10 @@ qwen4-server`) when it is not answering. Inside an agent-inside podman environme
 (the image installs Node.js and the pi CLI, pinned like grok in `tools/al` `CLI_PINS`), with the
 host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
 forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
-translator stays on the host. Without a container pi runs on the host, where it has no permission
+translator stays on the host. A hosted pi provider works the same way: for `openrouter/…` models (e.g.
+`openrouter/meta/muse-ember-1.1:free`) set `OPENROUTER_API_KEY` in the environment of the process that
+starts the run (the dashboard's unit, or your shell); it is forwarded into the container by name only
+(`-e OPENROUTER_API_KEY`), never its value on podman's command line, and pi's `auth.json` is not mounted. Without a container pi runs on the host, where it has no permission
 sandbox: use it where the work tree is a disposable worktree. Preflight checks the agent the run's
 switch chose (`pi --version`, `grok --version`), not only the declared one. `al create`, `al author` and `al scout` take `--agent pi` (and
 `--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent

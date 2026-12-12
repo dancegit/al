@@ -311,3 +311,39 @@ def test_the_claude_login_folder_is_a_writable_tmpfs(make_layer, monkeypatch, tm
     mount = next(i for i, arg in enumerate(start) if arg.endswith(f":{envs.CONTAINER_HOME}/.claude/.credentials.json:ro"))
     assert start[mount - 1] == "-v" and tmpfs < mount
     stack.teardown(success=True)
+
+
+def test_pi_run_forwards_the_openrouter_key_by_name_only(make_layer, tmp_path, monkeypatch):
+    """pi with a hosted provider (openrouter/…): its key reaches the container as `-e OPENROUTER_API_KEY`,
+    never its value in podman's argv; the model registry is still mounted read-only."""
+    secret = "sk-or-sentinel-pi-4d2e"
+    layer = _podman_layer(make_layer, agentInside=True, credentials=["claude"])
+    calls = _fake_podman(monkeypatch)
+    home = _home(tmp_path, monkeypatch, login=False)
+    (home / ".pi" / "agent").mkdir(parents=True)
+    (home / ".pi" / "agent" / "models.json").write_text(json.dumps({"providers": {}}), encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", secret)
+    state = ADWState("1234abcd", "test", prompt="Fix the important issue today", klass="bug",
+                     overrides={"agent": "pi"})
+    stack = envs.build(layer, state, ["wt", "box"])
+    stack.setup()
+    argv = stack.wrap_agent(["pi", "-p", "hi"])
+    assert _adjacent(argv, "-e", "OPENROUTER_API_KEY")
+    assert not any(secret in arg for call in [*calls, argv] for arg in call)
+    start = next(call for call in calls if call[:3] == ["podman", "run", "-d"])
+    assert any(arg.endswith(f":{envs.CONTAINER_HOME}/.pi/agent/models.json:ro") for arg in start)
+    stack.teardown(success=True)
+
+
+def test_pi_run_without_an_openrouter_key_forwards_nothing(make_layer, tmp_path, monkeypatch):
+    layer = _podman_layer(make_layer, agentInside=True, credentials=["claude"])
+    _fake_podman(monkeypatch)
+    _home(tmp_path, monkeypatch, login=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    state = ADWState("1234abcd", "test", prompt="Fix the important issue today", klass="bug",
+                     overrides={"agent": "pi"})
+    stack = envs.build(layer, state, ["wt", "box"])
+    stack.setup()
+    argv = stack.wrap_agent(["pi", "-p", "hi"])
+    assert "OPENROUTER_API_KEY" not in argv
+    stack.teardown(success=True)
