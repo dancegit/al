@@ -83,7 +83,9 @@ def test_a_run_is_placed_on_the_less_loaded_host_and_merges_through_the_home_gat
     assert state["ship"]["commit"] == shipped == state["remote"]["delivered"]["sha"]
     assert rf.git(app, "show", "al/ship/main:feature.py") == "FEATURE = True"
     assert (layer / "agents" / RUN / "checks" / "gate-test.log").is_file()
-    assert len(set(seen)) > 2, seen
+    # the home record grew through pulls while the run was on the host (a fast host may finish between two
+    # polls, so the record can arrive in one frame: at least one pull before and one with the record)
+    assert len(seen) >= 2 and seen[0] < seen[-1] and len(set(seen)) >= 2, seen
     # the host pushed its own branch and nothing else; its storage for the run is gone
     assert rf.git(source, "rev-parse", "refs/heads/main") == main_before
     branch = state["remote"]["delivered"]["branch"]
