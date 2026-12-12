@@ -1619,7 +1619,7 @@ Which model a tier means, first match wins:
 
 | | Source | Example |
 |---|---|---|
-| 1 | a flag, for this run | `--model heavy=claude-fable-5-2` |
+| 1 | a flag, for this run | `--model heavy=claude-fable-5-2` (or a chain for pi: `--model heavy=a/x,b/y`) |
 | 2 | an environment variable, for this run | `AL_MODELS="heavy=claude-fable-5-2,base=claude-opus-5-5"` |
 | 3 | the local setting of this machine | `al models myapp.al --set heavy=claude-fable-5-2`, or the dashboard's Models panel |
 | 4 | the layer | `(agent claude-code #:model-heavy "claude-fable-5-2")` or `#:models ((heavy …))` |
@@ -1641,7 +1641,8 @@ settings: ~/code/myapp.al/agents/settings/models.json (local to this machine, ne
 ```
 
 `al models LAYER` shows the table without changing anything, `--reset heavy` drops one tier's setting
-and `--reset` all of them. A model id al does not know is accepted with a `note:` and passed to the
+and `--reset` all of them. A tier's value may also be a list of model ids, a chain for the pi agent
+(`--set heavy=a/x,b/y`, written as a JSON list; see *A chain of pi models per tier* below). A model id al does not know is accepted with a `note:` and passed to the
 agent as is; a tier no agent declares is an error. The dashboard's Now view has the same switch: a
 Models panel with one row per tier, its current model and where it comes from, a selector of the known
 models (or a custom id) and a Reset button. It writes the same file in the same format.
@@ -1679,6 +1680,36 @@ switch chose (`pi --version`, `grok --version`), not only the declared one. `al 
 `--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent
 picker (`al dashboard --author-agent pi|grok` sets its default).
 
+**A chain of pi models per tier.** A tier may name an ordered list of pi models instead of one, so a
+step gets the stronger hosted model when its provider takes the call and a working local model when it
+does not:
+
+```console
+$ al models myapp.al --set heavy=openrouter/meta/muse-ember-1.1:free,inkling2-local/inkling-2-mini,qwen4-local/qwen4-35b-a3b
+```
+
+The local setting then holds a JSON list (`{"models": {"heavy": ["openrouter/meta/muse-ember-1.1:free",
+"inkling2-local/inkling-2-mini", "qwen4-local/qwen4-35b-a3b"]}, "version": 1}`); `--model` and
+`AL_MODELS` take the same comma form (`heavy=a/x,b/y,base=c/z`: an item without `=` continues the
+previous tier's chain), and so does the Models panel's custom field. The first model is the route.
+When pi or the provider refuses a pi call, the call is retried once on the next model of the chain.
+A refusal is one of these codes, read from pi's error (never the task's own output): `limit:rate`
+(429, too many requests), `limit:quota` (402, insufficient credits), `provider:overloaded` (5xx),
+`provider:auth` (401/403), `provider:unreachable` (no network, connection refused) and
+`provider:local-server` (the `qwen4-local` / `inkling2-local` server did not come up within
+`AL_PI_SERVER_WAIT` seconds). A task failure (pi ended without an answer, a too-long context, a
+failing tool) never hops. The chain is walked once, forward only: a refusal on its last model fails
+the step as before. Each hop is recorded like the Claude fallback: `ranOnFallback {from, to, reason}`
+on the step and the agent call, a `model.fallback` event, and, when the provider names a reset time
+(`Retry-After`, `X-RateLimit-Reset`), that model in `agents/model-limits.json`; until then calls skip
+it and start on the next model of the chain. `AL_PI_MODEL` overrides every tier and turns chains off.
+A chain is only for the pi agent: a run whose workflow has an agent with that tier that does not run
+on pi (a `claude-code` agent without `--agent pi`, a codex agent) refuses to start with a message
+that says so, and `al models` prints a note when a chain is set. Moving between `inkling2-local` and
+`qwen4-local` swaps the GPU server (`inkling2-server` and `qwen4-server` conflict through systemd
+`Conflicts=`), so each such hop may wait for a server start. The values of `OPENROUTER_API_KEY` are
+redacted from a pi call's error, transcript, `stderr.log` and `output.txt` before anything is recorded.
+
 On grok, the model of each tier is a `grok-…` id given for that tier by `--model`, `AL_MODELS` or the
 local model setting; else that tier of the layer's own `grok` agent when it declares one (the agent of
 the limit fallback below, which the switch then uses); else the built-in table `GROK_TIERS`: `base` →
@@ -1699,6 +1730,7 @@ switch and the limit fallback never disagree:
 | claude-code, Opus 5.5, no declared `grok` agent | the step stops |
 | grok, chosen by the switch | the step stops with the error: grok is the end of the chain, with no hop back to Claude and no loop |
 | grok, reached by the fallback | the step stops |
+| pi, a tier with a model chain | refused by the provider or pi (see the codes above): retried once on the next model of the chain; a refusal on the last model, or any task failure, stops the step as before |
 
 Sandbox: the agent-inside image of a workflow with a `claude-code` agent installs the grok CLI
 too when the layer can use grok, that is when it declares a `grok` agent or its local agent setting

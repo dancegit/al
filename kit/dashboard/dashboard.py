@@ -1776,10 +1776,12 @@ class Layer:
             local, error = {}, str(exc)
         agents = [a for a in self.ir.get("agents") or [] if isinstance(a, dict) and a.get("kind") != "mock"]
         tiers = []
+        # a chained tier (a list of pi models): the row's model is the chain's head, `chain` the list
+        head = {t: (v[0] if isinstance(v, list) else v) for t, v in local.items()}
         for tier in declared_tiers(self.ir):
             declaring = [a for a in agents if tier in (agent_tiers(a) or {})]
             if tier in local:
-                model, source = local[tier], "local setting"
+                model, source = head[tier], "local setting"
             elif declaring:
                 agent = declaring[0]
                 model = (agent_tiers(agent) or {})[tier]["model"]
@@ -1791,6 +1793,8 @@ class Layer:
                 source = "built-in default" if model else ""
             tiers.append({"tier": tier, "model": model, "source": source, "local": local.get(tier),
                           "agents": [str(a.get("id") or "") for a in declaring]})
+            if isinstance(local.get(tier), list):
+                tiers[-1]["chain"] = list(local[tier])
         try:
             agent = read_agent(self.path)
         except ValueError as exc:
@@ -1800,13 +1804,13 @@ class Layer:
                             for t in (agent_tiers(a) or {"base": {}, "heavy": {}})}
             for row in tiers:
                 if row["tier"] in claude_tiers:
-                    row["grok"] = grok_model(self.ir, row["tier"], local.get(row["tier"]))
+                    row["grok"] = grok_model(self.ir, row["tier"], head.get(row["tier"]))
         if agent == "pi":
             claude_tiers = {t for a in agents if a.get("kind") == "claude-code"
                             for t in (agent_tiers(a) or {"base": {}, "heavy": {}})}
             for row in tiers:
                 if row["tier"] in claude_tiers:
-                    row["pi"] = pi_model(self.ir, row["tier"], local.get(row["tier"]))
+                    row["pi"] = pi_model(self.ir, row["tier"], head.get(row["tier"]))
         writable, why = settings_writable(self, read_only)
         return {"tiers": tiers, "known": list(KNOWN_MODELS), "writable": writable, "why": why, "error": error,
                 "agent": agent, "agent_source": "local setting" if (self.path / AGENT_FILE).is_file() else "default",
@@ -2106,10 +2110,28 @@ def check_model_id(model: Any) -> str | None:
     return None
 
 
+def check_chain(chain: Any) -> str | None:
+    """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
+    if not isinstance(chain, list) or len(chain) < 2:
+        raise ValueError(f"a model chain needs at least two model ids, got {chain!r}")
+    notes = []
+    for i, model in enumerate(chain):
+        if not isinstance(model, str):
+            raise ValueError(f"model id must be a non-empty string without whitespace, got {model!r}")
+        note = check_model_id(model)
+        if model in chain[:i]:
+            raise ValueError(f"model {model!r} appears twice in the chain")
+        if note:
+            notes.append(note)
+    return "; ".join(notes) or None
+
+
 def check_setting(tier: Any, model: Any, known_tiers: list[str]) -> str | None:
     """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
     if not isinstance(tier, str) or not TIER_RX.fullmatch(tier) or tier not in known_tiers:
         raise ValueError(f"no agent of this layer has a tier `{tier}`; declared: {', '.join(known_tiers)}")
+    if isinstance(model, list):
+        return check_chain(model)
     return check_model_id(model)
 
 
@@ -2137,13 +2159,14 @@ def declared_tiers(ir: dict[str, Any]) -> list[str]:
     return seen or ["base", "heavy"]
 
 
-def render_settings(mapping: dict[str, str]) -> str:
+def render_settings(mapping: dict[str, Any]) -> str:
     """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
     return json.dumps({"version": 1, "models": dict(sorted(mapping.items()))}, indent=2, sort_keys=True) + "\n"
 
 
-def read_settings(layer_dir: Path) -> dict[str, str]:
-    """mirror of kit/runtime/adw_modules/models.py (ValueError instead of LayerError)"""
+def read_settings(layer_dir: Path) -> dict[str, Any]:
+    """mirror of kit/runtime/adw_modules/models.py (ValueError instead of LayerError); a tier's value is
+    a model id or a list of them (a chain of pi models)"""
     path = Path(layer_dir) / SETTINGS_FILE
     hint = "fix or remove it (al models LAYER --reset)"
     try:
@@ -2157,19 +2180,25 @@ def read_settings(layer_dir: Path) -> dict[str, str]:
     except ValueError as exc:
         raise ValueError(f"{SETTINGS_FILE}: not JSON; {hint}") from exc
     mapping = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
-        raise ValueError(f'{SETTINGS_FILE}: expected {{"version": 1, "models": {{TIER: MODEL_ID}}}}; {hint}')
+    if not isinstance(mapping, dict) or not all(
+            isinstance(k, str) and (isinstance(v, str) or (isinstance(v, list) and all(isinstance(m, str) for m in v)))
+            for k, v in mapping.items()):
+        raise ValueError(f'{SETTINGS_FILE}: expected {{"version": 1, "models": {{TIER: MODEL_ID or [MODEL_ID, …]}}}}; '
+                         f'{hint}')
     for tier, model in mapping.items():
         if not TIER_RX.fullmatch(tier):
             raise ValueError(f"{SETTINGS_FILE}: {tier!r} is not a tier name; {hint}")
         try:
-            check_model_id(model)
+            if isinstance(model, list):
+                check_chain(model)
+            else:
+                check_model_id(model)
         except ValueError as exc:
             raise ValueError(f"{SETTINGS_FILE}: {exc}; {hint}") from exc
     return dict(mapping)
 
 
-def write_settings(layer_dir: Path, mapping: dict[str, str]) -> Path:
+def write_settings(layer_dir: Path, mapping: dict[str, Any]) -> Path:
     """mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal"""
     path = Path(layer_dir) / SETTINGS_FILE
     if not mapping:
@@ -3267,6 +3296,8 @@ def start_request(layer: Layer, data: dict[str, Any]) -> tuple[dict[str, Any] | 
         return None, "models: {tier: model id}"
     models = {k: v for k, v in models.items() if v not in ("", None)}
     for tier, model_id in models.items():
+        if not isinstance(model_id, str):   # a chain is a local setting (POST /api/models), not a start option
+            return None, "models: {tier: model id}"
         try:
             check_setting(tier, model_id, catalog["tiers"])
         except ValueError as exc:
@@ -14592,7 +14623,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _set_models(self) -> None:
         """POST /api/models {"layer", "tier", "model"}, {"layer", "tier"|null, "reset": true} or
-        {"layer", "agent", "confirm": true} (the layer's agent switch, see _set_agent)."""
+        {"layer", "agent", "confirm": true} (the layer's agent switch, see _set_agent). `model` is a
+        model id or a list of them (a chain of pi models; a one-item list is stored as its id)."""
         body = self._write_guard(MAX_WRITE_BODY)
         if body is None:
             return None
@@ -14600,15 +14632,19 @@ class Handler(BaseHTTPRequestHandler):
             request = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, ValueError):
             return self._error(400, "expected a JSON object")
-        shapes = 'expected {"layer", "tier", "model"}, {"layer", "tier", "reset": true} or {"layer", "agent", "confirm": true}'
+        shapes = ('expected {"layer", "tier", "model"} ("model": ID or [ID, …]), {"layer", "tier", "reset": true} or '
+                  '{"layer", "agent", "confirm": true}')
         if not isinstance(request, dict) or not isinstance(request.get("layer"), str):
             return self._error(400, shapes)
         if "agent" in request:
             return self._set_agent(request)
         reset = request.get("reset") is True
         tier, model = request.get("tier"), request.get("model")
+        if isinstance(model, list):   # a chain: a non-empty list of ids; one id is stored as that id
+            model = (model[0] if len(model) == 1 else list(model)) if model and all(
+                isinstance(m, str) for m in model) else None
         if reset and not (tier is None or isinstance(tier, str)) or not reset and not (
-                isinstance(tier, str) and isinstance(model, str)):
+                isinstance(tier, str) and isinstance(model, (str, list))):
             return self._error(400, shapes)
         model_ = self.server.model
         with model_.lock:

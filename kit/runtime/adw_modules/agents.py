@@ -950,6 +950,28 @@ def grok_secrets() -> tuple[str, ...]:
     return tuple(sorted({v for v in found if v}, key=len, reverse=True))
 
 
+# the key names of the hosted providers a pi model chain may call; their values are redacted from a pi call's
+# error, raw.jsonl, stderr.log and output.txt (a provider's error text may echo the key)
+PI_SECRET_ENV = ("OPENROUTER_API_KEY",)
+
+
+def pi_secrets() -> tuple[str, ...]:
+    """The non-empty values of PI_SECRET_ENV in the environment; only used to redact them."""
+    return tuple(sorted({v for v in (os.environ.get(name, "") for name in PI_SECRET_ENV) if v}, key=len, reverse=True))
+
+
+def pi_refusal(raw_path: Path) -> dict[str, Any] | None:
+    """The `refusal` pi_stream put on a pi call's result event ({"reason", "until"}), or None: the call
+    was refused by pi or its provider, not failed by the task."""
+    refused = (last_result(raw_path) or {}).get("refusal")
+    return refused if isinstance(refused, dict) and isinstance(refused.get("reason"), str) else None
+
+
+def _raw_name(model: str) -> str:
+    """The file name a refused call's transcript is kept under: raw.<model>.jsonl, file-safe."""
+    return "raw." + re.sub(r"[^A-Za-z0-9._-]", "_", model) + ".jsonl"
+
+
 def _scrub(text: str, secrets: tuple[str, ...]) -> str:
     for secret in secrets:
         text = text.replace(secret, REDACTED)
@@ -1000,7 +1022,13 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     agent on its strongest tier (models.LIMIT_FALLBACK_AGENTS). A grok call, chosen or fallback, has
     no further hop: a limit or any error on it stops the step. The values of the Grok keys are
     redacted from a grok call's error, raw.jsonl, stderr.log and output.txt before anything is
-    recorded.
+    recorded, and so are those of PI_SECRET_ENV from a pi call's.
+
+    A pi call whose tier has a model chain (models.chain_of) that pi or its provider refused (the
+    `refusal` pi_stream puts on the result: a 429, 402, 5xx, 401/403, an unreachable provider or a
+    local server that did not come up) is retried once on the next model of the chain
+    (models.next_in_chain), recorded as the Claude hop is; a known reset is remembered. It never hops
+    on a task failure, and a refusal on the chain's last model stops the step.
 
     A Claude Code call whose final result names a transient API error (TRANSIENT_API_ERRORS: a lost
     connection) is retried, at most TRANSIENT_RETRIES times, after a pause (TRANSIENT_BACKOFF, or
@@ -1091,9 +1119,9 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         result = _call_agent(layer, state, agent, kind, step_name, command, prompt, args, choice, env_stack,
                              raw_path, directory, cap, bash_limit=limit, resume=session)
     except BaseException as exc:
-        error, secrets = str(exc), ()
-        if route.on_grok:
-            secrets = grok_secrets()
+        error = str(exc)
+        secrets = (grok_secrets() if route.on_grok else ()) + (pi_secrets() if kind == "pi" else ())
+        if secrets:
             _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
             error = _scrub(error, secrets)
         totals = transcript_totals(raw_path)
@@ -1128,6 +1156,22 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
                                       tier_from, args, directory, fallback=fallback,
                                       retry={"n": retries + 1, "session": again})
+            refused_by = pi_refusal(raw_path) if kind == "pi" else None
+            if refused_by:
+                # pi or its provider refused the call (not the task failing): retry it once on the next
+                # model of the tier's chain; a reset time the provider named is remembered
+                if refused_by.get("until") and not state.dry_run:
+                    usage.remember(layer.layer_dir, choice.model, str(refused_by["until"]), refused_by["reason"],
+                                   state.adw_id, step_name)
+                hop = models.next_in_chain(route, model_set, refused_by["reason"], state.overrides)
+                if hop:
+                    budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                    try:
+                        raw_path.replace(raw_path.with_name(_raw_name(choice.model)))  # keep the refused transcript
+                    except OSError:
+                        pass  # the transcript is gone or cannot be moved; the retry writes its own
+                    return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
+                                      tier_from, args, directory, fallback=hop)
             hop = models.after_limit(layer, route, limit, state.overrides) if limit else None
             if limit and not hop:
                 # the grok hop is refused under a cost limit (grok reports no cost): the step stops at
@@ -1148,7 +1192,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     usage.remember(layer.layer_dir, choice.model, str(hit["resets_at"]), limit, state.adw_id,
                                    step_name)
                 try:
-                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                    raw_path.replace(raw_path.with_name(_raw_name(choice.model)))  # keep the refused transcript
                 except OSError:
                     pass  # the transcript is gone or cannot be moved; the retry writes its own
                 return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
@@ -1168,8 +1212,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         if type(exc) is StepFailed and error != str(exc):   # a RunStopped keeps its type
             raise StepFailed(exc.step, _scrub(exc.reason, secrets)) from None
         raise
-    if route.on_grok:
-        secrets = grok_secrets()
+    secrets = (grok_secrets() if route.on_grok else ()) + (pi_secrets() if kind == "pi" else ())
+    if secrets:
         _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
         result = _scrub(result, secrets)
     totals = transcript_totals(raw_path)

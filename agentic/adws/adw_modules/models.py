@@ -28,6 +28,14 @@ built-in agent that runs the `pi` CLI on PI_TIERS, a local Qwen4 by default), on
 `route` decides, per call, the agent, its kind, the tier and the model; `after_limit`
 is the later hop of the same resolver: what a call refused at a usage limit is retried on, or nothing.
 
+A tier's model may be a chain: an ordered list of two or more pi model ids (`heavy=a/x,b/y,c/z` in
+--model, AL_MODELS and `al models --set`; a JSON list in the local setting). The run's `models[tier]`
+is the chain's head, and `chains[tier]` the whole list (only for chained tiers). A chain applies to pi
+calls only (check_overrides refuses it on a workflow whose agent does not run on pi): the head is the
+route, a model with a remembered limit is skipped, and a call pi or its provider refuses (pi_stream's
+`refusal`) is retried once on the next model (`next_in_chain`), never looping back. It sits beside the
+unchanged Claude fallback (FALLBACK_MODELS / LIMIT_FALLBACK_AGENTS). AL_PI_MODEL turns chains off.
+
 A layer compiled before tiers existed has `modelBase` / `modelHeavy` on its agents; those are read
 as the tiers base and heavy. The mock agent (and an agent with no model information) accepts every
 tier and has no model id.
@@ -74,6 +82,8 @@ MODEL_ID_RX = re.compile(r"^[^\s\x00-\x1f\x7f]{1,200}$")   # non-empty, no white
 # Opus 5.5 floor holds for every route and for FALLBACK_MODELS. The only exception is
 # LIMIT_FALLBACK_AGENTS, reached only after an Opus 5.5 call was refused at a limit (the project
 # owner's decision).
+# A pi call has its own fallback instead: the tier's model chain (`chains`, see chain_of / next_in_chain),
+# which this table and LIMIT_FALLBACK_AGENTS do not touch.
 FALLBACK_MODELS = {"claude-fable-5-2": "claude-opus-5-5"}
 # A call routed to a key model that is refused at a limit is retried once on the layer's declared
 # agent with that id, on that agent's strongest tier (strongest_tier); never selected by normal routing.
@@ -117,17 +127,37 @@ def declared_tiers(layer: Any) -> list[str]:
     return seen or ["base", "heavy"]
 
 
-def parse_models(text: str, where: str) -> dict[str, str]:
-    """"heavy=claude-x,base=claude-y" -> {"heavy": "claude-x", "base": "claude-y"}."""
-    out: dict[str, str] = {}
+def parse_models(text: str, where: str) -> dict[str, str | list[str]]:
+    """"heavy=claude-x,base=claude-y" -> {"heavy": "claude-x", "base": "claude-y"}. An item without `=`
+    continues the previous tier's chain: "heavy=a/x,b/y,base=c" -> {"heavy": ["a/x", "b/y"], "base": "c"}."""
+    chains: dict[str, list[str]] = {}
+    last = ""
     for item in (part.strip() for part in text.split(",")):
         if not item:
             continue
         tier, sep, model = item.partition("=")
+        if not sep:
+            if not last:
+                raise ValueError(f"{where}: expected TIER=MODEL_ID (e.g. heavy=claude-fable-5-2), got {item!r}")
+            chains[last].append(item)
+            continue
         tier, model = tier.strip(), model.strip()
-        if not sep or not TIER_RX.match(tier) or not model:
+        if not TIER_RX.match(tier) or not model:
             raise ValueError(f"{where}: expected TIER=MODEL_ID (e.g. heavy=claude-fable-5-2), got {item!r}")
-        out[tier] = model
+        chains[tier], last = [model], tier
+    out: dict[str, str | list[str]] = {}
+    for tier, chain in chains.items():
+        if len(chain) == 1:
+            out[tier] = chain[0]
+            continue
+        for i, model in enumerate(chain):
+            try:
+                check_model_id(model)
+            except ValueError as exc:
+                raise ValueError(f"{where}: {exc}") from None
+            if model in chain[:i]:
+                raise ValueError(f"{where}: model {model!r} appears twice in the chain of tier {tier}")
+        out[tier] = chain
     return out
 
 
@@ -140,20 +170,42 @@ def check_model_id(model: str) -> str | None:
     return None
 
 
-def check_setting(tier: str, model: str, known_tiers: list[str]) -> str | None:
-    """A local setting TIER=MODEL: the tier must be declared by an agent of the layer."""
+def check_chain(chain: Any) -> str | None:
+    """A model chain: a list of two or more distinct model ids. Raises ValueError otherwise; returns
+    the notes of check_model_id for the ids al does not know, or None."""
+    if not isinstance(chain, list) or len(chain) < 2:
+        raise ValueError(f"a model chain needs at least two model ids, got {chain!r}")
+    notes = []
+    for i, model in enumerate(chain):
+        if not isinstance(model, str):
+            raise ValueError(f"model id must be a non-empty string without whitespace, got {model!r}")
+        note = check_model_id(model)
+        if model in chain[:i]:
+            raise ValueError(f"model {model!r} appears twice in the chain")
+        if note:
+            notes.append(note)
+    return "; ".join(notes) or None
+
+
+def check_setting(tier: str, model: str | list[str], known_tiers: list[str]) -> str | None:
+    """A local setting TIER=MODEL (or TIER=[MODEL, …], a chain): the tier must be declared by an agent
+    of the layer."""
     if not isinstance(tier, str) or not TIER_RX.fullmatch(tier) or tier not in known_tiers:
         raise ValueError(f"no agent of this layer has a tier `{tier}`; declared: {', '.join(known_tiers)}")
+    if isinstance(model, list):
+        return check_chain(model)
     return check_model_id(model)
 
 
-def render_settings(mapping: Mapping[str, str]) -> str:
-    """The one format of agents/settings/models.json (the dashboard writes it byte for byte alike)."""
+def render_settings(mapping: Mapping[str, str | list[str]]) -> str:
+    """The one format of agents/settings/models.json (the dashboard writes it byte for byte alike). A
+    tier's value is a model id, or a list of them (a chain of pi models); a file without a list is
+    byte for byte what it was before chains."""
     return json.dumps({"version": 1, "models": dict(sorted(mapping.items()))}, indent=2, sort_keys=True) + "\n"
 
 
-def read_settings(layer_dir: Path) -> dict[str, str]:
-    """The layer's local setting, {tier: model id}; {} when there is none."""
+def read_settings(layer_dir: Path) -> dict[str, str | list[str]]:
+    """The layer's local setting, {tier: model id or [model id, …]}; {} when there is none."""
     path = Path(layer_dir) / SETTINGS_FILE
     try:
         text = path.read_text(encoding="utf-8")
@@ -166,21 +218,27 @@ def read_settings(layer_dir: Path) -> dict[str, str]:
     except json.JSONDecodeError as exc:
         raise LayerError(f"{path}: not JSON ({exc.msg}); fix or remove it (al models LAYER --reset)") from exc
     mapping = data.get("models") if isinstance(data, dict) else None
-    if not isinstance(mapping, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in mapping.items()):
-        raise LayerError(f'{path}: expected {{"version": 1, "models": {{TIER: MODEL_ID}}}}; '
+    if not isinstance(mapping, dict) or not all(
+            isinstance(k, str) and (isinstance(v, str) or (isinstance(v, list) and all(isinstance(m, str) for m in v)))
+            for k, v in mapping.items()):
+        raise LayerError(f'{path}: expected {{"version": 1, "models": {{TIER: MODEL_ID or [MODEL_ID, …]}}}}; '
                          "fix or remove it (al models LAYER --reset)")
     for tier, model in mapping.items():
         try:
             if not TIER_RX.fullmatch(tier):
                 raise ValueError(f"{tier!r} is not a tier name")
-            check_model_id(model)
+            if isinstance(model, list):
+                check_chain(model)
+            else:
+                check_model_id(model)
         except ValueError as exc:
             raise LayerError(f"{path}: {exc}; fix or remove it (al models LAYER --reset)") from exc
     return dict(mapping)
 
 
-def write_settings(layer_dir: Path, mapping: Mapping[str, str]) -> Path:
-    """Write the local setting atomically; an empty mapping removes the file."""
+def write_settings(layer_dir: Path, mapping: Mapping[str, str | list[str]]) -> Path:
+    """Write the local setting atomically ({tier: model id or [model id, …]}); an empty mapping removes
+    the file."""
     path = Path(layer_dir) / SETTINGS_FILE
     if not mapping:
         path.unlink(missing_ok=True)
@@ -253,7 +311,7 @@ def is_grok_model(model: Any) -> bool:
     return isinstance(model, str) and model.startswith("grok-")
 
 
-def local_settings(layer: Any) -> tuple[dict[str, str], list[str]]:
+def local_settings(layer: Any) -> tuple[dict[str, str | list[str]], list[str]]:
     """The local setting's entries for tiers the layer declares, and notes about the ignored others."""
     known = declared_tiers(layer)
     settings, notes = {}, []
@@ -275,12 +333,27 @@ def parse_cost(text: str, where: str) -> float:
     return value
 
 
+def put(over: dict[str, Any], tier: str, value: str | list[str], source: str) -> None:
+    """Set tier's model in the overrides `over`: a list of two or more ids is a chain (its head in
+    `models`, the whole list in `chains`); anything else is one id and drops an earlier chain."""
+    over.setdefault("models", {})
+    over.setdefault("models_from", {})
+    if isinstance(value, list) and len(value) >= 2:
+        over["models"][tier] = str(value[0])
+        over.setdefault("chains", {})[tier] = [str(m) for m in value]
+    else:
+        over["models"][tier] = str(value[0] if isinstance(value, list) else value)
+        (over.get("chains") or {}).pop(tier, None)
+    over["models_from"][tier] = source
+
+
 def overrides(model_set: str | None, models: list[str] | None, max_cost: str | None,
-              environ: Mapping[str, str] | None = None, settings: Mapping[str, str] | None = None,
+              environ: Mapping[str, str] | None = None, settings: Mapping[str, str | list[str]] | None = None,
               agent: str | None = None, agent_setting: str = "") -> dict[str, Any]:
     """The run's overrides from command-line flags and environment variables (flags win), on top of
     the layer's local setting (`settings`, see local_settings). `models` is the tier remap and
-    `models_from` names the source of each of its entries. `agent` (--agent) > AL_AGENT >
+    `models_from` names the source of each of its entries; `chains` holds the model chain of each
+    chained tier (absent when there is none). `agent` (--agent) > AL_AGENT >
     `agent_setting` (read_agent) chooses the agent CLI of claude-code agents; without one the
     result has no `agent` key. Raises ValueError with a message for the person who typed it."""
     environ = os.environ if environ is None else environ
@@ -294,22 +367,23 @@ def overrides(model_set: str | None, models: list[str] | None, max_cost: str | N
     if tier and not TIER_RX.match(tier):
         raise ValueError(f"{result['from']['tier']}: {tier!r} is not a tier name (lowercase letters, digits, dashes)")
     result["tier"] = tier
-    remap = {str(k): str(v) for k, v in (settings or {}).items()}
-    models_from = {k: "local setting" for k in remap}
+    for k, v in (settings or {}).items():
+        put(result, str(k), v, "local setting")
     environment_models = parse_models(environ.get(ENV_MODELS, ""), ENV_MODELS)
     if environment_models:
         result["from"]["models"] = ENV_MODELS
-        remap.update(environment_models)
-        models_from.update({k: ENV_MODELS for k in environment_models})
-    flagged = {}
+        for k, v in environment_models.items():
+            put(result, k, v, ENV_MODELS)
+    flagged: dict[str, str | list[str]] = {}
     for item in models or []:
         flagged.update(parse_models(item, "--model"))
     if flagged:
         given = {**environment_models, **flagged}
         result["from"]["models"] = "--model" if len(flagged) == len(given) else f"--model and {ENV_MODELS}"
-        remap.update(flagged)
-        models_from.update({k: "--model" for k in flagged})
-    result["models"], result["models_from"] = remap, models_from
+        for k, v in flagged.items():
+            put(result, k, v, "--model")
+    if not result.get("chains"):
+        result.pop("chains", None)
     if max_cost:
         result["max_cost"], result["from"]["max_cost"] = parse_cost(max_cost, "--max-cost"), "--max-cost"
     elif environ.get(ENV_MAX_COST, "").strip():
@@ -327,7 +401,8 @@ def overrides(model_set: str | None, models: list[str] | None, max_cost: str | N
 
 
 def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any]) -> None:
-    """A forced tier must exist on every agent the workflow uses; a remapped tier on at least one; the
+    """A forced tier must exist on every agent the workflow uses; a remapped tier on at least one; a
+    model chain only on pi model ids and only when every agent of the workflow with that tier runs on pi; the
     grok switch is refused under any cost limit, since grok reports no cost to count against it; a per-run
     switch (--agent / AL_AGENT) to grok or pi is refused when the workflow's agent runs inside its podman
     environment and the sandbox image's recipe (env/Containerfile) does not install that CLI."""
@@ -344,6 +419,23 @@ def check_overrides(layer: Any, adw: Mapping[str, Any], over: Mapping[str, Any])
         if name not in known:
             raise LayerError(f"{over.get('from', {}).get('models', '--model')}: no agent of this layer has a tier "
                              f"`{name}`; declared: {', '.join(known)}")
+    for name, chain in (over.get("chains") or {}).items():
+        source = (over.get("models_from") or {}).get(name) or "--model"
+        given = f"{source} {name}={','.join(chain)}"
+        for model in chain:
+            if not is_pi_model(model):
+                raise LayerError(f"{given}: `{model}` is not a pi provider/model id; a model chain is for the pi agent")
+        for agent_id in agents_used(layer, adw):
+            agent = layer.option("agents", agent_id)
+            kind = str(agent.get("kind") or "")
+            if kind == "mock" or not has_tier(agent, name):
+                continue
+            effective = PI_AGENT if kind == "claude-code" and over.get("agent") == PI_AGENT else kind
+            if effective != "pi":
+                raise LayerError(f"{given}: a model chain falls back only on the pi agent, and agent `{agent_id}` "
+                                 f"(used by ADW `{adw.get('name')}`) runs on {effective}; give tier `{name}` a "
+                                 "single model id, or run on pi (--agent pi, AL_AGENT=pi or the dashboard's Models "
+                                 "panel)")
     if over.get("agent") == GROK_AGENT:
         from . import budget   # here, not at the top: budget → usage → models
         if budget.any_limit(budget.limits(layer, over)):
@@ -432,7 +524,7 @@ def resolve_tiers(layer: Any, agent_id: str, over: Mapping[str, Any]) -> dict[st
     except LayerError:
         return {}
     remap, sources = over.get("models") or {}, over.get("models_from") or {}
-    out: dict[str, dict[str, str]] = {}
+    out: dict[str, dict[str, Any]] = {}
     switched = over.get("agent") if str(agent.get("kind") or "") == "claude-code" else None
     if switched in (GROK_AGENT, PI_AGENT):
         # the run's agent switch sends this agent's calls to grok or pi: record the models they use
@@ -441,15 +533,38 @@ def resolve_tiers(layer: Any, agent_id: str, over: Mapping[str, Any]) -> dict[st
         for tier in (agent_tiers(agent) or {}):
             pick = (grok_choice(target, tier, "request", over) if switched == GROK_AGENT
                     else pi_choice(target, tier, "request", over))
-            out[tier] = {"model": pick.model, "source": source}
+            out[tier] = _with_chain({"model": pick.model, "source": source}, over, tier)
         return out
     for tier, spec in (agent_tiers(agent) or {}).items():
         if tier in remap:
-            out[tier] = {"model": str(remap[tier]), "source": str(sources.get(tier) or "--model")}
+            out[tier] = _with_chain({"model": str(remap[tier]), "source": str(sources.get(tier) or "--model")},
+                                    over, tier)
         else:
             default = BUILTIN_TIERS.get(str(agent.get("kind") or ""), {}).get(tier)
             out[tier] = {"model": spec["model"], "source": "built-in default" if spec["model"] == default else "layer"}
     return out
+
+
+def _with_chain(row: dict[str, Any], over: Mapping[str, Any], tier: str) -> dict[str, Any]:
+    """A resolve_tiers row, with `chain` when the row's model is the head of the tier's model chain."""
+    chain = chain_of(over, tier)
+    if chain and row["model"] == chain[0]:
+        row["chain"] = list(chain)
+    return row
+
+
+def chain_of(over: Mapping[str, Any] | None, tier: str) -> list[str]:
+    """The model chain of `tier` in the overrides, or []; [] too when AL_PI_MODEL overrides every tier."""
+    if os.environ.get(PI_ENV_MODEL):
+        return []
+    return list(((over or {}).get("chains") or {}).get(tier) or [])
+
+
+def render_models(over: Mapping[str, Any]) -> str:
+    """The remap as TIER=ID text, a chain as TIER=ID,ID,…; parse_models reads it back."""
+    chains = over.get("chains") or {}
+    return ",".join(f"{tier}={','.join(chains[tier]) if tier in chains else model}"
+                    for tier, model in (over.get("models") or {}).items())
 
 
 def has_tier(agent: Mapping[str, Any], tier: str) -> bool:
@@ -465,7 +580,7 @@ def environment(over: Mapping[str, Any]) -> dict[str, str]:
     if over.get("tier"):
         env[ENV_TIER] = str(over["tier"])
     if over.get("models"):
-        env[ENV_MODELS] = ",".join(f"{k}={v}" for k, v in over["models"].items())
+        env[ENV_MODELS] = render_models(over)
     if over.get("max_cost"):
         env[ENV_MAX_COST] = str(over["max_cost"])
     if over.get("agent"):
@@ -600,10 +715,14 @@ def route(layer: Any, declared: dict[str, Any], tier: str, tier_from: str, over:
                      str(((over or {}).get("from") or {}).get("agent") or "local setting"), None)
     if declared.get("kind") == "claude-code" and (over or {}).get("agent") == PI_AGENT:
         target = pi_agent(layer, declared)
-        return Route(target, str(target["kind"]), pi_choice(target, tier, tier_from, over),
-                     str(((over or {}).get("from") or {}).get("agent") or "local setting"), None)
+        choice, hop = _on_chain(pi_choice(target, tier, tier_from, over), over, tier, fallback, remembered)
+        return Route(target, str(target["kind"]), choice,
+                     str(((over or {}).get("from") or {}).get("agent") or "local setting"), hop)
     choice = choose(declared, tier, tier_from, over)
     kind = str(declared["kind"])
+    if kind == "pi":
+        choice, hop = _on_chain(choice, over, tier, fallback, remembered)
+        return Route(declared, kind, choice, "", hop)
     if fallback is None and kind == "claude-code" and choice.model in FALLBACK_MODELS and remembered is not None:
         held = remembered(choice.model)
         if held is not None:
@@ -612,6 +731,47 @@ def route(layer: Any, declared: dict[str, Any], tier: str, tier_from: str, over:
     if fallback:
         choice = dataclasses.replace(choice, model=fallback["to"], model_from=MODEL_FROM_FALLBACK)
     return Route(declared, kind, choice, "", fallback)
+
+
+def _on_chain(choice: Choice, over: Mapping[str, Any] | None, tier: str, fallback: dict[str, Any] | None,
+              remembered: Any) -> tuple[Choice, dict[str, Any] | None]:
+    """The chain step of a pi call: a retry (`fallback`, from next_in_chain) runs on its `to`; else a
+    head with a remembered limit is skipped to the first model of the chain without one (the last when
+    every one is held). A call whose model is not the head of its tier's chain is left as it is."""
+    asked = str((over or {}).get("tier") or tier)
+    chain = chain_of(over, asked)
+    if fallback:
+        if chain and fallback.get("to") in chain:
+            return dataclasses.replace(choice, model=str(fallback["to"]), model_from=MODEL_FROM_FALLBACK), fallback
+        return choice, None
+    if not chain or choice.model != chain[0] or remembered is None:
+        return choice, None
+    first = remembered(chain[0])
+    if first is None:
+        return choice, None
+    to = chain[-1]
+    for model in chain[1:-1]:
+        if remembered(model) is None:
+            to = model
+            break
+    hop = {"from": chain[0], "to": to, "reason": str(first.get("reason") or ""), "until": str(first.get("until") or "")}
+    return dataclasses.replace(choice, model=to, model_from=MODEL_FROM_FALLBACK), hop
+
+
+def next_in_chain(routed: Route, tier: str, reason: str, over: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """The pi counterpart of after_limit: the next model of the tier's chain after the one a refused
+    pi call ran on, or None (not pi, no chain, or the last model). The index only grows and a chain
+    has no duplicates, so a call walks its chain at most once."""
+    if routed.kind != "pi":
+        return None
+    chain = chain_of(over, str((over or {}).get("tier") or tier))
+    model = routed.choice.model
+    if model not in chain:
+        return None
+    i = chain.index(model)
+    if i + 1 >= len(chain):
+        return None
+    return {"from": model, "to": chain[i + 1], "reason": reason}
 
 
 def after_limit(layer: Any, routed: Route, reason: str, over: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
