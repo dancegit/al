@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -240,3 +241,90 @@ def test_next_in_chain_never_loops():
     assert models.next_in_chain(routed(M2), "heavy", "limit:rate", over) is None
     assert models.next_in_chain(routed(M1, "claude-code"), "heavy", "limit:rate", over) is None
     assert models.next_in_chain(routed("other/x"), "heavy", "limit:rate", over) is None
+
+
+# ------------------------------------------------------------------------------------ reset times that do not fit
+
+@pytest.mark.parametrize("text, until", [
+    ("x-ratelimit-reset: 1795096800", WEEKLY_ISO),
+    ("x-ratelimit-reset: 999999999999", "2001-09-09T01:46:39.999000+00:00"),
+    ("x-ratelimit-reset: 1795096800000", WEEKLY_ISO),
+    ("x-ratelimit-reset: -1795096800", None), ("retry-after: -5", None),
+    ("x-ratelimit-reset: abcdefghijkl", None), ("retry-after: soon", None), ("", None)])
+def test_reset_until_never_raises(text, until):
+    assert pi_stream.reset_until(text) == until
+
+
+def test_a_retry_after_http_date_is_remembered_as_its_time():
+    assert pi_stream.reset_until("Retry-After: Thu, 19 Nov 2026 14:00:00 GMT") == WEEKLY_ISO
+    assert pi_stream.reset_until("Retry-After: Thu, 32 Foo 2026 14:00:00 GMT") is None
+
+
+def test_a_12_digit_reset_ends_with_a_refusal_result():
+    t = pi_stream.Translator()
+    list(t.feed({"type": "message_end", "message": {"role": "assistant", "content": [],
+                                                    "errorMessage": "rate limited, x-ratelimit-reset: 999999999999"}}))
+    result = t.result(1)
+    assert result["type"] == "result" and result["is_error"] is True
+    assert result["refusal"] == {"reason": "limit:rate", "until": "2001-09-09T01:46:39.999000+00:00"}
+
+
+def test_a_12_digit_reset_still_moves_along_the_chain(make_layer, fake_pi, monkeypatch):
+    layer_dir = _layer(make_layer, agents=[CLAUDE], steps_=STEPS)
+    monkeypatch.setenv("FAKE_PI_RESET_MS", "999999999999")
+    fake_pi({M1: "429", M2: "ok"})
+    assert _run(layer_dir, f"{M1},{M2}") == 0
+    data = _state(layer_dir)
+    assert fake_pi.called() == [M1, M2]
+    assert _record(data)["ranOnFallback"] == {"from": M1, "to": M2, "reason": "limit:rate"}
+
+
+# ------------------------------------------------------------------------------------ a retry skips held models
+
+def _hold(layer_dir: Path, clock, *held: str) -> None:
+    until = dt.datetime.fromtimestamp(clock.t + 3600, dt.timezone.utc).isoformat()
+    for model in held:
+        usage.remember(layer_dir, model, until, "limit:rate", "older", "plan")
+
+
+def test_a_retry_skips_a_model_remembered_as_limited(make_layer, fake_pi, clock):
+    layer_dir = _layer(make_layer, agents=[CLAUDE], steps_=STEPS)
+    _hold(layer_dir, clock, M2)
+    fake_pi({M1: "429", M2: "ok", M3: "ok"})
+    assert _run(layer_dir, f"{M1},{M2},{M3}") == 0
+    data = _state(layer_dir)
+    assert fake_pi.called() == [M1, M3] and _calls(data) == [M1, M3]
+    (seen,) = _fallbacks(layer_dir)
+    assert (seen["from"], seen["to"]) == (M1, M3)
+    assert _record(data)["ranOnFallback"] == {"from": M1, "to": M3, "reason": "limit:rate"}
+
+
+def test_a_retry_with_every_remaining_model_limited_fails_the_step(make_layer, fake_pi, clock):
+    layer_dir = _layer(make_layer, agents=[CLAUDE], steps_=STEPS)
+    _hold(layer_dir, clock, M2, M3)
+    fake_pi({M1: "429", M2: "ok", M3: "ok"})
+    assert _run(layer_dir, f"{M1},{M2},{M3}") == 1
+    data = _state(layer_dir)
+    assert data["status"] == "failed"
+    assert fake_pi.called() == [M1]
+    assert not _fallbacks(layer_dir)
+    record = _record(data)
+    assert "ranOnFallback" not in record
+    assert _run(layer_dir, M1, "5ab5c003") == 1
+    alone = _record(_state(layer_dir, "5ab5c003"))
+
+    def same(detail: str, adw_id: str) -> str:   # the run's id and duration are its own
+        return re.sub(r'"duration_ms": \d+', '"duration_ms": 0', detail.replace(adw_id, "ADW"))
+    assert same(record["detail"], ADW_ID) == same(alone["detail"], "5ab5c003")
+    assert record["status"] == alone["status"] == "failed"
+
+
+def test_next_in_chain_skips_remembered_models():
+    over = {"models": {"heavy": M1}, "chains": {"heavy": [M1, M2, M3]}, "models_from": {"heavy": "--model"}}
+    routed = models.Route({"id": "pi", "kind": "pi"}, "pi",
+                          models.Choice("heavy", "command", M1, "override", "default"), "", None)
+    assert models.next_in_chain(routed, "heavy", "limit:rate", over,
+                                remembered=lambda m: {"until": "x"} if m == M2 else None)["to"] == M3
+    assert models.next_in_chain(routed, "heavy", "limit:rate", over,
+                                remembered=lambda m: {"until": "x"} if m in (M2, M3) else None) is None
+    assert models.next_in_chain(routed, "heavy", "limit:rate", over, remembered=None)["to"] == M2

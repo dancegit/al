@@ -1054,7 +1054,7 @@
         "typecheck",
         "test"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "merge",
       "status": "stable"
     }

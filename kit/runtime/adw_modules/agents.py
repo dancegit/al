@@ -1027,8 +1027,9 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     A pi call whose tier has a model chain (models.chain_of) that pi or its provider refused (the
     `refusal` pi_stream puts on the result: a 429, 402, 5xx, 401/403, an unreachable provider or a
     local server that did not come up) is retried once on the next model of the chain
-    (models.next_in_chain), recorded as the Claude hop is; a known reset is remembered. It never hops
-    on a task failure, and a refusal on the chain's last model stops the step.
+    (models.next_in_chain), recorded as the Claude hop is; a known reset is remembered. The retry
+    skips models remembered as limited; when every remaining model is, the step stops as on the last
+    model. It never hops on a task failure, and a refusal on the chain's last model stops the step.
 
     A Claude Code call whose final result names a transient API error (TRANSIENT_API_ERRORS: a lost
     connection) is retried, at most TRANSIENT_RETRIES times, after a pause (TRANSIENT_BACKOFF, or
@@ -1163,7 +1164,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                 if refused_by.get("until") and not state.dry_run:
                     usage.remember(layer.layer_dir, choice.model, str(refused_by["until"]), refused_by["reason"],
                                    state.adw_id, step_name)
-                hop = models.next_in_chain(route, model_set, refused_by["reason"], state.overrides)
+                hop = models.next_in_chain(route, model_set, refused_by["reason"], state.overrides,
+                                           remembered=lambda model: usage.remembered(layer.layer_dir, model))
                 if hop:
                     budget.add_cost(state, agent, totals.get("cost"), found["billing"])
                     try:
