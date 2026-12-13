@@ -915,7 +915,7 @@
       "id": "agent",
       "kind": "agent",
       "maxRetries": 3,
-      "reviewers": 1,
+      "reviewers": 2,
       "status": "stable"
     }
   ],

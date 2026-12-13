@@ -879,7 +879,7 @@
         "build",
         "test"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "pr",
       "status": "stable"
     }
