@@ -583,6 +583,9 @@ def not_eligible(layer: Any, state: Any, adw: dict[str, Any], item: dict[str, An
     if (state.usage or {}).get("stopped") and not usage.on_fallback(state.usage, state.steps):
         # a stop on a model with a fallback (Fable) is resumed on the fallback (Opus 5.5)
         return "a subscription usage limit stopped the run (a person's decision)"
+    from . import assign   # lazily: assign imports decide at its top
+    if assign._stopped_by_person({"steps": state.steps, "ship": state.ship}, state.status):
+        return "a person stopped the run: it stays with a person"
     if state.status == "running" and _alive(state):
         return RUNNING
     return ""

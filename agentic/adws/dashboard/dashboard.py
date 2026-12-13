@@ -7754,10 +7754,13 @@ class Model:
         why = (f"generated before `al assign`: run `al gen {layer.name}`" if not available
                else not_writable if not writable else "" if status["enabled"] else status["why"])
         loop = self.assign_auto_loop()
-        if loop == "on" and on:                               # the switch acts only while the stand-in's mode is auto
-            mode = str(self.standin_view(layer).get("mode") or "off")
+        if loop == "on" and on:                 # the switch acts only while the stand-in's mode is auto and not paused
+            standin = self.standin_view(layer)
+            mode = str(standin.get("mode") or "off")
             if mode != "auto":
                 loop = f"off: the stand-in's mode is {mode}, not auto"
+            elif standin.get("paused"):
+                loop = "off: the stand-in is paused"
         with self.lock:
             log = [dict(entry) for entry in self.assign_auto_log.get(layer.key, [])]
         return {"available": available, "on": on, "writable": bool(available and writable and status["enabled"]),
@@ -7780,12 +7783,14 @@ class Model:
 
     def assign_auto_items(self, layer: Layer) -> list[dict[str, Any]]:
         """The runs the Automatic switch gives to an agent, oldest stop first; none while it is off,
-        its setting is broken, the layer has no adws/assign.py or the stand-in's mode is not auto.
+        its setting is broken, the layer has no adws/assign.py, or the stand-in's mode is not auto, or it
+        is paused.
         There is no "since": the runs that wait already are taken like the ones that stop later."""
         view = self.assign_auto_view(layer)
         if not view["available"] or not view["on"] or view["error"]:
             return []
-        if self.standin_view(layer).get("mode") != "auto":    # read at each look; the view follows the setting file
+        standin = self.standin_view(layer)                   # read at each look; the view follows the setting file
+        if standin.get("mode") != "auto" or standin.get("paused"):
             return []
         with self.lock:
             rows = [self._decorated(s) for s in self.summaries.values() if s["layer"] == layer.key]

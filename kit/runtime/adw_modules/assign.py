@@ -14,6 +14,7 @@ function that says what an agent would do about it; `al assign LAYER RUN` (the l
                                                              then the review; no code changes
     something only a person may decide          person       nothing; the plan names the decision, and
                                                              `approve` records the person's approval of that item
+    a person stopped it (the stand-in asks)     person       nothing; a person resumes it
     a check still failing after its retries     check        --resume from that check, on the heavy tier
     a login failure, a time limit, a process    resume       --resume from the step that stopped, unchanged
     that died, a waiting step
@@ -44,7 +45,8 @@ Limits: a run is given to an agent MAX_CLICKS times, counting every attempt (cli
 every run it replaces (a request that was started again is a new run; the stand-in does not start
 it a second time). A run
 that stopped twice for the same reason stays with the person. The stand-in (`--by decider`) starts
-nothing unless its mode (decide.mode_for, read at the call) is `auto`.
+nothing unless its mode (decide.mode_for, read at the call) is `auto`, nor while the stand-in is
+paused (decide.read_setting).
 
 Refusals are classified (REASONS) and printed as `assign:<reason>: <words>`.
 
@@ -86,6 +88,7 @@ MAX_WHO = 80
 SCRIPT = Path("adws") / "assign.py"
 REFUSED_EXIT = 3
 RESUME_LOG = "resume.log"
+PERSON_STOP = "stopped by a person"     # runner.STOPPED: runner imports assign, so the words are repeated here
 PERSON_MARKERS = re.compile(r"REQUIRES HUMAN|needs? a (person|human)|a person (must|decides|approves)|"
                             r"protected (path|file)|credential|secret|password|api key|vocabular|layer change", re.I)
 PROOF_ONLY = re.compile(r"proof|screenshot|recording|video|artefact|evidence|not collected", re.I)
@@ -195,6 +198,19 @@ def _stopped_step(state: Mapping[str, Any], status: str) -> dict[str, Any]:
         kind = "review" if integrate._rejected(state) else "ship"
         return next((step for step in steps if step.get("kind") == kind), {})
     return {}
+
+
+def _stopped_by_person(state: Mapping[str, Any], status: str) -> bool:
+    """A failed run whose failed step a person stopped (launch.stop, the dashboard's Stop): the step's
+    detail says so, or the hand-off reasons name that step's stop (a stop a step swallowed)."""
+    if status != "failed":
+        return False
+    step = _stopped_step(state, status)
+    if _detail(step).startswith(PERSON_STOP):
+        return True
+    name = str(step.get("name") or "")
+    wanted = f"run-stopped:{name}: {PERSON_STOP}"
+    return bool(name) and any(str(reason) == wanted for reason in _ship(state).get("reasons") or [])
 
 
 def _status(layer: Any, state: Mapping[str, Any]) -> str:
@@ -557,13 +573,15 @@ def _blocker_lines(blockers: list[dict[str, Any]]) -> list[str]:
     return [f"   - {first_line(item.get('description'))[:200]}" for item in blockers]
 
 
-def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool = True) -> dict[str, Any]:
+def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool = True,
+         by: str = "") -> dict[str, Any]:
     """What giving `run` (an id or a branch) to an agent would do; nothing is started or written
     beyond settling the outcome of an attempt that ended. See the module docstring for the table.
     The decision ids in `assume` are treated as approved, also for a decision found only on the way
     (a protected path the integration would refuse); nothing is written for them (approvable.py asks
     this way what starts after an approval). With `settle=False` the outcome of an attempt that ended
-    is not written either: the call only reads.
+    is not written either: the call only reads. `by` is the asker; for `decider` a run a person
+    stopped plans `person`.
 
     Keys: run, asked, title, status, stop, kind, summary, steps, moved, decisions, blockers, found,
     commands, integrate, source, from_step, tier, attempts, clicks, left, same_reason, blocked
@@ -792,6 +810,13 @@ def plan(layer: Any, run: str, *, note: str = "", assume: Any = (), settle: bool
     declared = _declared(layer, str(state.get("adw") or ""))
     can_resume = worktree is not None and declared and bool(step)
     key = stopped["key"]
+    if by == "decider" and _stopped_by_person(state, stopped["status"]):
+        return done("person", "stopped by a person: it stays with a person",
+                    [f"run {run_id} was stopped by a person: the stand-in does not undo a person's stop; "
+                     f"a person resumes it with `al assign LAYER {run_id}`, the dashboard's Give to an agent or "
+                     "`dispatch --resume`"],
+                    "needs-a-person",
+                    f"run {run_id} was stopped by a person: it stays with a person")
     if can_resume and key.startswith("check:"):            # 6
         agent = {}
         with contextlib.suppress(LayerError, KeyError):
@@ -1043,7 +1068,7 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
     layer_dir = Path(layer_dir)
     layer = ir.load(layer_dir)
     spawn = spawn or _spawn
-    found = plan(layer, run, note=note)
+    found = plan(layer, run, note=note, by=by)
     run_id, kind = found["run"], found["kind"]
     if by == "decider":
         count, where = _stand_in_attempts(layer, run_id)
@@ -1065,6 +1090,9 @@ def give(layer_dir: Path, run: str, *, note: str = "", by: str = "cli", who: str
     if kind in RESUME_KINDS + ("start-again",) and not (layer_dir / "adws").is_dir():
         raise AssignError("no-script", "the layer has no adws/ directory: run `al gen` on it")
     if by == "decider":                                       # the stand-in acts only in `auto`, whoever asks
+        if decide.read_setting(layer_dir)["paused"]:
+            raise AssignError("needs-a-person", f"the stand-in is paused: run {run_id} is not given to an agent; "
+                                                "it stays with a person (al decider LAYER --unpause)")
         mode, source = decide.mode_for(layer, str(_state(layer, run_id).get("decider") or "") or None)
         if mode != "auto":
             raise AssignError("needs-a-person", f"the stand-in's mode is {mode} ({source}), not auto: run {run_id} "

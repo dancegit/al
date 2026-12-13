@@ -232,7 +232,12 @@ agent**: the stand-in's loop starts the run's plan (resume from the failed check
 start the request again, an integration run, the review's blockers or missing proof), without a
 click. This holds only while the stand-in's mode is `auto`: in `suggest` or `off` the switch gives
 nothing, the page says `it does nothing in this dashboard (off: the stand-in's mode is suggest, not
-auto)`, and the runtime refuses `assign.py give --by decider` with `needs-a-person`. It covers the runs that wait already (switching it on asks first and names how many) and every
+auto)`, and the runtime refuses `assign.py give --by decider` with `needs-a-person`. It holds as
+well only while the stand-in is not paused: paused, the switch gives nothing, its own setting stays
+on, the page says `off: the stand-in is paused`, and the runtime refuses `give --by decider` with
+`needs-a-person` (`the stand-in is paused`). A run a person stopped (the run page's or the list's
+**Stop**) is not given by the switch: the runtime refuses it `needs-a-person` ("stopped by a person:
+it stays with a person"), and a person gives it with **Give to an agent**. It covers the runs that wait already (switching it on asks first and names how many) and every
 run that stops later; one run per look of the loop (5 s), oldest stop first, and each run once: the
 runtime counts the stand-in's one attempt over a run and every run it replaces, so a request that was
 started again and failed again is not started a third time. A run whose request has a newer attempt,
@@ -509,7 +514,9 @@ the stand-in has no such script: its panel says "run `al gen`" and the three end
   `--stand-in-only` runs the loop without the page (no HTTP server, until SIGTERM); with `#:systemd #t`
   on the declaration `al gen` writes `systemd/al-<name>-stand-in.service` for it. The same loop and
   worker also carry out the **Automatic** switch of the Needs-you view, only while the stand-in's mode
-  is `auto` (read at each look):
+  is `auto` and it is not paused (read at each look; paused, the page says `off: the stand-in is
+  paused`), and never for a run a person stopped (the runtime refuses it `needs-a-person`; a person
+  gives it):
   per look and layer, the oldest run it has not tried is given to an agent with `adws/assign.py give
   RUN --by decider --detach --json` (also off with `--no-start`), before the stand-in is asked.
 - **The standing delegation.** With `"delegate": true` in the stand-in's local setting (the switch
