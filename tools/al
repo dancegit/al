@@ -155,7 +155,7 @@
   al decide  LAYER FROM TO accept|refuse|approve|reviewed [CHANGE …] --by NAME [--comment T] [--then revert|patch]
                                    record a person's decision on the open promotion (promotions/<id>/acceptance.jsonl);
                                    reviewed: you watched the promotion's review video (it takes no CHANGE)
-  al models  LAYER [--set TIER=ID …] [--reset [TIER]]
+  al models  LAYER [--set TIER=ID[,ID…] …] [--reset [TIER]]
                                    show or change which model each tier uses on this machine (a local setting,
                                    agents/settings/models.json, never committed); applies to runs started afterwards
   al review  LAYER [--set ID=N … | --reset [ID]] [--who NAME] [--json]
@@ -4739,7 +4739,7 @@ def models_cli(a: argparse.Namespace) -> int:
         current = {}
     notes: list[str] = []
     if a.set:
-        changes: dict[str, str] = {}
+        changes: dict[str, str | list[str]] = {}
         for item in a.set:
             try:
                 parsed = models.parse_models(item, "--set")
@@ -4778,8 +4778,14 @@ def models_cli(a: argparse.Namespace) -> int:
                 break
         else:
             if tier in (over.get("models") or {}):
-                row = {"model": over["models"][tier], "source": over["models_from"][tier]}
-        print(f"{tier:<8} {row['model']:<20} ({row['source']})")
+                row = {"model": over["models"][tier], "source": over["models_from"][tier],
+                       "chain": (over.get("chains") or {}).get(tier)}
+        shown = " → ".join(row["chain"]) if row.get("chain") else row["model"]
+        print(f"{tier:<8} {shown:<20} ({row['source']})")
+    for tier, value in valid.items():
+        if isinstance(value, list):
+            print(f"note: tier {tier} has a model chain; only runs on the pi agent use it (--agent pi or the "
+                  "dashboard's Models panel), runs on other agents refuse to start with it")
     print(f"settings: {layer / models.SETTINGS_FILE} (local to this machine, never committed); "
           "applies to runs started from now on")
     return 0
@@ -5379,8 +5385,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("models", help="show or change which model each tier of a layer uses (a local setting)")
     p.add_argument("layer", type=Path)
     group = p.add_mutually_exclusive_group()
-    group.add_argument("--set", action="append", metavar="TIER=MODEL_ID",
-                       help="use MODEL_ID for tier TIER in runs of this layer on this machine (repeatable)")
+    group.add_argument("--set", action="append", metavar="TIER=MODEL_ID[,MODEL_ID…]",
+                       help="use MODEL_ID for tier TIER in runs of this layer on this machine (repeatable); several "
+                       "comma-separated ids are a chain: a pi call the provider refuses (429, 402, 5xx, 401/403, "
+                       "unreachable, local server down) is retried once on the next")
     group.add_argument("--reset", nargs="?", const="*", metavar="TIER",
                        help="drop the local setting of TIER, or of every tier without TIER")
     p = sub.add_parser("review", help="show or change each auto review option's ship-without-review limit (a local "
