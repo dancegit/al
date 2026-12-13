@@ -428,7 +428,7 @@
   "An agent reviews the diff against the spec, with artefacts as proof, and posts a structured verdict. A human still merges."
   [command (ref command) review "Review command."]
   [artefacts (list-of (ref artefact)) () "Artefacts attached as proof."]
-  [reviewers integer 1 "Independent review agents; all must pass ('double agent check')."]
+  [reviewers integer 2 "Independent review agents; all must pass ('double agent check')."]
   [agent (optional-ref agent) "" "Agent the reviewer steps run on; empty = the workflow's agent. A different agent here (another vendor or model) reviews the first one's work. The patch and implement steps of a review round stay on the workflow's agent."]
   [max-retries integer 3 "Patch-and-re-review attempts on blockers before stopping for a human."]
   [body-cmd (optional-ref cmd) "" "Codebase command whose standard output opens the PR description (see review human)."])
@@ -436,7 +436,7 @@
   "Zero-touch: agent review + deterministic gates; if everything passes the change ships without a human."
   [command (ref command) review "Review command."]
   [artefacts (list-of (ref artefact)) () "Artefacts collected, stored and given to the reviewer as proof."]
-  [reviewers integer 1 "Independent review agents; all must pass."]
+  [reviewers integer 2 "Independent review agents; all must pass."]
   [agent (optional-ref agent) "" "Agent the reviewer steps run on; empty = the workflow's agent (see review agent)."]
   [max-retries integer 3 "Patch-and-re-review attempts on blockers."]
   [ship (enum pr merge deploy) merge "On pass: open PR only, merge to the default branch, or merge and run the deploy command."]

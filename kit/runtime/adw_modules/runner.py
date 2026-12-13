@@ -158,8 +158,9 @@ def _parser(adw: str) -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="use the mock agent regardless of the ADW agent")
     parser.add_argument("--keep-worktree", action="store_true", help="never remove the worktree")
     parser.add_argument("--model-set", metavar="TIER", help="every agent step of this run uses TIER (see below)")
-    parser.add_argument("--model", action="append", default=[], metavar="TIER=MODEL_ID",
-                        help="use MODEL_ID for tier TIER in this run (repeatable)")
+    parser.add_argument("--model", action="append", default=[], metavar="TIER=MODEL_ID[,MODEL_ID…]",
+                        help="use MODEL_ID for tier TIER in this run (repeatable); a comma-separated list is a "
+                             "chain the pi agent falls back along")
     parser.add_argument("--agent", choices=models.AGENT_CHOICES,
                         help="run this run's claude-code agent steps on this CLI (default: the layer's local "
                              "setting, else claude-code)")
@@ -747,7 +748,7 @@ def _overrides_text(over: dict[str, Any]) -> str:
     if over.get("tier"):
         parts.append(f"tier {over['tier']}")
     if over.get("models"):
-        parts.append(",".join(f"{k}={v}" for k, v in over["models"].items()))
+        parts.append(models.render_models(over))
     if over.get("max_cost"):
         parts.append(f"max cost ${float(over['max_cost']):.2f}")
     if over.get("agent"):

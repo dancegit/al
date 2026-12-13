@@ -313,7 +313,9 @@ def record(layer: Any, state: Any, step: str, owner: str, raw_path: Path) -> dic
 #                                                    "reason": "limit:seven_day", "run": "1a2b3c4d",
 #                                                    "step": "plan", "at": "…"}}}
 #
-# While `until` has not passed, calls routed to that model go straight to its fallback.
+# While `until` has not passed, calls routed to that model go straight to its fallback. The models of a
+# pi model chain are remembered here too (a refusal whose provider named a reset, e.g. `limit:rate` from
+# X-RateLimit-Reset): while one is held, a pi call skips it to the next model of its tier's chain.
 
 def provider_limit(text: str) -> bool:
     """True when an agent's error text reads as a provider usage or rate limit."""

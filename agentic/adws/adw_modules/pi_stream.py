@@ -10,7 +10,14 @@ the dashboard's AgentJournal, transcript_totals) reads a pi run unchanged:
     {"type": "assistant", "message": {"role": "assistant", "content": [text | tool_use ...]}}
     {"type": "user", "message": {"role": "user", "content": [tool_result ...]}}
     {"type": "result", "subtype": "success" | "error_during_execution", "is_error", "result", "num_turns",
-     "duration_ms", "usage", "total_cost_usd", "session_id"}
+     "duration_ms", "usage", "total_cost_usd", "session_id"[, "refusal": {"reason", "until"}]}
+
+A failed result carries `refusal` when pi or its provider refused the call rather than the task failing:
+`reason` is a fixed code (limit:rate, limit:quota, provider:auth, provider:overloaded, provider:unreachable,
+provider:local-server), classified from pi's assistant `errorMessage`, or from stderr when pi exits non-zero
+without an answer; `until` is the provider's reset time (ISO-8601 UTC) for a limit:* code when the text
+names one (Retry-After, X-RateLimit-Reset), else null. It never holds provider text. agents.run_prompt reads
+it and retries the call on the next model of the tier's chain (models.next_in_chain).
 
 Usage (the prompt is read from --prompt-file, else from stdin):
 
@@ -20,13 +27,18 @@ Usage (the prompt is read from --prompt-file, else from stdin):
 Exit code: 0 when the run ended with a final assistant answer, 1 otherwise (2 for usage errors).
 Before starting pi, a model on the `qwen4-local` provider gets its local server started when it is
 down (`systemctl --user start qwen4-server`, waiting up to AL_PI_SERVER_WAIT seconds, default 180),
-so a dashboard run does not fail on a cold GPU.
+so a dashboard run does not fail on a cold GPU. A server that does not come up within that wait is
+a refusal: pi is not started and the one result event printed has `refusal.reason`
+"provider:local-server" (exit code 1). `qwen4-server` and `inkling2-server` conflict on the GPU
+(systemd `Conflicts=`), so moving between their models, as a chain may, is a server swap.
 """
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,6 +53,61 @@ PI_TOOL_NAMES = {"read": "Read", "bash": "Bash", "edit": "Edit", "write": "Write
 LOCAL_SERVERS = {"qwen4-local": ("http://127.0.0.1:8080/health", "qwen4-server"),
                  # one llama.cpp router serving inkling-2-mini (heavy) and caveling-2-mini (light) on demand
                  "inkling2-local": ("http://127.0.0.1:8081/health", "inkling2-server")}
+
+# A refusal of pi or its provider, as a fixed code (never provider text). A status code counts only at the
+# start of the message or after status / code / error / http, so a bare number (a token count) does not.
+REFUSAL_STATUS = re.compile(r"(?:^\s*|\b(?:status|code|error|http)(?:\s*code)?\W{0,3})([45]\d\d)\b", re.I)
+REFUSAL_WORDS = (
+    ("limit:quota", re.compile(r"insufficient[ _]credits|\bquota\b|credit balance", re.I)),
+    ("limit:rate", re.compile(r"too many requests|\brate[ _-]?limit(?:ed|s)?\b", re.I)),
+    ("provider:auth", re.compile(r"unauthori[sz]ed|forbidden|invalid api key|no api key|authentication failed", re.I)),
+    ("provider:overloaded", re.compile(r"overloaded|service unavailable|bad gateway|gateway timeout", re.I)),
+    ("provider:unreachable", re.compile(r"econnrefused|enotfound|etimedout|econnreset|eai_again|fetch failed|"
+                                        r"connection (?:error|refused)|network error|getaddrinfo|socket hang up",
+                                        re.I)),
+)
+RETRY_AFTER = re.compile(r"retry[-_ ]after\W{0,3}(\d{1,6})\b", re.I)
+RATELIMIT_RESET = re.compile(r"x-ratelimit-reset\W{0,3}(\d{10,13})\b", re.I)
+
+
+def _status_code(status: int) -> str:
+    if status == 429:
+        return "limit:rate"
+    if status == 402:
+        return "limit:quota"
+    if status in (401, 403):
+        return "provider:auth"
+    if 500 <= status <= 599:
+        return "provider:overloaded"
+    return ""
+
+
+def refusal(text: str) -> str:
+    """The refusal code of an error text: from its first status code, else its first refusal words, else ""."""
+    text = text or ""
+    status = REFUSAL_STATUS.search(text)
+    if status:
+        return _status_code(int(status.group(1)))
+    for code, words in REFUSAL_WORDS:
+        if words.search(text):
+            return code
+    return ""
+
+
+def reset_until(text: str, now: float | None = None) -> str | None:
+    """The provider's reset time named in an error text (Retry-After seconds, or X-RateLimit-Reset epoch
+    seconds or milliseconds) as ISO-8601 UTC, or None."""
+    text = text or ""
+    after = RETRY_AFTER.search(text)
+    if after:
+        at = (time.time() if now is None else now) + int(after.group(1))
+    else:
+        reset = RATELIMIT_RESET.search(text)
+        if not reset:
+            return None
+        digits = reset.group(1)
+        at = int(digits) / 1000 if len(digits) == 13 else int(digits)
+    return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
 
 
 def _tool_name(name: str) -> str:
@@ -125,10 +192,16 @@ class Translator:
         ok = exit_code == 0 and not self.aborted and not self.error and bool(self.final_text.strip())
         reason = self.error or (stderr_tail.strip()[-500:] if exit_code else "") or (
             "pi ended without an answer" if not self.final_text.strip() else "")
-        return {"type": "result", "subtype": "success" if ok else "error_during_execution", "is_error": not ok,
-                "result": self.final_text if ok else (reason or self.final_text), "num_turns": self.turns,
-                "duration_ms": int((time.monotonic() - self.started) * 1000), "usage": dict(self.usage),
-                "total_cost_usd": 0.0, "session_id": "", "agent": "pi"}   # never resumed: a retry reruns
+        out = {"type": "result", "subtype": "success" if ok else "error_during_execution", "is_error": not ok,
+               "result": self.final_text if ok else (reason or self.final_text), "num_turns": self.turns,
+               "duration_ms": int((time.monotonic() - self.started) * 1000), "usage": dict(self.usage),
+               "total_cost_usd": 0.0, "session_id": "", "agent": "pi"}   # never resumed: a retry reruns
+        if not ok:
+            text = self.error or (stderr_tail if exit_code != 0 and not self.final_text.strip() else "")
+            code = refusal(text)
+            if code:
+                out["refusal"] = {"reason": code, "until": reset_until(text) if code.startswith("limit:") else None}
+        return out
 
 
 def translate_lines(lines: Iterable[str], model: str = "") -> Iterator[dict[str, Any]]:
@@ -144,11 +217,18 @@ def translate_lines(lines: Iterable[str], model: str = "") -> Iterator[dict[str,
     yield t.result(0)
 
 
-def ensure_local_server(model: str, say=lambda s: None) -> None:
-    """Start the local llama.cpp server of a `qwen4-local/...` or `inkling2-local/...` model when it is not answering."""
+def server_wait() -> float:
+    """How long a local model server may take to come up (AL_PI_SERVER_WAIT, default 180 seconds)."""
+    return float(os.environ.get("AL_PI_SERVER_WAIT", "180"))
+
+
+def ensure_local_server(model: str, say=lambda s: None) -> bool:
+    """Start the local llama.cpp server of a `qwen4-local/...` or `inkling2-local/...` model when it is not
+    answering. True when the model has no local server or its server is healthy; False when the wait
+    (server_wait) ends without it answering."""
     provider = model.split("/", 1)[0] if "/" in model else ""
     if provider not in LOCAL_SERVERS:
-        return
+        return True
     url, unit = LOCAL_SERVERS[provider]
 
     def healthy() -> bool:
@@ -159,14 +239,15 @@ def ensure_local_server(model: str, say=lambda s: None) -> None:
             return False
 
     if healthy():
-        return
+        return True
     say(f"pi: starting the local model server ({unit})")
     subprocess.run(["systemctl", "--user", "start", unit], check=False, capture_output=True)
-    deadline = time.monotonic() + float(os.environ.get("AL_PI_SERVER_WAIT", "180"))
+    deadline = time.monotonic() + server_wait()
     while time.monotonic() < deadline:
         if healthy():
-            return
+            return True
         time.sleep(2)
+    return False
 
 
 def local_ports(models_file: Path | None = None) -> list[int]:
@@ -223,7 +304,15 @@ def main(argv: list[str] | None = None) -> int:
     if not prompt.strip():
         print("pi_stream: empty prompt", file=sys.stderr)
         return 2
-    ensure_local_server(args.model, lambda s: print(s, file=sys.stderr, flush=True))
+    if not ensure_local_server(args.model, lambda s: print(s, file=sys.stderr, flush=True)):
+        unit = LOCAL_SERVERS[args.model.split("/", 1)[0]][1]
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
+                          "result": f"the local model server ({unit}) did not come up within {server_wait():g}s",
+                          "num_turns": 0, "usage": {"input_tokens": 0, "output_tokens": 0,
+                                                    "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0},
+                          "total_cost_usd": 0.0, "session_id": "", "agent": "pi",
+                          "refusal": {"reason": "provider:local-server", "until": None}}), flush=True)
+        return 1
     cwd = args.cwd or os.getcwd()
     # the prompt is the last argument (pi has no prompt file flag); `--` ends option parsing so a
     # template's `---` front matter or a leading dash is never read as an option

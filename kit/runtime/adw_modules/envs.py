@@ -133,11 +133,12 @@ CACHE_ENV = {"uv": ["UV_CACHE_DIR"], "pip": ["PIP_CACHE_DIR"], "cargo": ["CARGO_
 CREDENTIALS = {"claude": (".claude/.credentials.json", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
                "codex": (".codex/auth.json", ["OPENAI_API_KEY"]),
                "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"]),
-               # pi's model registry (providers such as a local llama.cpp server); no key variables
-               "pi": (".pi/agent/models.json", [])}
+               # pi's model registry (providers such as a local llama.cpp server); its key for a hosted
+               # provider (OpenRouter) comes from the environment, forwarded by name
+               "pi": (".pi/agent/models.json", ["OPENROUTER_API_KEY"])}
 CONTAINER_HOME = "/tmp/home"
 # key variables forwarded by name (`-e NAME`): the value never enters podman's argv
-NAME_ONLY_CREDENTIALS = frozenset({"grok"})
+NAME_ONLY_CREDENTIALS = frozenset({"grok", "pi"})
 # A file mount's parent is created root:root 0755. The container runs as the host uid, so it can
 # read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
 # any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.

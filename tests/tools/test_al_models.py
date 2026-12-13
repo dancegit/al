@@ -147,6 +147,16 @@ def test_cli_and_dashboard_rules_are_the_same(tmp_path) -> None:
         assert models.read_agent(tmp_path / where) == dash.read_agent(tmp_path / where) == "claude-code"
     for model in ["grok-4.7", "grok-x", "claude-opus-5-5", "", "glm-5.2"]:
         assert models.is_grok_model(model) == dash.is_grok_model(model)
+    # model chains (a list of pi model ids for one tier)
+    chains = [["a/x", "b/y"], ["a/x", "a/x"], ["a/x", "b y"], ["a/x"], [], ["a/x", 1], ["a/x", "my-model", "c/z"]]
+    for chain in chains:
+        assert outcome(models.check_setting, "heavy", chain, known) == outcome(dash.check_setting, "heavy", chain, known)
+        assert outcome(models.check_chain, chain) == outcome(dash.check_chain, chain)
+    chained = {"heavy": ["openrouter/meta/muse-ember-1.1:free", "inkling2-local/inkling-2-mini"], "base": "my-model"}
+    assert models.render_settings(chained) == dash.render_settings(chained)
+    one, two = models.write_settings(tmp_path / "e", chained), dash.write_settings(tmp_path / "f", chained)
+    assert one.read_bytes() == two.read_bytes()
+    assert models.read_settings(tmp_path / "e") == dash.read_settings(tmp_path / "f") == chained
 
 
 def test_al_dashboard_read_only_is_passed_on(tmp_path) -> None:
@@ -193,3 +203,24 @@ def test_a_broken_settings_file_is_reported_and_a_bare_reset_removes_it(in_repo,
     assert cp.returncode == 1 and "al models LAYER --reset" in cp.stderr
     al("models", in_repo, "--reset")
     assert not (in_repo / SETTINGS).exists()
+
+
+def test_al_models_set_writes_and_shows_a_chain(in_repo) -> None:
+    cp = al("models", in_repo, "--set", "heavy=fake-hosted/m1,fake-local/m2")
+    print(cp.stdout)
+    heavy = next(l for l in cp.stdout.splitlines() if l.startswith("heavy "))
+    assert re.fullmatch(r"heavy\s+fake-hosted/m1 → fake-local/m2\s+\(local setting\)", heavy), heavy
+    assert json.loads((in_repo / SETTINGS).read_text())["models"]["heavy"] == ["fake-hosted/m1", "fake-local/m2"]
+    assert ("note: tier heavy has a model chain; only runs on the pi agent use it (--agent pi or the dashboard's "
+            "Models panel), runs on other agents refuse to start with it") in cp.stdout
+    cp = al("models", in_repo, "--set", "heavy=claude-fable-5-2")
+    assert json.loads((in_repo / SETTINGS).read_text())["models"]["heavy"] == "claude-fable-5-2"
+    assert rows(cp.stdout)["heavy"] == ("claude-fable-5-2", "local setting") and "model chain" not in cp.stdout
+    cp = al("models", in_repo, "--set", "heavy=a/x,a/x", ok=False)
+    assert cp.returncode == 1 and "appears twice in the chain of tier heavy" in cp.stderr
+
+
+def test_models_help_names_the_chain() -> None:
+    out = al("models", "--help").stdout
+    assert "TIER=MODEL_ID[,MODEL_ID…]" in out and "chain" in out
+    assert "--set TIER=ID[,ID…]" in al("--help").stdout

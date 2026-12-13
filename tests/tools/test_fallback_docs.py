@@ -41,3 +41,13 @@ def test_dashboard_readme_documents_the_fallback_note():
     text = (ROOT / "kit" / "dashboard" / "README.md").read_text(encoding="utf-8")
     for phrase in ("ran on fallback model Opus 5.5 (Fable usage limit)", "steps_detail", "fallback.warn"):
         assert phrase in text, f"kit/dashboard/README.md does not mention {phrase!r}"
+
+
+def test_guide_models_section_documents_the_pi_chain():
+    section = models_section()
+    for phrase in ("al models myapp.al --set heavy=openrouter/meta/muse-ember-1.1:free,inkling2-local/inkling-2-mini,"
+                   "qwen4-local/qwen4-35b-a3b",
+                   "limit:rate", "limit:quota", "provider:overloaded", "provider:auth", "provider:unreachable",
+                   "provider:local-server", '"heavy": ["openrouter/', "agents/model-limits.json",
+                   "only for the pi agent"):
+        assert phrase in section, f"docs/GUIDE.md {MODELS_HEADING!r} does not mention {phrase!r}"

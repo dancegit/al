@@ -497,19 +497,22 @@ def call_overrides(layer: Any, state: Any, tier: str = "heavy") -> dict[str, Any
 
     over = json.loads(json.dumps(dict(getattr(state, "overrides", None) or {}), default=str))
     over["tier"] = ""
-    remap = dict(over.get("models") or {})
-    sources = dict(over.get("models_from") or {})
-    if sources.get(tier) not in ("--model", models.ENV_MODELS):
+    over["models"] = dict(over.get("models") or {})
+    over["models_from"] = dict(over.get("models_from") or {})
+    over["chains"] = dict(over.get("chains") or {})
+    if over["models_from"].get(tier) not in ("--model", models.ENV_MODELS):
         try:
             settings, _notes = models.local_settings(layer)
         except (LayerError, OSError):
             settings = {}
         if tier in settings:
-            remap[tier], sources[tier] = settings[tier], "local setting"
+            models.put(over, tier, settings[tier], "local setting")
         else:
-            remap.pop(tier, None)
-            sources.pop(tier, None)
-    over["models"], over["models_from"] = remap, sources
+            over["models"].pop(tier, None)
+            over["models_from"].pop(tier, None)
+            over["chains"].pop(tier, None)
+    if not over["chains"]:
+        over.pop("chains")
     return over
 
 

@@ -1096,21 +1096,28 @@
     }
     for (const t of m.tiers || []) {
       const known = m.known || [];
-      const custom = !known.includes(t.model);
+      const chain = Array.isArray(t.chain) && t.chain.length > 1 ? t.chain : null;   // a chain of pi models
+      const custom = !!chain || !known.includes(t.model);
       const select = h("select", { "aria-label": `model of tier ${t.tier}`, disabled: !m.writable },
         known.map((id) => h("option", { value: id, text: id, selected: !custom && id === t.model })),
         h("option", { value: "", text: "custom…", selected: custom }));
-      const input = h("input", { type: "text", class: "mono", placeholder: "model id", "aria-label": `custom model id of tier ${t.tier}`,
-        value: custom ? t.model || "" : "", disabled: !m.writable, hidden: !custom });
+      const input = h("input", { type: "text", class: "mono", placeholder: "model id, or ids separated by commas",
+        "aria-label": `custom model id of tier ${t.tier}`,
+        value: chain ? chain.join(",") : custom ? t.model || "" : "", disabled: !m.writable, hidden: !custom });
       select.addEventListener("change", () => { input.hidden = select.value !== ""; if (!input.hidden) input.focus(); });
       const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
-      apply.addEventListener("click", () => send({ tier: t.tier, model: select.value || input.value.trim() }, apply));
+      apply.addEventListener("click", () => {
+        // several comma-separated ids are a chain: pi falls back along it when a provider refuses a call
+        const ids = input.value.split(",").map((id) => id.trim()).filter((id) => id);
+        const model = select.value || (ids.length > 1 ? ids : ids[0] || "");
+        send({ tier: t.tier, model }, apply);
+      });
       const reset = t.local ? h("button", { class: "btn reset", text: "Reset", disabled: !m.writable,
         title: "drop the local setting of this tier" }) : null;
       if (reset) reset.addEventListener("click", () => send({ tier: t.tier, reset: true }, reset));
       el.appendChild(h("div", { class: "tier-row", dataset: { tier: t.tier } },
         h("span", { class: "tier", text: t.tier }),
-        h("span", { class: "current mono", text: t.model || "?" }),
+        h("span", { class: "current mono", text: chain ? chain.join(" → ") : t.model || "?" }),
         t.grok ? h("span", { class: "grok-model mono", title: "the model a grok call of this tier uses", text: `→ ${t.grok}` }) : null,
         t.pi ? h("span", { class: "grok-model mono", title: "the model a pi call of this tier uses", text: `→ ${t.pi}` }) : null,
         h("span", { class: "source", text: t.source || "unknown" }),
