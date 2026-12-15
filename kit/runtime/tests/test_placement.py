@@ -16,6 +16,7 @@ import pytest
 import remote_fixtures as rf
 from adw_modules import events, hostlink, ir, placement, selfrun, slots, state as state_module
 from adw_modules.errors import LayerError, StepFailed
+from fake_exec import write_executable
 
 RUN = "91ac0001"
 
@@ -134,8 +135,7 @@ def test_local_link_runs_in_the_host_home_with_its_path(plain, tmp_path, monkeyp
     for tool in ("sh", "pwd", "cat", "sleep"):
         (root / ".hostbin" / tool).symlink_to(subprocess.run(["which", tool], capture_output=True, text=True).stdout.strip())
     (root / "bin").mkdir()
-    (root / "bin" / "uv").write_text('#!/bin/sh\necho "{\\"protocol\\": 1, \\"cwd\\": \\"$(pwd)\\", \\"args\\": \\"$*\\", \\"in\\": \\"$(cat)\\"}"\n')
-    (root / "bin" / "uv").chmod(0o755)
+    write_executable(root / "bin" / "uv", '#!/bin/sh\necho "{\\"protocol\\": 1, \\"cwd\\": \\"$(pwd)\\", \\"args\\": \\"$*\\", \\"in\\": \\"$(cat)\\"}"\n')
     (root / "al" / "layer").mkdir(parents=True)
     monkeypatch.setenv("AL_HOSTS_LOCAL", str(tmp_path / "hosts"))
     link = hostlink.link_for(plain, "build-1")

@@ -1314,6 +1314,7 @@
       "scope": "run",
       "services": [],
       "setup": [],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g",
@@ -1336,6 +1337,11 @@
     "id": "forgejo",
     "kind": "forgejo",
     "pullRequests": true,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "acme/webshop",
     "status": "stable",
     "tokenEnv": "FORGEJO_TOKEN",
@@ -1553,7 +1559,7 @@
         "test",
         "e2e"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "deploy",
       "status": "stable"
     }

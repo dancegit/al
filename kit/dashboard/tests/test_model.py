@@ -290,6 +290,37 @@ def test_transcript_normalises_every_claude_event_type(fx):
     assert agg.tools == 9 and agg.thinking_tokens == 50
 
 
+CODEX_STREAM = [
+    {"type": "thread.started", "thread_id": "t1"},
+    {"type": "turn.started"},
+    {"type": "item.completed", "item": {"id": "i1", "type": "reasoning", "text": "private reasoning text"}},
+    {"type": "item.completed", "item": {"id": "i2", "type": "command_execution", "command": "pytest -q",
+                                       "aggregated_output": "3 passed", "exit_code": 0}},
+    {"type": "item.completed", "item": {"id": "i3", "type": "agent_message", "text": "done: layer/specs/x.md"}},
+    {"type": "turn.completed", "usage": {"input_tokens": 10, "output_tokens": 2}},
+]
+
+
+def test_transcript_renders_codex_events_without_reasoning(tmp_path):
+    path = tmp_path / "raw.jsonl"
+    path.write_text("\n".join(json.dumps(e) for e in CODEX_STREAM) + "\n")
+    rows, agg = rows_of(path)
+    assert agg.kind == "codex" and agg.final and not agg.is_error
+    assert agg.tools == 1
+    assert "private reasoning text" not in json.dumps(rows)      # reasoning is counted, never shown
+    assert agg.thinking_tokens == len("private reasoning text")
+    assert any(r["k"] == "tool" and "pytest -q" in r.get("title", "") for r in rows)
+    assert any(r["k"] == "text" and "layer/specs/x.md" in r.get("text", "") for r in rows)
+    assert rows[-1]["k"] == "final"
+
+
+def test_transcript_empty_codex_raw_is_a_safe_empty_state(tmp_path):
+    path = tmp_path / "raw.jsonl"
+    path.write_text("")                                          # an older codex run wrote nothing
+    rows, agg = rows_of(path)
+    assert rows == [] and agg.kind == "empty" and agg.events == 0
+
+
 def test_transcript_drops_noise_events(fx):
     rows, _agg = rows_of(fx["agents"] / "a1000001" / "build" / "raw.jsonl")
     raw = (fx["agents"] / "a1000001" / "build" / "raw.jsonl").read_text()

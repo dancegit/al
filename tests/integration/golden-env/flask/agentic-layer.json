@@ -929,6 +929,7 @@
       "setup": [
         "pip install --no-cache-dir uv"
       ],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"
@@ -947,6 +948,11 @@
   "forge": {
     "id": "none",
     "kind": "none",
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "remote": "",
     "status": "stable",
     "visibility": "public"
@@ -1048,7 +1054,7 @@
         "typecheck",
         "test"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "merge",
       "status": "stable"
     }

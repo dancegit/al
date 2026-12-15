@@ -8,13 +8,14 @@ real git history; the layer's own adws/assign.py runs with the mock agent).
 
 Skipped without Playwright or Chrome (nothing is downloaded). With AL_DASHBOARD_SHOTS=<directory> the
 tests save work-assign-needs-you-1280.png, work-assign-button-1280.png, work-assign-preview-rejected-1280.png,
-work-assign-preview-rejected-390.png, work-assign-preview-person-1280.png, work-assign-approved-1280.png,
-assign-bulk-1280.png and work-assign-left-out-1280.png there."""
+work-assign-preview-rejected-390.png, work-assign-running-1280.png, assign-running-1280.png,
+work-assign-preview-person-1280.png, work-assign-approved-1280.png, assign-bulk-1280.png and work-assign-left-out-1280.png there."""
 from __future__ import annotations
 
 import json
 import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -252,6 +253,34 @@ def test_plan_preview_of_a_rejected_review(scenario, tab):
     assert fact.locator("a").get_attribute("href") == f"#/run/pantry/{new}"
     assert not page.query_selector(".settle-card") and not page.query_selector("button.assign-open")
     no_personal_paths(page)
+
+
+def test_a_live_attempt_shows_as_running(scenario, tab):
+    running, layer, _repo = scenario
+    run = fx.CLEAN
+    assert af.KINDS[run] == "integrate"
+    # an attempt that started c0ffee01, which is still alive: no `at` and no `who`, so the row is exact
+    (layer / "agents" / run / "assign.json").write_text(json.dumps({"version": 1, "approvals": [], "attempts": [
+        {"n": 1, "by": "decider", "kind": "integrate", "note": "", "run": "c0ffee01", "reason": "",
+         "outcome": "started", "after": "", "why": ""}]}))
+    now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    live = layer / "agents" / "c0ffee01"
+    live.mkdir(parents=True)
+    (live / "state.json").write_text(json.dumps({
+        "adw_id": "c0ffee01", "adw": "demo", "status": "running", "prompt": "Integrate the work of an invented run",
+        "started": now, "heartbeat": now, "pid": 0, "steps": []}))
+    page = tab(running)
+    open_preview(page, run)
+    rows = card_rows(page)
+    assert rows["attempts"] == "by decider · integrate · c0ffee01 · running", rows
+    assert page.get_attribute(".assign-card ul.assign-attempts a", "href") == "#/run/pantry/c0ffee01"
+    assert page.inner_text(".assign-card ul.assign-attempts a").strip() == "c0ffee01"
+    assert "c0ffee01" in rows["cannot start"], rows
+    assert not page.query_selector(".assign-card button.assign-start"), "no Start while the attempt runs"
+    no_personal_paths(page)
+    shot(page, "work-assign-running-1280.png")
+    # also under a name the shared screenshots artefact (first twelve by name) keeps: C5's proof
+    shot(page, "assign-running-1280.png")
 
 
 def test_needs_a_person_offers_the_approval(scenario, tab):

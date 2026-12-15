@@ -149,6 +149,12 @@ class ADWState:
     # error | why, at}]}; never matched text or a pattern. Empty, and then left out of state.json, for a
     # run that pushed nowhere
     privacy: dict[str, Any] = field(default_factory=dict)
+    # runs that change the same area or hot file (overlap.py, templates/areas.json): {estimate: {areas,
+    # hot, paths}, areas: [NAME], hot: [PATH], paths: [PATH] (at most 50), queued: ISO, waiting: {for:
+    # RUN, reason, since: ISO, text}, waited: [{for, reason, seconds}], claimed: ISO, override: {who,
+    # via: start | al overlap, at}, refresh: {branch, behind, head, merged, note}}; empty, and then left
+    # out of state.json, for a run of a layer that declares no areas or hot files
+    overlap: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not re.fullmatch(r"[0-9a-fA-F]{8}", self.adw_id):
@@ -210,6 +216,8 @@ class ADWState:
                 data.pop("delivery_request", None)  # only a hands-off cycle with something to deliver has one
             if not data.get("privacy"):
                 data.pop("privacy", None)  # only a run whose push or forge write was scanned has one
+            if not data.get("overlap"):
+                data.pop("overlap", None)  # only a run of a layer that declares areas or hot files has one
             with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=target.parent, delete=False) as handle:
                 json.dump(data, handle, indent=2, sort_keys=True)
                 handle.write("\n")

@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 from conftest import KIT, LAYER_TEMPLATE, ROOT, al, sh
+from fake_exec import write_executable
 
 pytestmark = pytest.mark.skipif(shutil.which("racket") is None, reason="racket is not on PATH")
 
@@ -124,8 +125,7 @@ def test_full_example_layer_is_fully_registered(layer):
 def test_guard_fails_for_an_unregistered_kit_script(layer, monkeypatch):
     guard(layer)
     script = layer / "adws" / "newkit.py"
-    script.write_text("#!/usr/bin/env python3\n")
-    script.chmod(0o755)
+    write_executable(script, "#!/usr/bin/env python3\n")
     with pytest.raises(AssertionError, match=r"adws/newkit\.py is generated but not in the registry"):
         guard(layer)
     script.chmod(0o644)                          # not executable: a data file, not a script

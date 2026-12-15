@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 from start_layer import HEADER, adw_script
+from fake_exec import write_executable
 
 KIT = Path(__file__).resolve().parents[2]
 RUNTIME = KIT / "runtime"
@@ -89,8 +90,7 @@ def build_promotion_site(root: Path, *, open_promotion: bool = True) -> dict:
     app.mkdir(parents=True)
     git(app, "init", "-q", "-b", "main")
     (app / "app.py").write_text("print('shop')\n")
-    (app / "test.sh").write_text("#!/bin/sh\nexit 0\n")
-    (app / "test.sh").chmod(0o755)
+    write_executable(app / "test.sh", "#!/bin/sh\nexit 0\n")
     (app / "VERSION").write_text("0.1.0\n")
     (app / "CHANGELOG.md").write_text("# Changelog\n\n## [Unreleased]\n\n## [0.1.0] - 2026-01-02\n\n- first\n")
     git(app, "add", "-A")

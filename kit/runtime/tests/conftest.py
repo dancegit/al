@@ -13,6 +13,10 @@ import pytest
 RUNTIME = Path(__file__).resolve().parents[1]
 if str(RUNTIME) not in sys.path:
     sys.path.insert(0, str(RUNTIME))
+if str(RUNTIME.parents[1] / "tests") not in sys.path:   # tests/fake_exec.py; appended, so nothing in tests/ shadows a module
+    sys.path.append(str(RUNTIME.parents[1] / "tests"))
+
+from fake_exec import write_executable  # noqa: E402
 
 
 @pytest.fixture
@@ -22,8 +26,7 @@ def app_repo(tmp_path: Path) -> Path:
     subprocess.run(["git", "init", "-b", "main", str(app)], check=True, capture_output=True, text=True, timeout=30)
     (app / "app.py").write_text("print('hello')\n", encoding="utf-8")
     test_script = app / "test.sh"
-    test_script.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    test_script.chmod(0o755)
+    write_executable(test_script, "#!/bin/sh\nexit 0\n")
     subprocess.run(["git", "-C", str(app), "add", "app.py", "test.sh"], check=True, capture_output=True, text=True, timeout=30)
     subprocess.run(["git", "-C", str(app), "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-m", "initial"], check=True, capture_output=True, text=True, timeout=30)
     return app
@@ -86,6 +89,21 @@ def privacy_gate_passes(monkeypatch, tmp_path_factory):
     directory = tmp_path_factory.mktemp("privacy")
     monkeypatch.setenv("AL_GITLEAKS", str(privacy_fixtures.fake_gitleaks(directory)))
     monkeypatch.setenv("AL_PRIVATE_DENYLIST", str(privacy_fixtures.denylist(directory, privacy_fixtures.NEVER_MATCHES)))
+
+
+@pytest.fixture(autouse=True)
+def fixture_push_identities(monkeypatch):
+    """The identity guard (adw_modules/identity_guard.py) runs before every push; this is the test-only
+    allowlist (identity_guard.DEFAULT replaced, no environment variable) that accepts the fixture
+    identities the tests commit with: `…@example.org`/`…@example.com`, `…@localhost`, `t@t`.
+    test_identity_guard.py overrides this fixture so the shipped defaults apply there."""
+    from adw_modules import identity_guard
+
+    monkeypatch.setattr(identity_guard, "DEFAULT", (
+        r"^[^@\s]+@([A-Za-z0-9-]+\.)*example(\.(com|org|invalid))?$",
+        r"^[^@\s]+@localhost$",
+        r"^[a-z]@[a-z]$",
+    ))
 
 
 @pytest.fixture(scope="session", autouse=True)

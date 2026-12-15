@@ -21,6 +21,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
+from fake_exec import write_executable
 
 RUNTIME = Path(__file__).resolve().parents[1]
 HOST_TOOLS = ("sh", "bash", "git", "env", "cat", "ls", "mkdir", "rm", "cp", "mv", "sleep", "true", "false", "test",
@@ -122,8 +123,7 @@ def sources(tmp_path: Path, app_repo: Path, layer: Path) -> tuple[Path, Path]:
 
 def _shim(path: Path, body: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n" + body)
-    path.chmod(0o755)
+    write_executable(path, "#!/bin/sh\n" + body)
 
 
 def host_home(tmp_path: Path, host_id: str, layer: Path, login: bool = True, env: dict[str, str] | None = None) -> Path:

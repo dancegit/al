@@ -15,6 +15,7 @@ import pytest
 import dashboard as d
 import workspace_fixtures as wf
 from conftest import HERE
+from fake_exec import write_executable
 
 TOOLS = HERE.parents[2] / "tools"
 
@@ -110,8 +111,7 @@ def test_file_count_is_bounded(ws, monkeypatch):
 def test_git_time_is_bounded(ws, tmp_path, monkeypatch):
     bin_dir = tmp_path / "slow-bin"
     bin_dir.mkdir()
-    (bin_dir / "git").write_text("#!/bin/sh\nsleep 30\n")
-    (bin_dir / "git").chmod(0o755)
+    write_executable(bin_dir / "git", "#!/bin/sh\nsleep 30\n")
     monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setattr(d, "WORKSPACE_GIT_TIMEOUT", 0.3)
     assert d.safe_git(ws / "fern", "status", errors=(errors := [])) is None and errors == ["git timed out"]
@@ -124,14 +124,12 @@ def test_git_time_is_bounded(ws, tmp_path, monkeypatch):
 def test_scan_runs_git_without_fsmonitor_or_hooks(ws, tmp_path):
     marker = tmp_path / "fsmonitor-ran"
     hook = tmp_path / "fsmonitor.sh"
-    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
-    hook.chmod(0o755)
+    write_executable(hook, f"#!/bin/sh\ntouch {marker}\n")
     wf.git(ws / "fern", "config", "core.fsmonitor", str(hook))
     hooks = ws / "fern" / ".git" / "hooks"
     hooks.mkdir(exist_ok=True)
     for name in ("post-index-change", "reference-transaction"):
-        (hooks / name).write_text(f"#!/bin/sh\ntouch {marker}\n")
-        (hooks / name).chmod(0o755)
+        write_executable(hooks / name, f"#!/bin/sh\ntouch {marker}\n")
     (ws / "fern" / "untracked.txt").write_text("x\n")
     entry = scan(ws).entry("fern")
     assert entry.dirty is True
@@ -218,8 +216,7 @@ def test_a_dashboard_generated_inside_als_own_repository_finds_the_tool_above_it
     its kit but in the checkout further up."""
     tool = tmp_path / "checkout" / "tools" / "al"
     tool.parent.mkdir(parents=True)
-    tool.write_text("#!/bin/sh\n")
-    tool.chmod(0o755)
+    write_executable(tool, "#!/bin/sh\n")
     monkeypatch.delenv("AL_TOOL", raising=False)
     monkeypatch.setattr(d, "KIT_AL", tmp_path / "checkout" / "layer" / "tools" / "al")
     found, looked = d.find_al_tool(None)
@@ -229,8 +226,7 @@ def test_a_dashboard_generated_inside_als_own_repository_finds_the_tool_above_it
 def test_the_tool_can_be_named_in_the_environment(tmp_path, monkeypatch):
     tool = tmp_path / "elsewhere" / "al"
     tool.parent.mkdir()
-    tool.write_text("#!/bin/sh\n")
-    tool.chmod(0o755)
+    write_executable(tool, "#!/bin/sh\n")
     monkeypatch.setenv("AL_TOOL", str(tool))
     monkeypatch.setattr(d, "KIT_AL", tmp_path / "nowhere" / "tools" / "al")
     assert d.find_al_tool(None)[0] == tool.resolve()

@@ -14,6 +14,7 @@ import pytest
 
 from conftest import LAYER_TEMPLATE, ROOT, al, commit, git
 from test_sandbox_cli import ENVIRONMENTS, podman  # noqa: F401 — the podman stub fixture
+from fake_exec import write_executable
 
 pytestmark = pytest.mark.skipif(shutil.which("racket") is None, reason="racket is not on PATH")
 
@@ -189,8 +190,7 @@ def test_sandbox_doctor_prints_the_coverage_lines(app, podman) -> None:  # noqa:
     # the coverage lines on a machine without one (continuous integration has none)
     agent_bin = app.parent / "agent-bin"
     agent_bin.mkdir()
-    (agent_bin / "claude").write_text("#!/bin/sh\necho 0.0.0\n")
-    (agent_bin / "claude").chmod(0o755)
+    write_executable(agent_bin / "claude", "#!/bin/sh\necho 0.0.0\n")
     env = dict(podman["env"], PATH=f"{agent_bin}{os.pathsep}{podman['env'].get('PATH', os.environ['PATH'])}")
     cp = al("sandbox", layer, "doctor", env=env)
     lines = cp.stdout.splitlines()

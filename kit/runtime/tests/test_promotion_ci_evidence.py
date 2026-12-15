@@ -12,6 +12,7 @@ import pytest
 from adw_modules import forge
 from promotion_fixtures import (SPRINT, FakeGitHubActions, commit_on, decide, deliver, git, github_forge, open_id,
                                 promote, refs, sprint_layer, state_of, with_origin)
+from fake_exec import write_executable
 
 SHA = "a" * 40
 OTHER = "b" * 40
@@ -177,8 +178,7 @@ def _setup(make_layer, app_repo, tmp_path, monkeypatch, fake, *, smoke=True, bin
     if bin_al:
         tool = layer / "bin" / "al"
         tool.parent.mkdir(parents=True, exist_ok=True)
-        tool.write_text(f"#!/bin/sh\necho \"$@\" >> '{layer / 'al-calls.txt'}'\nexit 0\n", encoding="utf-8")
-        tool.chmod(0o755)
+        write_executable(tool, f"#!/bin/sh\necho \"$@\" >> '{layer / 'al-calls.txt'}'\nexit 0\n")
     deliver(layer, app_repo, "ce000001", {"cart.py": "CART = 1\n"}, prompt="Add a cart")
     deliver(layer, app_repo, "ce000002", {"search.py": "SEARCH = 1\n"}, prompt="Add search")
     assert marker.exists()  # the deliveries ran the full form

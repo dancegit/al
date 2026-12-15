@@ -10,7 +10,7 @@ What travels (paths as the frame names them, relative to the layer directory):
                         login copy), incoming.git/, .remote/ (the home machine's own notes) and
                         summaries/ (made on the machine that shows them)
     artefacts/<id>/…    the run's artefacts (the storage option's local directory on each side)
-    specs/<name>        plan files whose name contains the run id
+    specs/<run>/       this run's plans (also accepts legacy specs/<name> files containing the run id)
 
 Append-only files (events.jsonl, run.log, launch.log, raw.jsonl, stderr.log and *.log under
 checks/, scripts/ and fanout/) travel as byte ranges; a range is written only when the home file
@@ -82,6 +82,8 @@ def check_path(path: Any, run_id: str) -> str:
             raise Refused(f"{parts[2]}/ never travels: {path!r}")
         return path
     if parts[0] == "artefacts" and len(parts) >= 3 and parts[1] == run_id:
+        return path
+    if parts[0] == "specs" and len(parts) >= 3 and parts[1] == run_id:
         return path
     if parts[0] == "specs" and len(parts) == 2 and run_id in parts[1]:
         return path

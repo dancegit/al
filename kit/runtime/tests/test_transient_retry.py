@@ -20,6 +20,7 @@ import pytest
 from adw_modules import agents
 from adw_modules.runner import main
 from test_usage import ADW_ID, CLAUDE, DATA, _events, _layer, _state, clock  # noqa: F401 — clock is autouse
+from fake_exec import write_executable
 
 SESSION = "00000000-0000-4000-8000-00000000c0de"
 # the `build` command's base tier is claude-opus-5-5: a model without a model fallback, and no grok agent
@@ -57,8 +58,7 @@ def scripted_claude(tmp_path, monkeypatch):
     bindir.mkdir()
     folder.mkdir()
     exe = bindir / "claude"
-    exe.write_text(FAKE, encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, FAKE)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
     monkeypatch.setenv("FAKE_CLAUDE_DIR", str(folder))
     monkeypatch.setenv(agents.RETRY_ENV, "0")

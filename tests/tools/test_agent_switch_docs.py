@@ -18,6 +18,14 @@ def test_guide_documents_the_agent_switch():
         assert phrase in section, f"docs/GUIDE.md {MODELS_HEADING!r} does not mention {phrase!r}"
 
 
+def test_guide_says_a_failed_grok_install_fails_the_build():
+    section = models_section()
+    assert "keeps no grok" not in section and "does not fail the build" not in section, \
+        f"docs/GUIDE.md {MODELS_HEADING!r} still says a failed grok install is not fatal"
+    for phrase in ("CLI_PINS", "fails the image build", "Pinned agent CLIs"):
+        assert phrase in section, f"docs/GUIDE.md {MODELS_HEADING!r} does not mention {phrase!r}"
+
+
 def test_dashboard_readme_documents_the_agent_switch():
     text = (ROOT / "kit" / "dashboard" / "README.md").read_text(encoding="utf-8")
     for phrase in ("agents/settings/agent.json", '"confirm": true', "the layer's chosen agent (local setting)"):

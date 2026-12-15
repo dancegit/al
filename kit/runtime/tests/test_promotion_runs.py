@@ -9,6 +9,7 @@ from pathlib import Path
 
 from adw_modules import ir
 from promotion_fixtures import (SPRINT, decide, deliver, events_of, git, open_id, promote, sprint_layer, state_of)
+from fake_exec import write_executable
 
 
 def _three(layer, app):
@@ -504,8 +505,7 @@ def test_checked_out_target_goes_to_a_staging_ref(make_layer, app_repo):
 
 def _deploy_layer(make_layer, app_repo, script_text):
     deploy = app_repo / "deploy.sh"
-    deploy.write_text(script_text, encoding="utf-8")
-    deploy.chmod(0o755)
+    write_executable(deploy, script_text)
     stages = json.loads((Path(__file__).parent / "data" / "delivery-sprint.json").read_text())["stages"]
     stages[1] = {**stages[1], "deployCmd": "deploy", "environmentName": "production"}
     return sprint_layer(make_layer, app_repo, stages=stages, promotion={"after": ["deploy", "production"]})

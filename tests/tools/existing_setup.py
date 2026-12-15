@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from fake_exec import write_executable
 
 FILES: dict[str, str] = {
     "larder/__init__.py": "",
@@ -141,9 +142,10 @@ def build(root: Path) -> Path:
     for rel, text in FILES.items():
         path = app / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    for rel in ("adws/adw_plan_build.py", "adws/adw_test.py"):
-        (app / rel).chmod(0o755)
+        if rel in ("adws/adw_plan_build.py", "adws/adw_test.py"):
+            write_executable(path, text)
+        else:
+            path.write_text(text, encoding="utf-8")
     run = lambda *a: subprocess.run(["git", "-C", str(app), *a], check=True, capture_output=True, timeout=30)  # noqa: E731
     run("init", "-q", "-b", "main")
     run("add", "-A")

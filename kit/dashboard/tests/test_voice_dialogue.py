@@ -381,7 +381,8 @@ def test_read_only_questions_need_no_confirmation(talk, monkeypatch, voice_site)
     failed_run(voice_site["talk"], "c0ffee03", "Draw the map", status="passed")
     model.tick()
     model.refresh_attention(model.layers["talk"])
-    assert list(d.HELPER_TOOLS).index("needs_you") == list(d.HELPER_TOOLS).index("propose") - 1
+    tools = list(d.HELPER_TOOLS)   # the read-only tools, then navigate (read-only too), then propose
+    assert tools.index("needs_you") == tools.index("navigate") - 1 == tools.index("propose") - 2
     needs = d.run_helper_tool(model, conv, "needs_you", {})
     assert needs["total"] == 1 and [r["run"] for r in needs["runs"]] == ["c0ffee01"]
     assert set(needs["runs"][0]) == {"run", "status", "workflow", "request", "reason", "next"}
@@ -400,7 +401,9 @@ def test_read_only_questions_need_no_confirmation(talk, monkeypatch, voice_site)
 
 # ---------------------------------------------------------------- approve & resume, give to an agent, settle
 
-def test_new_kinds_validate_and_read_back(talk, voice_site, tmp_path):
+def test_new_kinds_validate_and_read_back(talk, voice_site, tmp_path, monkeypatch):
+    # the talk layer's real launcher would re-derive STALE's record when 5 s pass between ticks
+    monkeypatch.setattr(d, "approvable_via_layer", lambda layer, runs, **more: (0, {}, ""))
     model, conv = talk
     layer_dir = voice_site["talk"]
     records = ap.add_approvable_runs(layer_dir)

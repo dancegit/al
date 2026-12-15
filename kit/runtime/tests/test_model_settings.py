@@ -12,6 +12,7 @@ import pytest
 from adw_modules import events, ir, models
 from adw_modules.errors import LayerError
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "c0d9e700"
 TIERS = [{"tier": "base", "model": "claude-opus-5-5", "effort": "default"},
@@ -61,12 +62,11 @@ def fake_claude(tmp_path, monkeypatch):
     bindir.mkdir()
     record = tmp_path / "claude-argv.jsonl"
     exe = bindir / "claude"
-    exe.write_text("#!/usr/bin/env python3\nimport json, os, sys\nsys.stdin.read()\n"
-                   f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                   "print(json.dumps({'type': 'result', 'subtype': os.environ.get('FAKE_SUBTYPE', 'success'),"
-                   " 'is_error': os.environ.get('FAKE_SUBTYPE', 'success') != 'success', 'result': 'done',"
-                   " 'total_cost_usd': 0.1, 'num_turns': 1}))\n", encoding="utf-8")
-    exe.chmod(0o755)
+    write_executable(exe, "#!/usr/bin/env python3\nimport json, os, sys\nsys.stdin.read()\n"
+                          f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                          "print(json.dumps({'type': 'result', 'subtype': os.environ.get('FAKE_SUBTYPE', 'success'),"
+                          " 'is_error': os.environ.get('FAKE_SUBTYPE', 'success') != 'success', 'result': 'done',"
+                          " 'total_cost_usd': 0.1, 'num_turns': 1}))\n")
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
 
     def calls() -> list[list[str]]:
@@ -168,6 +168,59 @@ def test_settings_for_undeclared_tiers_are_ignored_with_a_note(make_layer):
     settings, notes = models.local_settings(ir.load(layer_dir))
     assert settings == {"heavy": "claude-fable-5-2"}
     assert notes == ["local setting for tier `turbo` ignored: no agent declares it"]
+
+
+# ------------------------------------------------------------------------------------ model chains (pi)
+
+CHAIN = ["openrouter/meta/muse-ember-1.1:free", "inkling2-local/inkling-2-mini", "qwen4-local/qwen4-35b-a3b"]
+
+
+def test_a_chain_round_trips_and_a_single_id_stays_byte_identical(tmp_path):
+    mapping = {"heavy": list(CHAIN), "base": "claude-opus-5-5"}
+    path = models.write_settings(tmp_path, mapping)
+    assert models.read_settings(tmp_path) == mapping
+    assert json.loads(path.read_text(encoding="utf-8"))["models"]["heavy"] == CHAIN
+    models.write_settings(tmp_path, {"heavy": "claude-fable-5-2"})
+    assert path.read_text(encoding="utf-8") == ('{\n  "models": {\n    "heavy": "claude-fable-5-2"\n  },\n'
+                                                '  "version": 1\n}\n')
+
+
+def test_set_and_al_models_parse_a_chain():
+    assert models.parse_models("heavy=fake-hosted/m1,fake-local/m2,base=claude-opus-5-5", "--set") == {
+        "heavy": ["fake-hosted/m1", "fake-local/m2"], "base": "claude-opus-5-5"}
+    over = models.overrides(None, ["heavy=a/x,b/y"], None, environ={})
+    assert over["models"]["heavy"] == "a/x" and over["chains"]["heavy"] == ["a/x", "b/y"]
+    assert over["models_from"]["heavy"] == "--model"
+    assert "chains" not in models.overrides(None, ["heavy=a/x"], None, environ={})
+    assert "chains" not in models.overrides(None, None, None, environ={})
+    later = models.overrides(None, ["heavy=c/z"], None, environ={"AL_MODELS": "heavy=a/x,b/y"})
+    assert later["models"]["heavy"] == "c/z" and "chains" not in later
+    local = models.overrides(None, None, None, environ={}, settings={"heavy": ["a/x", "b/y"]})
+    assert local["chains"] == {"heavy": ["a/x", "b/y"]} and local["models_from"]["heavy"] == "local setting"
+
+
+def test_bad_chains_are_rejected(tmp_path):
+    with pytest.raises(ValueError, match="appears twice in the chain of tier heavy"):
+        models.parse_models("heavy=a/x,b/y,a/x", "--model")
+    for bad in (["a/x", "b y"], ["a/x", "b\x01"]):
+        path = models.write_settings(tmp_path, {"heavy": bad})
+        with pytest.raises(LayerError) as caught:
+            models.read_settings(tmp_path)
+        assert str(path) in str(caught.value)
+    with pytest.raises(ValueError):
+        models.check_chain(["a/x"])
+    with pytest.raises(ValueError):
+        models.check_chain(["a/x", "a/x"])
+    with pytest.raises(ValueError, match="expected TIER=MODEL_ID"):
+        models.parse_models("a/x,heavy=b/y", "AL_MODELS")
+
+
+def test_the_environment_carries_the_chain_to_fan_out_runs():
+    over = models.overrides(None, ["heavy=a/x,b/y,c/z", "base=claude-opus-5-5"], None, environ={})
+    again = models.parse_models(models.environment(over)[models.ENV_MODELS], models.ENV_MODELS)
+    assert again == {"heavy": ["a/x", "b/y", "c/z"], "base": "claude-opus-5-5"}
+    child = models.overrides(None, None, None, environ=models.environment(over))
+    assert child["models"] == over["models"] and child["chains"] == over["chains"]
 
 
 # ------------------------------------------------------------------------------------ runs

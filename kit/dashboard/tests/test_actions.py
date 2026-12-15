@@ -78,14 +78,15 @@ def start(running: Running, repo: str, action: str) -> str:
 
 
 def confirmed(running: Running, repo: str, action: str, choices: dict | None = None,
-              network: bool | None = None) -> str:
+              network: bool | None = None, agent: str | None = None) -> str:
     status, preview = post(running, {"repo": repo, "action": action})
     assert status == 200 and preview["nonce"], preview
     if preview.get("job"):          # create and adopt: the preview job (choices, dry run) ends first
         wait_job(running, preview["job"])
     status, body = post(running, {"repo": repo, "action": action, "confirm": preview["nonce"],
                                   **({"choices": choices} if choices is not None else {}),
-                                  **({"network": network} if network is not None else {})})
+                                  **({"network": network} if network is not None else {}),
+                                  **({"agent": agent} if agent is not None else {})})
     assert status == 202, body
     return body["job"]
 
@@ -637,3 +638,33 @@ def test_result_card_doc_is_served(ws, al, workspace_server):
     card = json.loads(running.json(f"/api/job/doc?id={job_id}&name=result.json")["text"])
     assert card["forge"]["kind"] == "forgejo" and card["next"][0].startswith("set FORGEJO_TOKEN")
     assert card["layer"] == real(ws) + "/fern.al"
+
+
+def test_agent_reaches_scout_and_author_and_the_preview_offers_it(ws, al, tmp_path, workspace_server):
+    running = workspace_server(ws, al=al)
+    status, preview = post(running, {"repo": "fern", "action": "create"})
+    assert status == 200 and preview["author_agents"] == ["claude-code", "pi", "grok"]
+    assert preview["author_agent"] == "claude-code"
+    if preview.get("job"):
+        wait_job(running, preview["job"])
+    status, body = post(running, {"repo": "fern", "action": "create", "confirm": preview["nonce"], "agent": "pi"})
+    assert status == 202, body
+    wait_job(running, body["job"])
+    steps = {s["name"]: s["argv"] for s in job_file(tmp_path / "jobs", body["job"])["steps"]}
+    assert ["--agent", "pi"] == steps["author"][steps["author"].index("--agent"):steps["author"].index("--agent") + 2]
+    assert "pi" in steps["scout"] and "--agent" in steps["scout"]
+    record = job_file(tmp_path / "jobs", body["job"])
+    assert record["preflight"][-2:] == ["--agent", "pi"]
+
+
+@pytest.mark.parametrize("action, agent, error", [
+    ("create", "codex", "agent: one of claude-code, pi, grok"),
+    ("create", "mock", "agent: one of claude-code, pi, grok"),
+    ("gen", "pi", "agent is for create, adopt and reauthor only"),
+])
+def test_agent_is_validated(ws, al, tmp_path, workspace_server, action, agent, error):
+    running = workspace_server(ws, al=al)
+    repo = "fern" if action == "create" else "pantry"
+    status, answer = post(running, {"repo": repo, "action": action, "confirm": "x", "agent": agent})
+    assert status == 400 and answer == {"error": error}, answer
+    assert wf.calls(al) == [] and not list((tmp_path / "jobs").glob("*/job.json"))

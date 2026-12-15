@@ -3,6 +3,7 @@ prints there is harmless, the host publishes the commit, and the prompt says tha
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 import re
 import subprocess
@@ -327,3 +328,169 @@ def test_an_unsandboxed_step_never_imports(make_layer, monkeypatch):
     monkeypatch.setattr(steps, "_execute_step", committing)
     steps.run_step(layer, run_state, {"steps": [BUILD]}, BUILD, stack)
     assert run_state.step_record("build", "script").get("status") == "passed"
+
+
+def connected(app: Path, where: Path) -> tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]:
+    """Host `git fetch` of a remote one commit ahead and `git fsck --connectivity-only`, in the app."""
+    where.mkdir(parents=True, exist_ok=True)
+    bare = bare_remote_ahead(app, where)
+    return host_git(app, "fetch", str(bare), "main"), host_git(app, "fsck", "--connectivity-only")
+
+
+def merge_in_sandbox(sb) -> str:
+    """A merge commit made through gitsafe in the run's worktree, as freshen's or deliver's merge is:
+    it lands only in the quarantine. Returns the new HEAD."""
+    app = sb.app_git.parent
+    blob = subprocess.run(["git", "-C", str(app), "hash-object", "-w", "--stdin"], input="side\n", env=host_env(),
+                          capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    base_tree = host_git(app, "rev-parse", "main^{tree}").stdout.strip()
+    listing = host_git(app, "ls-tree", base_tree).stdout
+    tree = subprocess.run(["git", "-C", str(app), "mktree"], input=f"{listing}100644 blob {blob}\tside-change.txt\n",
+                          env=host_env(), capture_output=True, text=True, timeout=60, check=True).stdout.strip()
+    side = subprocess.run(["git", "-C", str(app), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree,
+                           "-p", "main", "-m", "side change"], env=host_env(), capture_output=True, text=True,
+                          timeout=60, check=True).stdout.strip()
+    assert host_git(app, "update-ref", "refs/heads/side-change", side).returncode == 0
+    gitsafe.run(sb, ["-c", "user.name=adw", "-c", "user.email=adw@localhost", "merge", "--no-ff", "-m",
+                     "merge side-change", "refs/heads/side-change"], "test")
+    head = git(sb, "rev-parse", "HEAD").stdout.strip()
+    assert git(sb, "rev-parse", "HEAD^2").stdout.strip() == side
+    return head
+
+
+def assert_connected(results: tuple[subprocess.CompletedProcess, subprocess.CompletedProcess]) -> None:
+    fetched, checked = results
+    assert fetched.returncode == 0, fetched.stderr
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+
+
+def test_a_freshen_merge_is_imported_before_the_next_step_runs(sandbox, monkeypatch, tmp_path):
+    from adw_modules import evidence, freshen, proofplan
+
+    sb, stack = sandbox
+    app = sb.app_git.parent
+    review = {"name": "review", "kind": "review"}
+    merged: list[str] = []
+    seen: list[tuple] = []
+    monkeypatch.setattr(steps, "_review_kind", lambda layer, adw: "auto")
+    monkeypatch.setattr(freshen, "behind", lambda layer, state, stack_: 1)
+    monkeypatch.setattr(freshen, "run", lambda layer, state, adw, stack_, when: merged.append(merge_in_sandbox(sb)))
+    monkeypatch.setattr(proofplan, "has_table", lambda state: False)
+    monkeypatch.setattr(evidence, "prepare_context", lambda *args, **kwargs: None)
+    monkeypatch.setattr(steps, "_execute_step",
+                        lambda layer, state, adw, step, env_stack: seen.append(connected(app, tmp_path / "during")))
+
+    steps.run_step(stack.layer, stack.state, {"steps": [review]}, review, stack)
+
+    assert len(merged) == 1 and len(seen) == 1
+    assert_connected(seen[0])
+    assert host_git(app, "cat-file", "-e", merged[0]).returncode == 0
+    assert stack.state.step_record("freshen-review", "freshen").get("status") == "passed"
+
+
+def test_a_deliver_merge_that_hands_the_run_to_a_person_leaves_the_host_repository_connected(sandbox, monkeypatch,
+                                                                                            tmp_path):
+    from adw_modules import delivery
+    from adw_modules.errors import StepFailed
+
+    sb, stack = sandbox
+    app = sb.app_git.parent
+    # the layer is frozen: the run's stack carries one with a delivery target
+    stack.layer = dataclasses.replace(stack.layer, delivery={"stage": "integration", "branch": "main"})
+    reason = "delivery:conflict: handed to a person"
+    merged: list[str] = []
+
+    def before_ship(layer, state, adw, step, env_stack):
+        merged.append(merge_in_sandbox(sb))
+        raise StepFailed("deliver", reason)
+
+    monkeypatch.setattr(delivery, "before_ship", before_ship)
+    ship = {"name": "ship", "kind": "ship"}
+    with pytest.raises(StepFailed) as raised:
+        steps.run_step(stack.layer, stack.state, {"steps": [ship]}, ship, stack)
+    assert raised.value.reason == reason
+
+    assert_connected(connected(app, tmp_path / "after"))
+    assert host_git(app, "cat-file", "-e", merged[0]).returncode == 0
+    record = stack.state.step_record("deliver", "deliver")
+    assert record.get("status") == "failed"
+    assert reason in record.get("detail", "")
+    assert re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", (sb.admin / "HEAD").read_text().strip())  # still detached
+    gitsafe.verify(sb)
+
+
+def test_a_step_that_commits_then_fails_leaves_the_host_repository_connected(sandbox, monkeypatch, tmp_path):
+    from adw_modules.errors import StepFailed
+
+    sb, stack = sandbox
+    app = sb.app_git.parent
+    reason = "agent failed after committing"
+
+    def committing_then_failing(layer, state, adw, step, env_stack):
+        done = agent_commit(sb)
+        assert done.returncode == 0, done.stderr
+        raise StepFailed("build", reason)
+
+    monkeypatch.setattr(steps, "_execute_step", committing_then_failing)
+    with pytest.raises(StepFailed) as raised:
+        steps.run_step(stack.layer, stack.state, {"steps": [BUILD]}, BUILD, stack)
+    assert raised.value.reason == reason
+    record = stack.state.step_record("build", "script")
+    assert record.get("status") == "failed"
+    assert reason in record.get("detail", "")
+
+    head = git(sb, "rev-parse", "HEAD").stdout.strip()
+    assert host_git(app, "cat-file", "-e", head).returncode == 0
+    assert_connected(connected(app, tmp_path / "after"))
+
+
+def test_a_failed_import_after_a_failed_step_does_not_hide_the_step_error(sandbox, monkeypatch):
+    from adw_modules.errors import StepFailed
+
+    sb, stack = sandbox
+
+    def committing_then_failing(layer, state, adw, step, env_stack):
+        done = agent_commit(sb)
+        assert done.returncode == 0, done.stderr
+        raise StepFailed("build", "original")
+
+    def broken_import(sandbox_, commit, step):
+        raise StepFailed("build", "import broke")
+
+    monkeypatch.setattr(steps, "_execute_step", committing_then_failing)
+    monkeypatch.setattr(gitsafe, "import_objects", broken_import)
+    with pytest.raises(StepFailed) as raised:
+        steps.run_step(stack.layer, stack.state, {"steps": [BUILD]}, BUILD, stack)
+    assert raised.value.reason == "original"
+    record = stack.state.step_record("build", "script")
+    assert record.get("status") == "failed"
+    assert "original" in record.get("detail", "")
+    assert "import broke" not in record.get("detail", "")
+
+
+def test_removing_a_run_leaves_no_alternate_and_no_unreachable_head(sandbox, monkeypatch, tmp_path):
+    sb, stack = sandbox
+    app = sb.app_git.parent
+
+    def committing(layer, state, adw, step, env_stack):
+        done = agent_commit(sb)
+        assert done.returncode == 0, done.stderr
+
+    monkeypatch.setattr(steps, "_execute_step", committing)
+    steps.run_step(stack.layer, stack.state, {"steps": [BUILD]}, BUILD, stack)
+    head = git(sb, "rev-parse", "HEAD").stdout.strip()
+    worktree, admin, quarantine = Path(sb.worktree), Path(sb.admin), Path(sb.quarantine)
+
+    branch = f"bug/{ADW_ID}-sandboxed-commit"
+    stack.state.branch = branch
+    stack.worktree_option["keep"] = "never"
+    stack.teardown(success=True)
+
+    assert not worktree.exists()
+    assert not admin.exists()
+    assert not quarantine.exists()
+    assert not (sb.app_git / "objects" / "info" / "alternates").exists()
+    listed = host_git(app, "worktree", "list", "--porcelain").stdout
+    assert str(worktree) not in listed
+    assert_connected(connected(app, tmp_path / "after"))
+    assert host_git(app, "rev-parse", f"refs/heads/{branch}").stdout.strip() == head

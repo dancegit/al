@@ -6,6 +6,7 @@ import getpass
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from typing import Any, TextIO
 
 from . import affected, approvals, assign, budget, checkenv, decide, delivery, delivery_request, envs, envsource
 from . import events, ir, models
-from . import nested_engine, notify, placement, prepare, sandbox, selfrun, skips, testing
+from . import nested_engine, notify, overlap, placement, prepare, sandbox, selfrun, skips, testing
 from . import state as state_module, steps
 from . import slots
 from .agents import CLASSES
@@ -123,6 +124,13 @@ where the run executes (only for a layer that declares (placement …)):
   --restart              with --adw-id: start a lost run again on another host (or --on HOST) from the
                          last commit it pushed
 
+runs that change the same files:
+  a layer that declares areas and hot files in templates/areas.json puts runs that change the same
+  ones in a row: after planning, before build, a run whose plan names an area or hot file another live
+  run is changing waits (step `overlap`, without a run slot) until that run has ended, then builds on
+  the target branch. --parallel lets this run go at once; `al overlap LAYER RUN --go` lets a run that
+  already waits go.
+
 notifications: a --dry-run sends none of the layer's (notify …) messages unless --notify is given.
 
 exit codes: 0 passed or handed-over (the workflow ran to its end; handed-over: a rejected review or a
@@ -150,8 +158,9 @@ def _parser(adw: str) -> argparse.ArgumentParser:
     parser.add_argument("--dry-run", action="store_true", help="use the mock agent regardless of the ADW agent")
     parser.add_argument("--keep-worktree", action="store_true", help="never remove the worktree")
     parser.add_argument("--model-set", metavar="TIER", help="every agent step of this run uses TIER (see below)")
-    parser.add_argument("--model", action="append", default=[], metavar="TIER=MODEL_ID",
-                        help="use MODEL_ID for tier TIER in this run (repeatable)")
+    parser.add_argument("--model", action="append", default=[], metavar="TIER=MODEL_ID[,MODEL_ID…]",
+                        help="use MODEL_ID for tier TIER in this run (repeatable); a comma-separated list is a "
+                             "chain the pi agent falls back along")
     parser.add_argument("--agent", choices=models.AGENT_CHOICES,
                         help="run this run's claude-code agent steps on this CLI (default: the layer's local "
                              "setting, else claude-code)")
@@ -171,6 +180,8 @@ def _parser(adw: str) -> argparse.ArgumentParser:
     parser.add_argument("--on", metavar="HOST", help="run on this host of the layer's (placement …)")
     parser.add_argument("--follow", action="store_true", help="follow --adw-id on its host again and finish it here")
     parser.add_argument("--restart", action="store_true", help="start the lost run --adw-id again on another host")
+    parser.add_argument("--parallel", action="store_true", help="do not wait for another run that changes the same "
+                        "area or hot file (templates/areas.json)")
     return parser
 
 
@@ -269,7 +280,15 @@ def _new_state(adw_name: str, adw: dict[str, Any], args: argparse.Namespace, req
         testing={"requested": testing.normalise(requested)} if requested else {},
     )
     _record_approvals(state, args)
+    _record_parallel(state, args)
     return state
+
+
+def _record_parallel(state: state_module.ADWState, args: argparse.Namespace) -> None:
+    """--parallel: this run does not wait for another run that changes the same files (overlap.py)."""
+    if getattr(args, "parallel", False):
+        state.overlap["override"] = {"who": str(getattr(args, "approved_by", "") or _user())[:80], "via": "start",
+                                     "at": state_module.now()}
 
 
 def _check_replaces(layer: Any, old: str) -> str:
@@ -349,6 +368,7 @@ def _resumed_state(layer: Any, adw_name: str, args: argparse.Namespace) -> state
     if getattr(args, "testing", None):  # a resume may ask for another depth; later checks use it
         state.testing["requested"] = testing.normalise(args.testing)
     _record_approvals(state, args)
+    _record_parallel(state, args)
     return state
 
 
@@ -382,6 +402,7 @@ def summary_lines(layer: Any, state: state_module.ADWState) -> list[str]:
         *([f"gate:      {gate}"] if gate else []),
         f"review:    {review}",
         *([f"proof:     {_proof_line(state)}"] if _proof_line(state) else []),
+        *([f"overlap:   {overlap.summary_line(state)}"] if overlap.summary_line(state) else []),
         f"cost:      {budget.summary(state)}",
         *([f"models:    {_models_line(state)}"] if state.agent_calls else []),
         f"ship:      {ship}",
@@ -444,8 +465,14 @@ def _delivery_line(state: state_module.ADWState) -> str:
     if d.get("refused"):
         return f"{d.get('stage') or '?'} -> {d.get('branch') or '?'} (refused: {d['refused']})"
     where = f" @ {d['environment_name']}" if d.get("environment_name") else ""
-    return (f"{d.get('stage')} -> {d.get('branch')} ({d.get('entry', 'merge')}; "
+    line = (f"{d.get('stage')} -> {d.get('branch')} ({d.get('entry', 'merge')}; "
             f"delivered={d.get('delivered')}){where}")
+    refused = d.get("push_refused") or {}
+    if refused:
+        back = str(refused.get("restored") or "")[:12] or "unchanged"
+        line += (f"; refused: {refused.get('why')}; local {d.get('branch')} back at {back}; "
+                 f"next: {refused.get('next')}")
+    return line
 
 
 def _proof_line(state: state_module.ADWState) -> str:
@@ -615,7 +642,7 @@ def _speak(layer: Any, line: str) -> None:
 
 
 def _execute(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stack: envs.EnvStack,
-             take_over: bool = False) -> None:
+             take_over: bool = False, resumed: bool = False) -> None:
     stack.setup()
     state.save(layer.layer_dir)
     contained = selfrun.active()
@@ -633,6 +660,11 @@ def _execute(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stac
     sandbox.preflight(layer, state, adw, stack)  # podman stacks: current image, and what the workflow needs is there
     checkenv.preflight(layer, state, adw, stack)  # the podman environments its checks run #:in
     state.save(layer.layer_dir)
+    if resumed and not contained and not take_over:
+        from . import freshen
+
+        # a resume restarts on the current base, before any step's snapshot
+        freshen.on_resume(layer, state, adw, stack)
     prepare.run(layer, state, adw, stack)        # #:prepare (or postCreateCommand): once per run
     for step in adw.get("steps", []):
         if contained and step.get("kind") == "ship":
@@ -678,6 +710,21 @@ def _decision_line(state: state_module.ADWState) -> str:
             + (f"; answered {answered}" if answered else ""))
 
 
+def _remove_credential_copies(layer_dir: Path, adw_id: str) -> None:
+    """Delete the run's login copies (`agents/<run>/credentials/`, made by the agent-inside
+    container's credential sync) when the run ends. Only that folder of the run, never the host's own
+    login files under the home folder."""
+    run_dir = (Path(layer_dir) / "agents" / str(adw_id)).resolve()
+    copies = (Path(layer_dir) / "agents" / str(adw_id) / "credentials").resolve()
+    if copies.parent != run_dir or copies.name != "credentials":
+        return   # a symlink led it out of the run's folder
+    home = Path.home().resolve()
+    if copies == home or copies in home.parents or any(copies == (home / login).resolve().parent
+                                                      for login, _ in envs.CREDENTIALS.values()):
+        return   # never the home folder or a folder of the host's own logins
+    shutil.rmtree(copies, ignore_errors=True)
+
+
 def _stopped(layer: Any, state: state_module.ADWState, adw: dict[str, Any], stack: envs.EnvStack,
              failure: BaseException, args: argparse.Namespace) -> None:
     """A run stopped: here it is handed to a person and reported; on another host its work is
@@ -701,7 +748,7 @@ def _overrides_text(over: dict[str, Any]) -> str:
     if over.get("tier"):
         parts.append(f"tier {over['tier']}")
     if over.get("models"):
-        parts.append(",".join(f"{k}={v}" for k, v in over["models"].items()))
+        parts.append(models.render_models(over))
     if over.get("max_cost"):
         parts.append(f"max cost ${float(over['max_cost']):.2f}")
     if over.get("agent"):
@@ -782,6 +829,11 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
         label = request_label(state.prompt)
         print(f"[adw {state.adw_id}] class fixed from the request label: {state.klass}"
               + (f" ({label[1]})" if label else ""))
+    if not args.resume and not contained:
+        try:   # what the request names of the layer's areas and hot files (templates/areas.json)
+            overlap.at_start(layer, state)
+        except (LayerError, OSError) as exc:
+            print(f"[adw {state.adw_id}] warning: overlap estimate failed: {exc}")
     try:
         if request is not None and request.hooks is not None and not take_over:
             request.hooks.on_start(state)   # a taken-over run was announced when it was placed
@@ -792,7 +844,7 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
             if any(nested_engine.enabled(option) for option in sandbox.podman_options(layer)):
                 for removed in nested_engine.collect_stale_volumes(layer):
                     print(f"[adw {state.adw_id}] gc: removed stale nested-engine volume {removed}")
-            _execute(layer, state, adw, stack, take_over)
+            _execute(layer, state, adw, stack, take_over, resumed=bool(getattr(args, "resume", False)))
         reasons = [] if contained else handover_reasons(layer, state, adw)
         if contained:
             state.status = "delivered"
@@ -830,11 +882,18 @@ def _run(layer: Any, state: state_module.ADWState, adw: dict[str, Any], args: ar
                 print(f"[adw {state.adw_id}] warning: keeping the work failed: {type(exc).__name__}: {exc}")
                 stack.keep_worktree = True
             state.save(layer.layer_dir)
+        follower = getattr(stack, "_credential_follower", None)
         try:
             stack.teardown(state.status in ("passed", HANDED_OVER, "delivered"))
         except (StepFailed, LayerError, OSError) as exc:
             print(f"[adw {state.adw_id}] teardown failed: {exc}")
             state.status, exit_code = "failed", 1
+        if follower is not None:
+            follower.join(timeout=5)   # a sync in progress cannot write a copy back after the deletion
+        try:   # every status, also waiting: wrap_agent syncs a fresh copy on resume
+            _remove_credential_copies(layer.layer_dir, state.adw_id)
+        except OSError as exc:
+            print(f"[adw {state.adw_id}] warning: deleting the credential copies failed: {exc}")
         try:
             checkenv.close_all(state)
         except (StepFailed, LayerError, OSError) as exc:

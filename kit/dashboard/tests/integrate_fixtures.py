@@ -32,6 +32,7 @@ from pathlib import Path
 
 import settle_fixtures as sf
 import start_layer
+from fake_exec import write_executable
 
 ADW = "ship-it"
 ACCEPTANCE, CLEAN, REJECTED, PROTECTED, CHANGED, LANDED, REPLACED = (f"f000000{n}" for n in range(1, 8))
@@ -77,9 +78,10 @@ def _write(repo: Path, files: dict) -> None:
             continue
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
         if name.endswith(".sh"):
-            path.chmod(0o755)
+            write_executable(path, text)
+        else:
+            path.write_text(text)
     if "INDEX.md" in files and files["INDEX.md"] is None:   # regenerated, as its header says
         subprocess.run(["./index.sh"], cwd=repo, check=True, capture_output=True, timeout=30)
 

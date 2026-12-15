@@ -119,7 +119,7 @@ def test_pr_md_of_a_sibling_layer_names_paths_relative_to_the_layer(make_layer, 
     title, body = text.split("\n", 1)
     assert title == "# chore: Add unit tests for the pure helper functions of…"
     assert "Acceptance criteria:\n- one\n- two" in body                          # the whole request is in the body
-    assert f"`specs/plan-{ADW_ID}-plan.md`" in body
+    assert f"`specs/{ADW_ID}/plan-{ADW_ID}-plan.md`" in body
     assert f"`agents/{ADW_ID}/checks/test.1.log`" in body
     assert f"report (file): `artefacts/{ADW_ID}/report/out/report.txt`" in body
     # the document step's document travels to the reviewer, with where it is kept
@@ -133,7 +133,7 @@ def test_pr_md_of_an_in_repo_layer_names_paths_relative_to_the_repository(make_l
     text = (layer / "agents" / ADW_ID / "PR.md").read_text()
     _no_machine_path(text, tmp_path)
     assert text.startswith("# chore: Tidy the helpers\n")
-    assert f"`agentic/specs/plan-{ADW_ID}-plan.md`" in text
+    assert f"`agentic/specs/{ADW_ID}/plan-{ADW_ID}-plan.md`" in text
     assert f"`agentic/agents/{ADW_ID}/checks/test.1.log`" in text
     assert f"`agentic/artefacts/{ADW_ID}/report/out/report.txt`" in text
     assert f"`agentic/docs/chore-{ADW_ID}-helper-tests.md`" in text

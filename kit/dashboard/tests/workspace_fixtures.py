@@ -18,6 +18,7 @@ import sys
 from pathlib import Path
 
 import fixtures
+from fake_exec import write_executable
 
 IDENTITY = ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid"]
 
@@ -203,8 +204,7 @@ def fake_al(path: Path, *, sleep: float = 0, exit: int = 0, out: str = "", lines
                  "writes": writes or {}, "fail": {k: list(v) for k, v in (fail or {}).items()},
                  "streams": {k: str(v) for k, v in (streams or {}).items()}, "hold": dict(hold or {}),
                  "choices": choices or CHOICES, "card": card or CARD}
-    path.write_text(FAKE_AL.format(python=sys.executable, behaviour=repr(behaviour)))
-    path.chmod(0o755)
+    write_executable(path, FAKE_AL.format(python=sys.executable, behaviour=repr(behaviour)))
     return path
 
 

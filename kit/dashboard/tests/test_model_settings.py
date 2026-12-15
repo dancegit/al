@@ -197,7 +197,7 @@ def test_read_only_mode_refuses_and_says_so(fx):
 def test_unwritable_settings_directory_says_why(models_server, fx):
     directory = settings_file(fx).parent
     directory.mkdir(parents=True)
-    directory.chmod(0o500)
+    directory.chmod(0o500)  # a directory, never exec'd
     try:
         models = view(models_server)
         assert models["writable"] is False and "agents/settings is not writable here" in models["why"]
@@ -205,8 +205,42 @@ def test_unwritable_settings_directory_says_why(models_server, fx):
         assert status == 409 and "al models LAYER --set TIER=ID" in data["error"]
         assert not settings_file(fx).exists()
     finally:
-        directory.chmod(0o700)
+        directory.chmod(0o700)  # a directory, never exec'd
 
 
 def test_unknown_layer_is_404(models_server):
     assert post(models_server, {"layer": "nope", "tier": "heavy", "model": "claude-fable-5-2"})[0] == 404
+
+
+# ------------------------------------------------------------------------------------ model chains (pi)
+
+CHAIN_A, CHAIN_B = "openrouter/meta/muse-ember-1.1:free", "inkling2-local/inkling-2-mini"
+
+
+def test_a_chain_is_written_as_a_list_and_shown_in_the_snapshot(models_server, fx):
+    status, data = post(models_server, {"layer": "demo-shop", "tier": "heavy", "model": [CHAIN_A, CHAIN_B]})
+    assert status == 200 and data["ok"] is True
+    assert json.loads(settings_file(fx).read_text())["models"] == {"heavy": [CHAIN_A, CHAIN_B]}
+    assert settings_file(fx).read_text() == d.render_settings({"heavy": [CHAIN_A, CHAIN_B]})
+    heavy = tier(view(models_server), "heavy")
+    assert (heavy["model"], heavy["chain"], heavy["source"]) == (CHAIN_A, [CHAIN_A, CHAIN_B], "local setting")
+    assert heavy["local"] == [CHAIN_A, CHAIN_B]
+
+
+@pytest.mark.parametrize("model", [[CHAIN_A, CHAIN_A], [CHAIN_A, "b c"], [], [1]])
+def test_a_chain_with_a_bad_or_repeated_id_is_400(models_server, fx, model):
+    assert post(models_server, {"layer": "demo-shop", "tier": "base", "model": "claude-sonnet-5-5"})[0] == 200
+    before = settings_file(fx).read_bytes()
+    status, data = post(models_server, {"layer": "demo-shop", "tier": "heavy", "model": model})
+    assert status == 400 and data["error"]
+    assert settings_file(fx).read_bytes() == before
+
+
+def test_a_single_id_still_writes_the_same_bytes(models_server, fx):
+    status, data = post(models_server, {"layer": "demo-shop", "tier": "heavy", "model": "claude-fable-5-2"})
+    assert status == 200
+    assert settings_file(fx).read_bytes() == d.render_settings({"heavy": "claude-fable-5-2"}).encode()
+    assert settings_file(fx).read_bytes() == b'{\n  "models": {\n    "heavy": "claude-fable-5-2"\n  },\n  "version": 1\n}\n'
+    assert "chain" not in tier(data["models"], "heavy")
+    status, _ = post(models_server, {"layer": "demo-shop", "tier": "heavy", "model": ["claude-haiku-5-5"]})
+    assert status == 200 and json.loads(settings_file(fx).read_text())["models"] == {"heavy": "claude-haiku-5-5"}

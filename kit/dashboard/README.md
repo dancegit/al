@@ -43,8 +43,9 @@ kit/dashboard/run-in-podman.sh ~/code/myapp.al                    # in its own c
 | `--layer DIR` | watch this layer (a directory with `agentic-layer.json`); repeatable |
 | `--scan DIR` | find layers below DIR, in-repo ones included (depth `--scan-depth`, default 4; `.git`, `node_modules`, `trees`, `testbeds`, … are skipped); rescanned every 10 s, so new layers appear; a layer in another git worktree of a repository already listed, with the same layer name, is not listed again (`--layer` always lists) |
 | `--port N` | default 8765 |
-| `--bind ADDR` | default 127.0.0.1; a non-loopback address is refused unless `--token` is given |
+| `--bind ADDR` | default 127.0.0.1; a non-loopback address is refused unless `--token` or a password is given |
 | `--token T` | every request needs it (`?token=T` once, then an HttpOnly cookie; or `Authorization: Bearer T`); also read from `AL_DASHBOARD_TOKEN` |
+| `--password-file PATH` | a login with the password in this file; see Access below; also `AL_DASHBOARD_PASSWORD_FILE`, or the password itself in `AL_DASHBOARD_PASSWORD` |
 | `--open` | open the page in a browser |
 | `--poll S` | seconds between file polls (default 0.75) |
 | `--no-podman` | never call podman |
@@ -70,9 +71,9 @@ kit/dashboard/run-in-podman.sh ~/code/myapp.al                    # in its own c
 
 | View | What it shows |
 |---|---|
-| **Now** (`1`) | every run in flight: layer, workflow, request, current step, the agent's latest action in one line ("editing tests/test_basic.py", "running pytest", "thinking"), elapsed time, cost so far, whether it waits for a slot (which slot, who holds it, from agents/.slots/<pool>.<n>.lock, "holder unknown" when a file cannot be read, and for how long, with a "queued" badge; a run merging new base commits before review or re-running its checks after that says so, check by check), its container (name, state, CPU and memory when podman is available); a **Subscription usage** panel per layer: what the agent CLI last reported about the subscription's usage windows (5-hour, weekly, or whatever name the CLI uses): share used as a bar, status, reset time, when and by which run it was reported, and the layer's threshold when it declares one. It has three states: the windows, "API key: not applicable" (the last call ran on an API key), "no data yet"; where the CLI gave no share it says so. It is not a live meter: it changes when an agent call ends. Then slot pools per layer (runs / agents / checks, held / total, from the lock files) and leased ports. For a layer that places its runs on hosts (`(placement auto #:hosts …)`) a **Hosts** panel: each declared host with this layer's runs executing there now of its limit (and runs being started), its load average and CPUs, memory free, disk free, whether the sandbox image is there and how each agent logs in; a host that gave no answer says "no answer" with the reason. The run counts are live; the load facts are as old as the scheduler's last survey, and the panel says how old that is ("no survey yet" before the first). Each run of such a layer carries a **host badge** (`⌂ build-1`, `⌂ home` for a run that stayed; `· gate at home` once it came back for the gate, `· no answer` when it was lost) on its card, in the runs list and on its page. Then recently finished runs. Dollars of runs whose calls ran on a subscription are marked "API-equivalent" |
+| **Now** (`1`) | every run in flight: layer, workflow, request, current step, the agent's latest action in one line ("editing tests/test_basic.py", "running pytest", "thinking"), elapsed time, cost so far, whether it waits for a slot (which slot, who holds it, from agents/.slots/<pool>.<n>.lock, "holder unknown" when a file cannot be read, and for how long, with a "queued" badge; a run merging new base commits before review or re-running its checks after that says so, check by check; a run waiting after planning for another run that changes the same area or hot file says `waiting for <run> (same area: <name>)` with the same badge), its container (name, state, CPU and memory when podman is available); a **Subscription usage** panel per layer: what the agent CLI last reported about the subscription's usage windows (5-hour, weekly, or whatever name the CLI uses): share used as a bar, status, reset time, when and by which run it was reported, and the layer's threshold when it declares one. It has three states: the windows, "API key: not applicable" (the last call ran on an API key), "no data yet"; where the CLI gave no share it says so. It is not a live meter: it changes when an agent call ends. Then slot pools per layer (runs / agents / checks, held / total, from the lock files) and leased ports. For a layer that places its runs on hosts (`(placement auto #:hosts …)`) a **Hosts** panel: each declared host with this layer's runs executing there now of its limit (and runs being started), its load average and CPUs, memory free, disk free, whether the sandbox image is there and how each agent logs in; a host that gave no answer says "no answer" with the reason. The run counts are live; the load facts are as old as the scheduler's last survey, and the panel says how old that is ("no survey yet" before the first). Each run of such a layer carries a **host badge** (`⌂ build-1`, `⌂ home` for a run that stayed; `· gate at home` once it came back for the gate, `· no answer` when it was lost) on its card, in the runs list and on its page. Then recently finished runs. Dollars of runs whose calls ran on a subscription are marked "API-equivalent" |
 | **Runs** (`2`) | opens on **Needs you**: the runs that still need someone, each with a one-line reason and the next action (below). Chips switch to **Running**, **Landed**, **Settled** or **All**, each with its count; the filters (layer, workflow, status, class, dates, text) apply inside a chip, sortable by time, cost and duration; count, pass rate, total and median cost and time. The header reads "N need you", and the Runs link carries the same count; a host column when any listed run has a host. The status `lost` is a run whose host stopped answering: it is finished (it counts in the pass rate like a failed run) and its page says why and when |
-| **Run** | the workflow as a graph from the layer's IR (agent / check / review / ship / fan-out nodes; `when` branches stacked in one column; resolve loops and the review → patch → re-check loop as back-edges; fan-out candidates as lanes linked to their own runs), coloured live with duration and cost per node; a timeline of every step, check attempt, resolve agent, reviewer, patch round and gate re-run, with agent / check / slot-wait totals, setup bars at the top for a sandbox image build (`building sandbox image <recipe> (<size>)`) and the preflight (`preflight: all checks passed` or `preflight: missing <checks>`) from `env.build.*` / `env.preflight` events (while a build runs the run's current action reads "building the sandbox image"), and marks for what the CLI reported about subscription usage, a limit stop and a wait for a reset (`limit.*` events); cost and tokens per agent ("API-equivalent" when the calls ran on a subscription); the outcome: gate decision and reasons, ship target or PR, **why the run stopped** (a run a subscription limit stopped carries a "limit stop" mark and a "Subscription limit" block with the window, the share used and the reset time) and what the agent asks a human to do, review verdicts per round and reviewer with issues by severity. The head and the step view show the same slot-wait, merge or re-check line as the Now card, the review step reads "not started: rechecking first" while the checks are re-run, and a slot-wait bar says how long it waited ("waited 2 min for an agent slot"). Under the timeline's bars, one line per step that ran: the step's name (a link to it) and a one-sentence plain-language summary of its main artefact, "summarising…" while it is being made, "—" without one, and one "no summary: REASON" note under the list when summaries are off or one failed. |
+| **Run** | the workflow as a graph from the layer's IR (agent / check / review / ship / fan-out nodes; `when` branches stacked in one column; resolve loops and the review → patch → re-check loop as back-edges; fan-out candidates as lanes linked to their own runs), coloured live with duration and cost per node; a timeline of every step, check attempt, resolve agent, reviewer, patch round and gate re-run, with agent / check / slot-wait totals, setup bars at the top for a sandbox image build (`building sandbox image <recipe> (<size>)`) and the preflight (`preflight: all checks passed` or `preflight: missing <checks>`) from `env.build.*` / `env.preflight` events (while a build runs the run's current action reads "building the sandbox image"), and marks for what the CLI reported about subscription usage, a limit stop and a wait for a reset (`limit.*` events); cost and tokens per agent ("API-equivalent" when the calls ran on a subscription); the outcome: gate decision and reasons, ship target or PR, **why the run stopped** (a run a subscription limit stopped carries a "limit stop" mark and a "Subscription limit" block with the window, the share used and the reset time) and what the agent asks a human to do, review verdicts per round and reviewer with issues by severity. The head and the step view show the same slot-wait, merge, re-check or overlap-wait line as the Now card (a run waiting in its `overlap` step names the run it waits for and why), the review step reads "not started: rechecking first" while the checks are re-run, and a slot-wait bar says how long it waited ("waited 2 min for an agent slot"). Under the timeline's bars, one line per step that ran: the step's name (a link to it) and a one-sentence plain-language summary of its main artefact, "summarising…" while it is being made, "—" without one, and one "no summary: REASON" note under the list when summaries are off or one failed. |
 | **Step** | the exact prompt (sections collapsible), the transcript as one row per event: what the agent said, tool calls summarised (file read / edit with a diff / write, shell command, search pattern), results collapsed with size, errors marked, thinking as a marker, the final cost / turns / time. Filters (kind, errors only, tool), search with highlight, follow mode, raw JSON of any event, download of the raw `.jsonl`. Checks: every attempt's log with ANSI colours, its exit code and the resolve agent that followed. Under the head of an agent step the runtime checked, one line: "Stayed in its step" (HEAD unchanged, no refs changed, nothing outside the worktree), or "Left its step:" with the violation, what was restored and what was left for a person Next to a check's exit code an amber `N skipped` badge shows when the attempt skipped tests (its title lists the reasons, `no podman ×2`), and `in ENV` for a check that runs `#:in` another environment option; the graph's check node reads `N skipped` too. A check the runtime decided not to run has a decision instead of an attempt: a `not affected` badge with why and the paths that were compared, or a `reused` badge with the step whose pass on the same tree was reused and the tree hash (the log shown is that run's log); neither carries an exit code. Under the step's head line, a **Summary** block of the step's main artefact (its plan, output, last check log, review verdict or `PR.md`): 3 to 6 plain sentences, the model that wrote them and "the full text is the source", with a link to the document or to the full log below; without one, a small "no summary: REASON" note. |
 | **Documents** | what the run has written for people to read, as soon as each file exists: the plan, the `.md` / `.txt` / `.json` / `.log` outputs its steps recorded (a review's `patch-<n>` plans among them), review patch plans, `PR.md` (the handoff or PR text) and other text files in `agents/<id>/`, each reviewer's verdict (`review-*/output.txt`) and text artefacts; with the step that produced each, its size and time. **View** renders Markdown in the page (with a raw toggle), pretty-prints JSON and shows text as text; **Download** saves the exact file, **Download all** a zip of them all. A step's panel links the documents it produced (the plan on `plan-feature`). A new document appears live A viewed document has the same **Summary** block between its head and its text, with a "full text ↓" link that scrolls to the text, or the "no summary: REASON" note. |
 | **Artefacts** | screenshots as thumbnails (click for full size), videos playable in the page with their keyframes, logs with their tail, all with the step that collected them; when an artefact's limit (`#:max-files`) kept files from the reviewers, a line under it says how many: "shots: 3 more files matched and were not handed to the reviewers" (the manifest's `left-out` entry) |
@@ -370,6 +371,7 @@ chat. Keys: `j`/`k` move through runs, nodes or transcript events, `Enter` opens
 Everything comes from files the runtime already writes. The dashboard itself writes
 agents/settings/models.json and agents/settings/agent.json (the Models panel), agents/settings/testing.json (the Testing panel),
 agents/settings/review.json (the "Ship without review" card),
+agents/settings/toolchain.json (the Toolchain card),
 agents/settings/assign.json (the Automatic switch of Needs you),
 agents/<id>/testing-request.json ("Full before it ships") and, for the actions, its jobs directory; starting
 work is done by the layer's own `adws/dispatch.py --start`, which writes the run's files; the
@@ -387,13 +389,14 @@ holds gets `state.json` set to failed at its step, and a `run.end` event is appe
 | `agents/<id>/summaries/<sha256>.json` | a cached summary of one artefact of the run, written by the layer's launcher: `version`, `sha256`, `path`, `line`, `summary`, `truncated`, `bytes`, `model`, `tier`, `cost`, `at`; read only when its `version` is 1 and its `sha256` matches the file's current bytes; never listed as a document |
 | `agents/<id>/summaries/calls.jsonl` | one line per summary call (`t`, `sha256`, `agent`, `kind`, `tier`, `model`, `cost`, `status`, `seconds`, `bytes`; never the document or the answer), written by the launcher; its line count is the run's limit of 40 calls |
 | `adws/adw_modules/summaries.py` | its presence enables making summaries; `dispatch.py --summarise RUN --path REL --json` is run for each one (without it the page says "this layer was generated before summaries: run `al gen NAME`") |
-| `agents/<id>/state.json` | status, class, request, step records (status, start, end, detail, the agent, model and model tier used), every agent call's tier and why it was chosen (`agent_calls`), cost and spending limits (`cost`, `budget`: a run a limit stopped carries a distinct "budget stop" mark; `cost.billing` for "API-equivalent"), what the run recorded about subscription usage (`usage`: billing mode, the limit that stopped it, waits), script steps (`scripts`), checks (with `outcome` and `why` when the runtime recorded them), what the checks proved (`check_results`), review rounds, ship and gate, fan-out candidates and a candidate's parent (`fanout_parent`), artefacts. Liveness: `pid`, `host` and `heartbeat` (refreshed every ~5 s). A run whose state says running but whose heartbeat is older than 20 s while its process is gone is shown as **died**, with when it was last seen (other host, or inside the container where pids are not visible: after 5 min without a heartbeat) (on this host, a died run is written failed, as above). Older files without newer keys are fine. A run without `state.json` is shown as `unknown` from its `run.log`; `remote` (a run placed on a host): the host badge, and while its `phase` is `remote` the run is judged alive by its heartbeat alone (the local pid is a proxy; died after 300 s without one), never by a local pid; the status `lost` |
+| `agents/<id>/state.json` | status, class, request, step records (status, start, end, detail, the agent, model and model tier used), every agent call's tier and why it was chosen (`agent_calls`), cost and spending limits (`cost`, `budget`: a run a limit stopped carries a distinct "budget stop" mark; `cost.billing` for "API-equivalent"), what the run recorded about subscription usage (`usage`: billing mode, the limit that stopped it, waits), script steps (`scripts`), checks (with `outcome` and `why` when the runtime recorded them), what the checks proved (`check_results`), review rounds, ship and gate, fan-out candidates and a candidate's parent (`fanout_parent`), artefacts. Liveness: `pid`, `host` and `heartbeat` (refreshed every ~5 s). A run whose state says running but whose heartbeat is older than 20 s while its process is gone is shown as **died**, with when it was last seen (other host, or inside the container where pids are not visible: after 5 min without a heartbeat) (on this host, a died run is written failed, as above). Older files without newer keys are fine. A run without `state.json` is shown as `unknown` from its `run.log`; `remote` (a run placed on a host): the host badge, and while its `phase` is `remote` the run is judged alive by its heartbeat alone (the local pid is a proxy; died after 300 s without one), never by a local pid; the status `lost`; `overlap` (a run of a layer that declares areas and hot files in `templates/areas.json`): a run waiting for another run that changes the same area or hot file reads as `queued` with pool `overlap`, text `waiting for <run> (same area: <name>)`, and the summary carries the record (`overlap`: areas, hot files, since when it changes them, the override, whom it waits for, the refresh of its base); such a wait is never counted as a wait for a slot |
 | `agents/subscription-usage.json` | the Now view's "Subscription usage" panel: the billing mode and the latest report per usage window, written by the runtime after each agent call. Read-only, polled like the run files; a change is pushed to the page. Missing = "no data yet"; anything unreadable or of the wrong type is ignored, and its content is shown as text |
 | `agents/hosts.json` | the Now view's "Hosts" panel, for a layer whose IR has a `placement`: the scheduler's last survey (`at`, per host its runs, limit, CPUs, load, memory, disk, image and logins, or `silent` with the reason; `pending` starts), merged with the declared hosts in their order and the layer's running runs per host (a run counts on its host while `state.json` `remote.phase` is `remote`, else at home). Read-only, polled like the run files; a change is pushed to the page. Missing or without a readable `at` = "no survey yet"; a host the survey does not name = "not surveyed yet"; every value is shown as text |
-| `agents/settings/models.json` | the Now view's "Models" panel: the layer's local model setting (`{"models": {TIER: MODEL_ID}, "version": 1}`, never committed), the same file `al models LAYER --set TIER=ID` writes. With the IR's agent tiers it gives each tier's model and its source (`local setting`, `layer`, `built-in default`). Polled like the usage file; a change is pushed to the page. An unreadable file is shown as an error and not used. Also the one file the dashboard writes (see Safety) |
-| `agents/settings/agent.json` | the Models panel's `agent` row: which CLI runs the layer's `claude-code` agent steps (`{"agent": "grok", "version": 1}`, never committed; no file means claude-code), the same file the runtime reads when a run starts (`--agent` and `AL_AGENT` win over it). When it is `grok`, each tier row also shows `→ MODEL`, the grok model a call of that tier uses. Written by the panel after a confirmation (see Safety) |
+| `agents/settings/models.json` | the Now view's "Models" panel: the layer's local model setting (`{"models": {TIER: MODEL_ID or [MODEL_ID, …]}, "version": 1}`, never committed; a list is a chain of pi models the pi agent falls back along), the same file `al models LAYER --set TIER=ID[,ID…]` writes. The Models panel shows a chain as `a → b → c` and edits it as comma-separated ids in the custom field. With the IR's agent tiers it gives each tier's model and its source (`local setting`, `layer`, `built-in default`). Polled like the usage file; a change is pushed to the page. An unreadable file is shown as an error and not used. Also the one file the dashboard writes (see Safety) |
+| `agents/settings/agent.json` | the Models panel's `agent` row: which CLI runs the layer's `claude-code` agent steps (`{"agent": "grok", "version": 1}`, never committed; no file means claude-code), the same file the runtime reads when a run starts (`--agent` and `AL_AGENT` win over it). When it is `grok` (or `pi`), each tier row also shows `→ MODEL`, the grok (pi) model a call of that tier uses. Written by the panel after a confirmation (see Safety) |
 | `agents/settings/testing.json` | the Testing panel's level: the layer's local testing setting (`{"version": 1, "level": "light\|standard\|heavy"}`, never committed), the file `al testing LAYER --set LEVEL` writes; read and written by `read_testing_setting` / `write_testing_setting`, mirrors of the runtime's `testing.read_setting` / `write_setting`. An unreadable file is shown as an error and not used |
 | `agents/settings/review.json` | the "Ship without review" card's override: the layer's local ship-without-review limit per auto review option (`{"version": 1, "maxDiffLines": {ID: N}, "set": {ID: {"who", "via", "at"}}}`, N from 1 to 50000, `set` optional, never committed), the file `al review LAYER --set ID=N` writes; read and written by `read_review_setting` / `write_review_setting`, mirrors of the runtime's `reviewpolicy.read_setting` / `write_setting` (the same bytes for the same arguments). An unreadable file is shown as an error and not used. Polled like the other settings |
+| `agents/settings/toolchain.json` | the Toolchain card: this machine's directory per host tool (`{"tools": {NAME: "/abs/dir"}}`, NAME in lowercase letters, digits, `.`, `_` and `-`, never committed; `al check` flags a tracked one), the file the runtime reads for a cmd declared `#:interpreter (host-tool NAME)` (IR `hostTool`); read and written by `read_toolchain_setting` / `write_toolchain_setting`, mirrors of the runtime's `cmdenv.read_tools` / `render_tools` (the same bytes). A broken file is shown as an error and lists no tool. Polled like the other settings |
 | `adws/adw_modules/review.py` | the layer's gate, read only for one line: `READS_LOCAL_LIMIT = True` says the gate applies the local limit. Without it (a layer generated before the setting existed) the card writes nothing and shows an override that is there anyway as "not read by this layer's gate" |
 | `agentic.rkt` (and the files it names with `(include "FILE")` inside the layer directory) | read as text for the card's sources only: which keywords each `(review auto …)` form writes (`layer definition`), which it leaves out (`al's default`); comments and strings do not count. A definition that cannot be read, or that has no form of an option's id, gives `compiled layer` |
 | `agents/settings/assign.json` | the Automatic switch of the Needs-you view: the dashboard's own local setting (`{"version": 1, "auto": true}`, never committed, read by no runtime module), written atomically by `POST /api/assign {action: "auto", on: true}` and removed when it is switched off (`read_assign_auto` / `write_assign_auto`). A file of any other shape is shown as an error under the switch and nothing is given |
@@ -615,7 +618,8 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   `--max-turns 1`) in an empty temporary directory, or the mock agent's `mock/helper.json`. It answers with
   one JSON object per turn. Its only tools are a fixed, read-only registry inside the dashboard
   (`HELPER_TOOLS`: `list_runs`, `run_summary`, `run_documents`, `startables`, `repo_state`, `queue`,
-  `layers`, `needs_you`, `propose`; every one but `layers` takes an optional `layer`); it cannot read files,
+  `layers`, `needs_you`, `navigate`, `propose`; every one but `layers` and `navigate` takes an optional
+  `layer`); it cannot read files,
   run processes or write. Every tool result is redacted (see "Page context") before the agent reads it. Recognised speech is quoted to it
   as data. `needs_you` lists the layer's runs under Needs you, with why and what comes next. Read-only
   questions ("what is running", "what needs me", "what did run X do") are answered at once: no question,
@@ -665,6 +669,49 @@ or no. How to use it: "Talk to the dashboard" in `docs/GUIDE.md`.
   read-back, and the time left; its state line says "Waiting for your answer" (`data-state="asking"`) or
   "Waiting for yes or no" (`waiting`) beside listening, thinking and speaking. Every step works by keyboard
   (Tab, Enter or Space on the buttons) and by typing.
+
+- **Navigation.** In the dock the person says "open", "show" or "go to X" ("take me to", "bring up", "jump
+  to", "switch to"), "go back" or "home". The server recognises those forms itself, only while nothing is
+  asked (no agent call), and resolves X against its own data (`resolve_nav`): the fixed views (Now, Needs you,
+  the running runs, the runs list, Layers, Repos), the watched layers, the workspace's repositories (at most
+  200) and the newest runs (`NAV_RUNS`, 300: their title, the first `NAV_TEXT_CHARS` (400) characters of the
+  request, the layer, workflow, class, status, failed, current and waiting step, and for a run under Needs
+  you its reason). In order: an exact run id (in two layers: the target's, else "which one?"); a run id
+  prefix of 4 to 7 characters, also said one by one ("run c 4 f 1"); a layer, repository or view named exactly
+  (a word like "layer", "run" or "repository" narrows the kind); else every word is scored (equal, a prefix,
+  or close as heard) and the best match wins ("the run that failed at evidence"). Places within 0.1 of the
+  best are read back as "Which one: A; B; or C?" with at most `NAV_OPTIONS` (3) options as buttons, answered
+  by label, ordinal or run id; unclear twice, then nothing happens. A match goes to the page at once: the
+  answer of `POST /api/voice/turn` carries `navigate` and the reply is the destination's opening ("Opening run
+  c4f1a2b3 of layer shopfront. It is failed, stopped at test-ts: …"), so the same reply addresses the new page
+  and the next turn's context is that page. Words that match nothing go to the agent as before, and its
+  `navigate` tool does the same for free speech. A target that names an action (a word of `NAV_ACTIONS`:
+  approve, resume, retry, merge, pull, pr, start, stop, cancel, ship, deploy, push, …) is not navigation:
+  "open a pull request for run c4f1" or "show me run c4f1 and approve it" goes to the agent, and the action
+  still needs the yes. The `navigate` tool takes names, as heard, or a candidate's exact hash: a URL, a path
+  or a hash that is not a candidate is refused (`NAV_ADDRESS_RX`) and nothing navigates. Each dock turn
+  sends `back` (whether the Navigation API reports an earlier dashboard entry; false without the API): on the
+  first entry "go back" answers `{hash: "#/now"}` and opens Now instead of leaving the dashboard. Only the
+  dock navigates (a page's own panel would not
+  survive the route change; the tool answers "navigation works from the voice dock"). Navigation is
+  read-only: it never creates a proposal and needs no yes; every change of state keeps the question,
+  read-back and yes. What is searched and said is capped and redacted as the page context is (below).
+- **Enable voice.** A layer without `(voice …)` offers **Enable voice** in three places: the dock's
+  "N layers without voice" list, the layer page's head (beside a "voice off" badge) and its **Voice**
+  settings card. The button posts `POST /api/voice/enable {layer}` for a confirm step that shows what runs and
+  what changes; Confirm sends the preview's nonce (single use, 10 minutes). For most layers this is the
+  workspace action `voice` (unlisted on the Repos view): a job runs `al voice LAYER enable`, which declares
+  `(voice kokoro)`, writes only the compiled definition and `adws/voice/`, commits exactly those paths when
+  the layer is in a git repository (never pushed) and downloads the speech models once; the page shows the
+  running step, then "voice is enabled" and reloads the layer, or "enabling voice failed: …" with a link to
+  the job. A layer whose definition reaches its default branch only by **promotion** (in-repo, the default
+  branch a stage agents may not merge into, fed by a promotion — al's own layer) is not committed to: Confirm
+  starts a run of the layer's shipping workflow (class `chore`, a fixed request and a request key fixed per
+  layer, so a second click finds the same run), and the dialog and the result say voice is on "with the next
+  promotion". The button is disabled, with why and the command to run by hand, on a `--read-only` or
+  `--no-actions` dashboard, without the al tool or a workspace, when the layer's repository is not in the
+  workspace, or (promotion) when starting is off or no workflow ships. `voice_status`'s `enable` is that view
+  (`null` for a layer with voice).
 
 ### Page context
 
@@ -796,15 +843,70 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   force today, so a person sees whether it was changed since. `outcome.handover` and the block's "gate
   reasons" keep the raw reason.
 
+## Access: token, password, read-only
+
+**Nothing configured.** The dashboard listens on loopback only and accepts only a loopback `Host`
+header (against DNS rebinding); whoever reaches the port sees and uses it.
+
+**`--token T`** (or `AL_DASHBOARD_TOKEN`). Every request needs the token: `?token=T` once, after which
+an HttpOnly cookie carries it, or `Authorization: Bearer T`. A write takes it from the header or the
+cookie only, never from the URL.
+
+**Password.** `--password-file PATH` (default from `AL_DASHBOARD_PASSWORD_FILE`) or the password itself
+in `AL_DASHBOARD_PASSWORD`; giving both is a usage error, and there is no default: without one of them
+there is no login. The file is one line (`chmod 600` it: a file readable by group or others gets a
+warning naming its path and mode). The value is never logged or shown, is kept only as an HMAC under a
+random key of the process, and `AL_DASHBOARD_PASSWORD` is removed from the environment as soon as it is
+read, so no agent, action or speech service inherits it. The browser logs in on the page `/login`,
+which sends `POST /api/login {"password": …}`; a correct password opens a session, sent as the cookie
+`al_dashboard_session` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 12 hours, plus `Secure` when the
+page's `Origin` is https). **Log out** in the top bar sends `POST /api/logout`, which ends the session
+and clears the cookie. Without a session only `/login`, `/static/login.js` and `/static/app.css` are
+served; `/` answers 303 to `/login` and everything else 401 `login required`. After 5 wrong passwords
+from one client address within 60 seconds, further attempts answer 429 with `Retry-After` and the
+password is not compared until the minute has passed (behind a proxy every browser has the proxy's
+address, so they count together; sessions already open are not affected). Sessions live in memory and
+end when the dashboard restarts. An open event stream is not cut when its session expires or logs out
+elsewhere; the next request is refused, and the page goes to `/login`. A non-loopback `--bind` is
+accepted with a password, and the Host check is then replaced by the session.
+
+**Both.** With `--token` and a password, the token is checked first (401 `token required`), then the
+session (401 `login required`).
+
+**`--read-only`.** Unchanged: logging in and out work, every write is refused.
+
+**Origin.** Every POST, login and logout included, needs an `Origin` header equal to `http://<Host>`;
+with a password `https://<Host>` too (a TLS proxy in front, which must pass `Host` on). It is compared
+with the request's own `Host`; no name is configured. A missing or other Origin is 403.
+
+To make a password without writing one down anywhere else:
+`(umask 077; python3 -c 'import secrets; print(secrets.token_urlsafe(24))' > FILE)`, then
+`al dashboard ~/code --password-file FILE`.
+
+## Toolchain
+
+A codebase cmd declared `#:interpreter (host-tool NAME)` runs with a directory of this machine first on
+PATH, named in the layer's untracked `agents/settings/toolchain.json`; without an entry it runs with the
+inherited PATH and says "host tool NAME not configured". The **Toolchain** card (the layer page, after the
+"Ship without review" card; only for a layer whose cmds use a host tool or whose file names one) lists one
+row per host tool: its name, the directory (the home directory shown as `~`) or "not configured", its state
+(`ok`, `missing`, `not executable`; a check whose tool directory is missing or not executable fails), the
+cmds that use it and, when configured, **Reset**. Below the table a form takes a name and a directory;
+**Apply** is disabled until the name is a host-tool name and the directory starts with `/`. Both send
+`POST /api/toolchain` and apply to checks started from then on. Without a writable `agents/settings`
+(`--read-only`, a layer not mounted writable) the card says why and the form is disabled. The view is not
+part of the voice helper's page context: tool paths are never sent to it.
+
 ## Safety
 
 - **Writes, guarded** (and the stand-in's three, below). Only GET and HEAD, plus `POST /api/models`, `POST /api/start`,
-  `POST /api/settle` and `POST /api/action` (with `POST /api/job/retry`, which belongs to the actions, `POST /api/promotion`, `POST /api/integrate`, `POST /api/assign`, `POST /api/approve`, `POST /api/approve-resume` and `POST /api/approve-ship`, which start or resume runs (or, for the last, record a ship approval and merge or settle the run) through the layer's own scripts, the three Testing writes `POST /api/testing`, `POST /api/batch` and `POST /api/run-testing`, and `POST /api/review-limit`, the "Ship without review" card's write behind a confirmation on the page), `POST /api/decider`, `POST /api/decision` and `POST /api/standin`, the voice helper's routes
-  (below) and its one write, `POST /api/voice/approve`; every other method and path is 405 (GET on `/api/models`, `/api/start`, `/api/settle`, `/api/integrate`, `/api/assign`, `/api/approve`, `/api/approve-resume`, `/api/approve-ship`, `/api/testing`, `/api/batch`, `/api/run-testing` or `/api/review-limit` is
+  `POST /api/settle` and `POST /api/action` (with `POST /api/job/retry`, which belongs to the actions, `POST /api/promotion`, `POST /api/integrate`, `POST /api/assign`, `POST /api/approve`, `POST /api/approve-resume` and `POST /api/approve-ship`, which start or resume runs (or, for the last, record a ship approval and merge or settle the run) through the layer's own scripts, the three Testing writes `POST /api/testing`, `POST /api/batch` and `POST /api/run-testing`, `POST /api/review-limit`, the "Ship without review" card's write behind a confirmation on the page, and `POST /api/toolchain`, the Toolchain card's write), `POST /api/decider`, `POST /api/decision` and `POST /api/standin`, the voice helper's routes
+  (below) and its one write, `POST /api/voice/approve`; every other method and path is 405 (GET on `/api/models`, `/api/start`, `/api/settle`, `/api/integrate`, `/api/assign`, `/api/approve`, `/api/approve-resume`, `/api/approve-ship`, `/api/testing`, `/api/batch`, `/api/run-testing`, `/api/review-limit` or `/api/toolchain` is
   405 too). No endpoint changes a run's records (a settlement and a testing request are files of their own), and only an approved voice proposal can resume, answer or stop a run. All four writes pass one guard
   (`Handler._write_guard`): the token as for every request, but from the `Authorization` header or
-  the cookie only (a token in the query string is refused); a loopback `Host` when there is no
-  token; an `Origin` header equal to `http://<Host>` (a missing one is refused); the
+  the cookie only (a token in the query string is refused); a valid session when a password is
+  configured; a loopback `Host` when there is no token; an `Origin` header equal to `http://<Host>`
+  (`https://<Host>` too with a password; a missing one is refused); the
   `X-AL-Dashboard: 1` header, which a plain HTML form cannot send; `Content-Type:
   application/json`; a body of at most 4 KiB (models, actions) or 64 KiB (start); and no
   `--read-only`.
@@ -834,7 +936,7 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   tier; a non-empty id without whitespace or control characters; an unknown id gets a note), and the
   file is replaced atomically (temporary file, `fsync`, rename). `--read-only`
   (`al dashboard --read-only`) turns the write off; the panel then says so.
-- **The agent switch.** `POST /api/models` `{"layer", "agent": "claude-code"|"grok", "confirm": true}`
+- **The agent switch.** `POST /api/models` `{"layer", "agent": "claude-code"|"grok"|"pi", "confirm": true}`
   sets which CLI runs the layer's `claude-code` agent steps in runs started from now on
   (`agents/settings/agent.json`; `claude-code` removes the file). The Models panel's `agent` row asks
   first ("Run LAYER's agent steps on grok?", button Switch) and sends `"confirm": true` only after a
@@ -1006,7 +1108,10 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   SameSite=Strict); `recordings` is refused under `--read-only`. They talk and listen; none of them starts
   anything or changes a layer: `turn` never writes (a yes only moves the proposal to `confirmed`), and
   `clear` only forgets the dashboard's own transcript. `turn` takes `{layer, text, via: voice|text|click,
-  repo?, sure?, page?}` or `{layer, event: "timeout"}`, anything else is 400 (a malformed `page` is ignored).
+  repo?, sure?, nav?, page?}` or `{layer, event: "timeout"}`, anything else is 400 (a malformed `page` is
+  ignored; `nav` must be a boolean). `nav: true` (sent by the dock only) lets the helper navigate: the answer
+  then may carry `navigate`, `{hash, title}` (a route the server built) or `{back: true}`, which the dock
+  follows; without `nav` an answer never has it.
   `POST /api/voice/page {layer, page?, use?, open?}` tells the conversation the page the person is on, sets
   "Use this page" and, with `open`, adds the opening line once per page → `{page: {title, on, key}, target,
   reply}`; a malformed field is 400. Every route takes `layer: "*"` for General (404 with why when it is off).
@@ -1025,6 +1130,14 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   `POST /api/start`, a job through the same code as `POST /api/action`, a resume, answer or stop through the
   layer's own `adws/dispatch.py --resume/--stop --json` (a stop sends SIGTERM to the run's process group on
   this host; the run ends `failed`, "stopped by a person").
+- **Enable voice.** `POST /api/voice/enable {layer, confirm?}` (see "Enable voice" under Voice helper) has
+  the full write guard (403 without the `X-AL-Dashboard` header and under `--read-only`); any other key, a
+  layer that is not a string or a `confirm` that is not a nonce-like string is 400, an unknown layer 404, a
+  layer that already has voice or an action that is unavailable (with why) 409. Without `confirm` it answers
+  the preview `{preview, mode: direct|promotion, layer, nonce, commands, writes, notice?, workflow?}`; with
+  the nonce: direct, the action `voice` through `Model.start_action` (202 `{job, …}`; an unknown, used,
+  expired or outdated nonce 409); promotion, a run through `start_checked` (202 `{run_id, url, existing,
+  notice, …}`).
 - **Served files** are limited to a watched layer's `agents/`, `artefacts/`, `specs/`, its
   `agentic-layer.json` / `agentic.rkt` and `EXPLAIN.md`. Traversal (`..`, encoded or not), absolute
   paths, NUL bytes and anything whose real path leaves that tree (symlinked files or directories)
@@ -1051,7 +1164,7 @@ of the diff, `#:max-diff-lines`. On the dashboard:
   escape `<`, `>` and `&`, and the page's CSP allows only its own script (no inline, no eval).
   A transcript full of `<script>` and `<img onerror>` displays as text (tested in Chrome).
 - **Network.** Loopback by default, with a Host-header check against DNS rebinding. A non-loopback
-  `--bind` needs `--token`; then every request needs it.
+  `--bind` needs `--token` or a password; then every request needs it (or a session).
 
 ### `POST /api/settle`
 
@@ -1261,6 +1374,24 @@ confirmation before it sends either body.
   written, or the layer's gate does not read the local limit ("run `al gen LAYER`"). 413: a body over 4 KiB.
   415: not `application/json`. GET is 405. In every refusal nothing is written.
 
+### `POST /api/toolchain`
+
+The Toolchain card's one write: one entry of the layer's host tools on this machine
+(`agents/settings/toolchain.json`, never committed).
+
+- `{layer, name, dir}` sets host tool `name` (lowercase letters, digits, `.`, `_` and `-`) to the absolute
+  directory `dir` (one line, at most 1024 characters); `{layer, name, reset: true}` removes the entry (the
+  file goes with the last one). The file is replaced atomically, in the runtime's format.
+- 200 `{"ok": true, "toolchain": {…}}` carries the card's new state (also in every layer of `/api/snapshot`
+  and in `/api/layer` as `toolchain`: `{tools: [{name, dir, shown, state}], used: [{cmd, tool, configured}],
+  writable, why, error}`); the layers are pushed to every page.
+- 400: a body that is not a JSON object, a key other than these four, `layer` or `name` not text, neither or
+  both of `dir` and `reset: true`, `dir` not text, a bad name, or a directory that is not absolute, too long
+  or holds a control character. 401: a token server without the token (a token in the URL is refused).
+  403: a foreign Host or Origin, no `X-AL-Dashboard: 1`, or `--read-only`. 404: an unknown layer. 409:
+  `agents/settings` is not writable here, the existing file is broken, or it cannot be written. 413: a body
+  over 4 KiB. 415: not `application/json`. GET is 405. In every refusal nothing is written.
+
 ### `GET /api/assign/preview`, `GET /api/assign/bulk`, `POST /api/assign`
 
 `GET /api/assign/preview?layer=K&run=ID` (the host and token checks of every GET) runs the layer's own
@@ -1392,6 +1523,8 @@ two review rounds, a fan-out, a run in progress with a half-written line, hostil
 JSON, a run without `state.json`, a plain-text agent and a mock run. `tests/fixtures_events.py`
 adds runs with `events.jsonl` (all file times identical, so only the events can give the right
 timings), a running check whose log grows, a run that died and a fan-out candidate naming its parent.
+`tests/overlap_fixtures.py` writes `tide-shop.al`: a run that waits for another run changing the
+same area (step `overlap`) next to the run that holds it and one in another area.
 `tests/test_generated_layer_e2e.py` generates a layer for a pinned example repository, starts its
 `adws/dashboard.py`, runs two mock-agent workflows through the generated scripts with the page open
 in Chrome, and checks the page live (skipped without Chrome or the testbed).
@@ -1521,10 +1654,12 @@ recorded for exactly one item with the plan that remains, the bulk order and a b
 and a long note, and a layer without the script; `tests/test_browser_assign.py` (Chrome) the button in
 every Needs-you row and on every such page (disabled with its reason in a layer generated before
 `al assign`), the plan of a rejected review at 1280 and 390 pixels and its start with a sentence for
-the agent, "I approve this, continue" and the plan that remains, **Give all N to agents** with the
-plans first, and the left-out count on the Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves
-`work-assign-needs-you-1280.png`, `work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
-`work-assign-preview-rejected-390.png`, `work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
+the agent, "I approve this, continue" and the plan that remains, a live attempt shown as running with
+its run link and no start, **Give all N to agents** with the plans first, and the left-out count on the
+Artefacts tab. With `AL_DASHBOARD_SHOTS=DIR` it saves `work-assign-needs-you-1280.png`,
+`work-assign-button-1280.png`, `work-assign-preview-rejected-1280.png`,
+`work-assign-preview-rejected-390.png`, `work-assign-running-1280.png`, `assign-running-1280.png`,
+`work-assign-preview-person-1280.png`, `work-assign-approved-1280.png`,
 `assign-bulk-1280.png` and `work-assign-left-out-1280.png`. The Automatic switch:
 `tests/test_assign_auto_model.py` checks the setting's one format, its atomic write and removal, the
 `assign_auto` view of a layer (a broken file, `--read-only`, `--no-start`, `--no-stand-in`, the
@@ -1663,7 +1798,19 @@ speech, the layer question, actions under the target layer's rules, a layer with
 and redacted tool results; `tests/test_voice_general_http.py` `/api/voice/page`, "ignore the page", the
 `layer: "*"` routes and `--no-general`; `tests/test_browser_voice_general.py` the dock in General on a run's
 page with its opening and the chip following navigation and the toggle (`voice-general-run-1280.png`,
-`voice-general-page-off-1280.png`). `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
+`voice-general-page-off-1280.png`). `tests/test_voice_navigation.py` covers navigation without HTTP (the
+intents, exact run ids and prefixes, fuzzy titles, layer, repository and view names, a failed step's mention,
+"which one?", back and home, the destination's opening and the next turn's page, no yes for navigation but
+still for a change of state, the `navigate` tool, nothing while something is asked, caps and redaction);
+`tests/test_voice_navigation_http.py` `nav` and `navigate` over `POST /api/voice/turn`;
+`tests/test_browser_voice_nav.py` the dock navigating in Chromium (`voice-nav-run-1280.png`,
+`voice-nav-ambiguous-1280.png`). `tests/voice_enable_fixtures.py` builds the invented layers parcel-desk (no
+voice), charts and tide-table (promoted in-repo) and a fake al that enables voice; `tests/test_voice_enable.py`
+checks `voice_enable_view`, `tests/test_voice_enable_http.py` `POST /api/voice/enable` (preview, job, failure,
+single-use nonce, guards, the promotion run) and `tests/test_browser_voice_enable.py` the button, dialog,
+progress, result and error in Chromium (`voice-enable-confirm-1280.png`, `voice-enable-progress-1280.png`,
+`voice-enable-done-1280.png`, `voice-enable-promotion-1280.png`). Those browser tests also copy their screenshots to
+`.al-proof/voice-part-b/` when the repository root has a `.al-proof` folder. `tests/test_browser_voice_real.py` (markers `voice`, `slow`;
 `AL_VOICE_REAL=1` and the models set up) runs the same flow with the real engines.
 `tests/testing_fixtures.py` builds a layer with targeted testing as code (`build_testing_site`: the layer
 of `tests/start_layer.py` with a `testing` IR, commands with narrower forms, the sprint, six runs: targeted,
@@ -1693,6 +1840,27 @@ stopped run. With `AL_DASHBOARD_SHOTS=DIR` it saves `review-limit-policy.png`, `
 and `review-limit-run.png`, and the same three under `.al-proof/review-limit/` when the repository has a
 `.al-proof` folder (a run's proof folder). `tests/tools/test_al_review.py` holds the setting's mirrors equal
 to the runtime's.
+
+`tests/test_login_model.py` covers the password login's parts: where the password comes from (file or
+`AL_DASHBOARD_PASSWORD`, not both, the mode warning, bad sources refused without echo, the variable
+removed from the environment, the value not kept on the parsed arguments), the constant-time check,
+the sessions' expiry and cap, the per-client limit on wrong passwords and the Origin/Host comparison;
+`tests/test_login_http.py` the login on a real server: without a password nothing changes, with one
+every route but the login page needs a session, the cookie's flags, expiry, forgery, logout, the Origin
+check on login and logout, the 429, `--token` and `--read-only` beside it, and that the password is in
+no log line, response, server attribute or file; `tests/test_browser_login.py` (Chrome) logs in with a
+wrong and the right password, sees the run list and logs out; with `AL_DASHBOARD_SHOTS=DIR` it saves
+`login-page.png` and `login-runs.png`, and the same two under `.al-proof/login/` when the repository
+has a `.al-proof` folder.
+
+`tests/toolchain_fixtures.py` builds the layer of the Toolchain tests (fixtures.IR with the cmd `test`
+using host tool `py`). `tests/test_toolchain_model.py` checks the view (tools with their state, the cmds
+that use them, `~` for the home directory, a broken file) and the reader and writer;
+`tests/test_toolchain_http.py` the view in the snapshot and the layer, setting and resetting an entry, and
+400, 401, 403, 404 and 405; `tests/test_browser_toolchain.py` (Chrome) the card, the form and Reset. With
+`AL_DASHBOARD_SHOTS=DIR` it saves `toolchain-unset.png` and `toolchain-set.png`, and the same two under
+`.al-proof/toolchain/` when the repository has a `.al-proof` folder. `tests/tools/test_command_env.py` holds
+the file's mirrors equal to the runtime's.
 
 `tests/test_writes_together.py` runs both features in one server: `--read-only` refuses all three
 writes, `--no-start` and `--no-actions` each refuse only their own, each write has its body limit,

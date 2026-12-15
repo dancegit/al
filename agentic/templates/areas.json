@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "serialize": true,
+  "areas": {
+    "dashboard": [
+      "kit/dashboard/**"
+    ]
+  },
+  "hot": [
+    "tools/al"
+  ]
+}

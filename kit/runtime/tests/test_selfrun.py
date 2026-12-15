@@ -330,6 +330,40 @@ def test_the_agent_token_comes_from_the_hosts_env_file_and_nothing_else_does(wor
     assert oct(Path(env["AL_RUN_SEED"]).stat().st_mode & 0o777) == "0o600"
 
 
+@pytest.mark.parametrize("case", ["chosen", "declared", "claude-only"])
+def test_a_grok_run_gets_the_grok_key_from_the_hosts_env_file(world, on_host, monkeypatch, case):
+    data = rf.demo_ir()
+    if case == "declared":
+        data["agents"].append({"id": "grok", "kind": "custom", "command": "grok", "status": "stable",
+                               "models": [{"tier": "heavy", "model": "grok-4.7", "effort": "default"}]})
+    layer, root, _link = world(data, env={"XAI_API_KEY": "xai-host-sentinel"})
+    deployed = on_host(root)
+    spawned: list[dict] = []
+
+    class Process:
+        pid = 4242
+
+    real = subprocess.Popen
+
+    def popen(argv, **kw):
+        if argv[0] != "uv":            # git, for the clone
+            return real(argv, **kw)
+        spawned.append({"argv": argv, **kw})
+        return Process()
+
+    monkeypatch.setattr(selfrun.subprocess, "Popen", popen)
+    monkeypatch.delenv("XAI_API_KEY", raising=False)
+    sent = seed(layer, overrides={"agent": "grok"} if case == "chosen" else {})
+    assert selfrun._tool_start(deployed, sent)["started"] is True
+    env = spawned[0]["env"]
+    if case == "claude-only":
+        assert "XAI_API_KEY" not in env
+    else:
+        assert env["XAI_API_KEY"] == "xai-host-sentinel"
+    assert not any("xai-host-sentinel" in arg for arg in spawned[0]["argv"])
+    assert "xai-host-sentinel" not in Path(env["AL_RUN_SEED"]).read_text()
+
+
 def _fake_podman():
     path = Path(__file__).resolve().parents[3] / "tests" / "tools" / "fake_podman.py"
     spec = importlib.util.spec_from_file_location("fake_podman", path)

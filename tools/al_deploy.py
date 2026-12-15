@@ -1482,10 +1482,12 @@ def _dashboard_remote(a: Any, al: Any) -> int:
         return 0
     url = f"http://127.0.0.1:{local_port}/"
 
-    def interrupt(*_: Any) -> None:
-        raise KeyboardInterrupt
+    stop: list[int] = []
 
-    previous = signal.signal(signal.SIGTERM, interrupt)
+    def interrupt(signum: int, _frame: Any) -> None:
+        stop.append(signum)         # never raise: an exception here can land inside Popen's bookkeeping and leave its lock held
+
+    previous = {s: signal.signal(s, interrupt) for s in (signal.SIGTERM, signal.SIGINT)}
     process = None
     with tempfile.TemporaryFile(mode="w+") as errors:
         try:
@@ -1494,7 +1496,7 @@ def _dashboard_remote(a: Any, al: Any) -> int:
             except OSError as exc:
                 raise AlError(f"cannot run ssh: {exc}") from exc
             deadline = time.monotonic() + 30
-            while not _answers(url):
+            while not stop and not _answers(url):
                 if process.poll() is not None or time.monotonic() > deadline:
                     errors.seek(0)
                     tail = " ".join(errors.read().strip().splitlines()[-3:])
@@ -1502,6 +1504,8 @@ def _dashboard_remote(a: Any, al: Any) -> int:
                             else f"nothing answered on port {remote_port} of {transport.label} within 30 s")
                     raise AlError(what + (f": {tail}" if tail else "") + f"\n{STATUS_HINT}")
                 time.sleep(0.2)
+            if stop:
+                return 130
             print(f"dashboard: {url}   (tunnel to {transport.label}, Ctrl-C closes it)", flush=True)
             if declared and (declared.get("tokenEnv") or declared.get("kind") == "podman"):
                 name = load_ir(next(Path(d) for d in a.dirs if (Path(d) / "agentic-layer.json").is_file()))["name"]
@@ -1511,11 +1515,10 @@ def _dashboard_remote(a: Any, al: Any) -> int:
             if a.open:
                 import webbrowser
                 webbrowser.open(url)
-            return process.wait()
-        except KeyboardInterrupt:
-            return 130
+            while not stop and process.poll() is None:
+                time.sleep(0.1)
+            return 130 if stop else process.returncode
         finally:                    # the tunnel is always closed
-            signal.signal(signal.SIGTERM, previous)
             if process is not None and process.poll() is None:
                 process.terminate()
                 try:
@@ -1523,6 +1526,8 @@ def _dashboard_remote(a: Any, al: Any) -> int:
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()
+            for s, h in previous.items():
+                signal.signal(s, h if not stop else signal.SIG_IGN)   # stopping: ignore late forwarded copies; a Python handler is reset to SIG_DFL at shutdown (exit 143)
 
 
 def dashboard_remote(a: Any, al: Any) -> int:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import subprocess
 from pathlib import Path
+from fake_exec import write_executable
 
 PEP723 = """#!/usr/bin/env -S uv run --script
 # /// script
@@ -309,10 +310,10 @@ def _write(app: Path, files: dict[str, str]) -> Path:
     for rel, text in files.items():
         path = app / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    for rel in EXECUTABLE:
-        if (app / rel).is_file():
-            (app / rel).chmod(0o755)
+        if rel in EXECUTABLE:
+            write_executable(path, text)
+        else:
+            path.write_text(text, encoding="utf-8")
     run = lambda *a: subprocess.run(["git", "-C", str(app), *a], check=True, capture_output=True, timeout=30)  # noqa: E731
     run("init", "-q", "-b", "main")
     run("add", "-A")

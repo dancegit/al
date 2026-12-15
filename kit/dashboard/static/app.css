@@ -1033,6 +1033,15 @@ td.reason .proposal { color: var(--accent); margin-top: 2px; overflow-wrap: anyw
 .voice-dock-head .spacer { flex: 1; }
 .voice-dock-layer { max-width: 180px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border-2); border-radius: 4px; padding: 3px 6px; font: inherit; }
 .voice-dock-off { color: var(--waiting); overflow-wrap: anywhere; }
+.voice-dock-enable { margin: 0 0 8px; font-size: 12px; }
+.voice-dock-enable summary { cursor: pointer; color: var(--dim); }
+.voice-dock-enable-row { display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center; margin-top: 6px; min-width: 0; }
+.voice-dock-enable-row > .mono { overflow-wrap: anywhere; }
+.voice-enable { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; min-width: 0; max-width: 100%; }
+.voice-enable .cmd { overflow-wrap: anywhere; }
+.voice-enable-status { overflow-wrap: anywhere; }
+.voice-enable-status.error { color: var(--failed); }
+.voice-enable-notice { margin: 8px 0; }
 .voice-dock .voice-host { margin: 0; }
 .voice-dock .voice-panel { border: 0; padding: 0; margin: 0; background: none; box-shadow: none; }
 .voice-dock .voice-panel .voice-head h3 { display: none; }
@@ -1076,6 +1085,11 @@ td.reason .proposal { color: var(--accent); margin-top: 2px; overflow-wrap: anyw
 .review-policy .limit-who { width: 130px; }
 .review-policy .limit-ignored { margin-top: 4px; }
 .review-policy .review-policy-note { font-size: 12px; }
+.toolchain-panel { margin-bottom: 12px; }
+.toolchain-panel .toolchain-form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+.toolchain-panel input.toolchain-name { width: 130px; }
+.toolchain-panel input.toolchain-dir { width: 320px; }
+.toolchain-panel .toolchain-note { font-size: 12px; }
 .review-policy .review-policy-note.error { color: var(--failed); }
 .review-policy .why { margin-top: 8px; }
 .size-stop { font-weight: 600; }
@@ -1183,3 +1197,18 @@ td.next .approve-cell { margin: 4px 0; }
   border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 .host-row .host-name { min-width: 90px; font-weight: 600; color: var(--text); }
 .host-row.silent .host-name { color: var(--lost); }
+
+/* ---------------------------------------------------------------- login page (/login, a password is configured) */
+.login-page { display: flex; align-items: center; justify-content: center; min-height: 100%; overflow-y: auto; }
+.login-box { width: 320px; max-width: calc(100vw - 32px); margin: 0; padding: 22px 22px 18px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: var(--radius); display: flex; flex-direction: column; gap: 16px; }
+#login-form { display: flex; flex-direction: column; gap: 8px; }
+#login-form label { color: var(--text-2); font-size: 12px; }
+#login-form input { background: var(--panel-2); color: var(--text); border: 1px solid var(--border-2); border-radius: 5px;
+  padding: 6px 8px; font: inherit; color-scheme: dark; }
+#login-form input:focus { outline: none; border-color: var(--accent); }
+#login-form button { margin-top: 4px; padding: 6px 12px; border-radius: 5px; cursor: pointer; font-weight: 600;
+  border: 1px solid rgba(110, 168, 254, .55); background: rgba(110, 168, 254, .18); color: var(--text); }
+#login-form button:disabled { opacity: .6; cursor: default; }
+#login-form .why { margin: 4px 0 0; }
+#logout-button { width: auto; border-radius: 13px; padding: 0 10px; font-size: 12px; }

@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from conftest import AL, LAYER_TEMPLATE, ROOT, al
+from fake_exec import write_executable
 
 TOOL_SETTINGS = ("AL_RACKET", "AL_RACO", "AL_UV", "AL_GIT", "AL_CLAUDE", "AL_CODEX")
 
@@ -40,8 +41,7 @@ def run_al(*args, env: dict[str, str], cwd: Path | None = None) -> subprocess.Co
 def stub(folder: Path, name: str, text: str = "stub 1.0") -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
-    path.write_text(f"#!/bin/sh\necho '{text}'\n")
-    path.chmod(0o755)
+    write_executable(path, f"#!/bin/sh\necho '{text}'\n")
     return path
 
 

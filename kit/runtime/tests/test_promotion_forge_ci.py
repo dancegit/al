@@ -165,6 +165,44 @@ def test_delivery_pushes_the_stage_branch(make_layer, app_repo, tmp_path, monkey
     assert ("POST", "/pulls") not in fake.calls
 
 
+def test_a_refused_delivery_push_is_handed_over_not_delivered(make_layer, app_repo, tmp_path, monkeypatch):
+    from adw_modules import batch, integrate, ir, runner, state as state_module
+
+    layer = sprint_layer(make_layer, app_repo, extra={"forge": forgejo_forge()})
+    remote = with_origin(app_repo, tmp_path)
+    monkeypatch.setattr(forge, "http_request", FakeForgeCI())
+    seen = []
+    original = batch.after_landing
+
+    def recorder(layer_, state):
+        seen.append(bool(state.ship.get("shipped")))
+        return original(layer_, state)
+
+    monkeypatch.setattr(batch, "after_landing", recorder)
+    other = tmp_path / "other"
+    git(tmp_path, "clone", "-q", "-b", SPRINT, str(remote), str(other))
+    (other / "moved.txt").write_text("moved by someone else\n", encoding="utf-8")
+    git(other, "add", "-A")
+    git(other, "-c", "user.name=Ann Example", "-c", "user.email=ann@example.org", "commit", "-q", "-m", "moved")
+    git(other, "push", "-q", "origin", SPRINT)
+    state = deliver(layer, app_repo, "fd0000b1", {"cart.py": "CART = 1\n"}, prompt="Add a cart")
+    assert state["status"] == "handed-over"
+    assert state["ship"]["shipped"] is False
+    assert state["delivery"]["delivered"] is False
+    assert state["delivery"]["pushed"]["ok"] is False
+    assert any(str(reason).startswith("ship-failed:delivery refused: the target moved")
+               for reason in state["ship"]["handed_over"]), state["ship"]
+    assert git(app_repo, "rev-parse", f"refs/heads/{SPRINT}") == git(remote, "rev-parse", f"refs/heads/{SPRINT}")
+    assert "cart.py" not in git(remote, "ls-tree", "--name-only", SPRINT).splitlines()
+    assert True not in seen
+    assert (state.get("delivery_request") or {}).get("kind") != "promotion"
+    assert any(e["type"] == "delivery.result" and e["delivered"] is False for e in events_of(layer, "fd0000b1"))
+    lines = runner.summary_lines(ir.load(layer), state_module.load(layer, "fd0000b1"))
+    [line] = [line for line in lines if "delivery:" in line]
+    assert "refused: the target moved" in line and "al integrate LAYER fd0000b1" in line, line
+    integrate.eligible(ir.load(layer), "fd0000b1")
+
+
 @dataclasses.dataclass
 class _Layer:
     ir: dict

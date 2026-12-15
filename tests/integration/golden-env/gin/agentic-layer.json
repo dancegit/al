@@ -697,6 +697,7 @@
       "scope": "run",
       "services": [],
       "setup": [],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"
@@ -726,6 +727,11 @@
     "id": "github",
     "kind": "github",
     "pullRequests": true,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "<REPO>",
     "status": "stable",
     "tokenEnv": "GITHUB_TOKEN",

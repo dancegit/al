@@ -15,6 +15,7 @@ from conftest import ROOT
 
 sys.path.insert(0, str(ROOT / "tools"))
 import al_tools  # noqa: E402
+from fake_exec import write_executable  # noqa: E402
 
 PER_USER = tuple(f for f in al_tools.USER_FOLDERS if f.startswith("~"))
 
@@ -22,8 +23,7 @@ PER_USER = tuple(f for f in al_tools.USER_FOLDERS if f.startswith("~"))
 def tool(folder: Path, name: str) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / name
-    path.write_text(f"#!/bin/sh\necho '{name} 1.0 from {folder.name}'\n")
-    path.chmod(0o755)
+    write_executable(path, f"#!/bin/sh\necho '{name} 1.0 from {folder.name}'\n")
     return path
 
 

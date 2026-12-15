@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -206,6 +207,93 @@ def test_test_root_relativises_and_drops_outside(tmp_path, make_layer):
     assert result.tests == ["tests/test_core.py", "tests/test_util.py"]
     assert result.files == ["pkg/core.py"]
     assert any("tools/test_tool.py" in note and "test-root" in note for note in result.notes)
+
+
+# ---------------------------------------------------------------- each check's own test root
+
+_IMPORTER = ("import sys\nfrom pathlib import Path\n\nROOT = Path(__file__).resolve().parents[{up}]\n"
+             "sys.path.insert(0, str(ROOT / \"kit\" / \"runtime\"))\n\nfrom adw_modules import core\n\n\n"
+             "def test_core():\n    assert core.X == 1\n")
+
+
+def _roots_repo(tmp_path: Path) -> Path:
+    """Three test roots shaped like this layer's: tests/tools, kit/dashboard/tests, kit/runtime/tests."""
+    repo = tmp_path / "repo"
+    files = {"kit/runtime/adw_modules/__init__.py": "",
+             "kit/runtime/adw_modules/core.py": "X = 1\n",
+             "kit/runtime/tests/test_core.py": "from adw_modules import core\n\n\ndef test_core():\n    assert core.X == 1\n",
+             "kit/dashboard/tests/test_x.py": _IMPORTER.format(up=3),
+             "tests/tools/test_tool.py": _IMPORTER.format(up=2)}
+    for relative, text in files.items():
+        (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+        (repo / relative).write_text(text, encoding="utf-8")
+    return repo
+
+
+_ROOT_CMDS = [
+    {"name": "tools", "run": "pytest tests/tools -q -n 4", "covers": ["tools", "tests/tools", "kit"], "always": False,
+     "reuse": True, "targeted": "pytest -q {tests}", "select": ["changed-tests", "imports"]},
+    {"name": "dashboard", "run": "(cd kit/dashboard && pytest -q tests)", "testRoot": "kit/dashboard",
+     "covers": ["kit/dashboard", "kit/runtime"], "always": False, "reuse": True,
+     "targeted": "(cd kit/dashboard && pytest -q {tests})", "select": ["changed-tests", "imports"]},
+    {"name": "runtime", "run": "(cd kit/runtime && pytest -q)", "covers": ["kit/runtime"], "always": False,
+     "reuse": True, "targeted": "(cd kit/runtime && pytest -q {tests})", "select": ["changed-tests", "imports"]},
+]
+
+
+def _check_step(cmd: str) -> dict:
+    return {"name": cmd, "kind": "check", "cmd": cmd}
+
+
+def _roots_layer(make_layer, repo: Path, checks: tuple[str, ...] = ("tools", "dashboard", "runtime"), *,
+                 tests_paths: bool = True):
+    codebase = {"root": str(repo), "commands": _ROOT_CMDS}
+    if tests_paths:
+        codebase["paths"] = {"protected": [], "tests": ["tests/tools", "kit/dashboard/tests", "kit/runtime/tests"]}
+    return load(make_layer({"codebase": codebase,
+                            "adws": [{"name": "demo", "steps": [_check_step(name) for name in checks]}]}))
+
+
+def test_each_check_passes_only_tests_in_its_own_test_root(tmp_path, make_layer):
+    repo = _roots_repo(tmp_path)
+    layer = _roots_layer(make_layer, repo)
+    changed = ["kit/dashboard/tests/test_x.py", "kit/runtime/adw_modules/core.py"]
+    tools = selection.select(layer, layer.cmd("tools"), changed, root=repo)
+    assert tools.tests == ["tests/tools/test_tool.py"]
+    assert not any(test.startswith("kit/") for test in tools.tests)
+    assert tools.routed == {"kit/dashboard/tests/test_x.py": "dashboard"}
+    assert tools.unselected == [] and tools.unmapped == []
+    dashboard = selection.select(layer, layer.cmd("dashboard"), changed, root=repo)
+    assert "tests/test_x.py" in dashboard.tests
+
+
+def test_changed_test_in_own_root_is_still_selected(tmp_path, make_layer):
+    repo = _roots_repo(tmp_path)
+    layer = _roots_layer(make_layer, repo)
+    tools = selection.select(layer, layer.cmd("tools"), ["tests/tools/test_tool.py"], root=repo)
+    assert tools.tests == ["tests/tools/test_tool.py"]
+    assert tools.by_strategy == {"changed-tests": 1}
+
+
+def test_changed_test_in_no_required_checks_root_is_unselected(tmp_path, make_layer):
+    repo = _roots_repo(tmp_path)
+    layer = _roots_layer(make_layer, repo, checks=("tools", "dashboard"))
+    state = SimpleNamespace(adw="demo", adw_id="t", worktree=str(repo))
+    path = "kit/runtime/tests/test_core.py"
+    tools = selection.select(layer, layer.cmd("tools"), [path], root=repo, state=state)
+    assert not any(test.startswith("kit/") for test in tools.tests)
+    assert tools.unselected == [path] and tools.routed == {}
+    assert any(path in note and "not selected" in note for note in tools.notes)
+
+
+def test_own_test_dirs_come_from_the_command(tmp_path, make_layer):
+    repo = _roots_repo(tmp_path)
+    layer = _roots_layer(make_layer, repo)
+    assert selection.own_test_dirs(layer.cmd("tools"), layer) == ["tests/tools"]
+    assert selection.own_test_dirs(layer.cmd("dashboard"), layer) == ["kit/dashboard/tests"]  # `tests` after the cd
+    assert selection.own_test_dirs(layer.cmd("runtime"), layer) == ["kit/runtime/tests"]
+    bare = _roots_layer(make_layer, repo, tests_paths=False)
+    assert selection.own_test_dirs(bare.cmd("tools"), bare) == []
 
 
 def test_fill_quotes_paths():

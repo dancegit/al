@@ -34,7 +34,7 @@ def template_variables(layer: Any, state: Any) -> dict[str, str]:
     return {
         "adw_id": state.adw_id,
         "layer_dir": str(layer.layer_dir),
-        "specs_dir": str(Path(layer.layer_dir) / "specs"),
+        "specs_dir": str(Path(layer.layer_dir) / "specs" / state.adw_id),
         "worktree": str(work_dir(layer, state)),
         "artefacts_dir": str(storage.artefacts_root(layer) / state.adw_id),
         "branch": state.branch,
@@ -471,7 +471,8 @@ def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.C
     raise AssertionError("unreachable")
 
 
-def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[str]:
+def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path,
+               writable_dirs: tuple[Path, ...] = (), answer_file: Path | None = None) -> list[str]:
     """`codex exec`: it has no flag for reasoning effort, so effort goes through its config
     override `-c model_reasoning_effort=…`; it has no budget cap and reports no cost."""
     argv = ["codex", "exec"]
@@ -479,14 +480,38 @@ def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[
         argv += ["--model", choice.model]
     if choice.effort and choice.effort != "default":
         argv += ["-c", f"model_reasoning_effort={choice.effort}"]
-    return argv + ["--sandbox", str(agent["sandbox"]), "--cd", str(cwd), "-"]
+    argv += ["--sandbox", str(agent["sandbox"]), "--cd", str(cwd)]
+    if agent["sandbox"] == "workspace-write":
+        for directory in writable_dirs:
+            if not directory.resolve().is_relative_to(cwd.resolve()):
+                argv += ["--add-dir", str(directory)]
+    # --json streams one JSON event per line to stdout (the run's raw.jsonl); the final answer
+    # goes to a file, never into the stream, so the step's output is exactly the agent's answer.
+    if answer_file is not None:
+        argv += ["--output-last-message", str(answer_file)]
+    return argv + ["--json", "-"]
 
 
 def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
                step: str, raw_path: Path) -> str:
-    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, codex_argv(agent, choice, cwd))), cwd=cwd,
-                        env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
-                        raw_path=raw_path)
+    writable_dirs = ()
+    if agent["sandbox"] == "workspace-write" and not getattr(env_stack, "read_only", False):
+        writable_dirs = getattr(env_stack, "writable_dirs", ())
+        for directory in writable_dirs:
+            directory.mkdir(parents=True, exist_ok=True)
+    answer_file = raw_path.with_name("codex-last-message")
+    answer_file.parent.mkdir(parents=True, exist_ok=True)
+    answer_file.unlink(missing_ok=True)
+    argv = codex_argv(agent, choice, cwd, writable_dirs, answer_file)
+    _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
+                 env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
+                 raw_path=raw_path)
+    try:
+        return answer_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        raise StepFailed(step, "codex wrote no final answer (the stream is in raw.jsonl)")
+    finally:
+        answer_file.unlink(missing_ok=True)
 
 
 def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
@@ -571,6 +596,60 @@ def _run_grok(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Pat
                           timeout=int(agent["timeout"]), step=step, raw_path=raw_path, result_tag=tag,
                           env_stack=env_stack)
     return parse_stream_json_result(stdout, step, who="grok")
+
+
+# ---------------------------------------------------------------- the pi CLI (the layer's agent switch)
+
+PI_STREAM = Path(__file__).with_name("pi_stream.py")   # runs `pi --mode json`, prints Claude stream-json
+
+
+def require_pi(env_stack: Any, step: str, agent_from: str) -> None:
+    """A clear step error when the pi CLI the agent switch chose is not where the call runs: inside the
+    run's container (the image installs it, tools/al CLI_PINS["pi"]) or on the host."""
+    if bool(getattr(env_stack, "agent_inside", False)):
+        try:
+            done = subprocess.run(env_stack.wrap_agent(["pi", "--version"]), capture_output=True, text=True,
+                                  timeout=60, check=False)
+            ok = done.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            ok = False
+        if not ok:
+            raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not in "
+                                   "the run's container: run `al gen` so the image installs it (it needs network "
+                                   "while it builds), or switch the agent back in the dashboard's Models panel")
+        return
+    if not shutil.which(os.environ.get("AL_PI_PROGRAM", "pi")):
+        raise StepFailed(step, f"the agent of this layer is set to pi ({agent_from}), but the pi CLI is not "
+                               "installed on this host (npm i -g @earendil-works/pi-coding-agent), or switch "
+                               "the agent back in the dashboard's Models panel")
+
+
+def pi_argv(agent: dict[str, Any], choice: models.Choice, prompt_path: Path, cwd: Path) -> list[str]:
+    """`python3 pi_stream.py …`: headless pi translated to Claude Code stream-json. The prompt is a file."""
+    argv = [sys.executable, str(PI_STREAM), "--cwd", str(cwd), "--prompt-file", str(prompt_path)]
+    if choice.model:
+        argv += ["--model", choice.model]
+    effort = choice.effort if choice.effort and choice.effort != "default" else os.environ.get("AL_PI_THINKING", "low")
+    argv += ["--thinking", effort]
+    if agent.get("safeMode") or isolated():
+        argv.append("--isolated")
+    return argv
+
+
+def _run_pi(layer: Any, agent: dict[str, Any], choice: models.Choice, cwd: Path, env_stack: Any,
+            step: str, raw_path: Path) -> str:
+    tag = f"{step}-{uuid.uuid4().hex[:12]}"
+    argv = ["env", f"{CALL_TAG_ENV}={tag}", *pi_argv(agent, choice, raw_path.parent / "prompt.md", cwd)]
+    if getattr(env_stack, "agent_inside", False):
+        # the translator stays on the host (it needs only Python); pi itself runs in the run's container,
+        # as the run's sandbox identity, with the call tag so a stop reaches it there too
+        inner = env_stack.wrap_agent(agent_argv(env_stack, ["env", f"{CALL_TAG_ENV}={tag}", "pi"]))
+        argv += ["--pi-argv", json.dumps(inner)]
+    env = {key: value for key, value in os.environ.items() if key not in _STRIPPED_ENV}
+    env.update(env_stack.env)
+    stdout = _run_process(argv, cwd=cwd, env=env, stdin_text="", timeout=int(agent["timeout"]), step=step,
+                          raw_path=raw_path, result_tag=tag, env_stack=env_stack)
+    return parse_stream_json_result(stdout, step, who="pi")
 
 
 # ---------------------------------------------------------------- mock agent
@@ -678,7 +757,7 @@ def _synthesise(layer: Any, state: Any, step: str, command: dict[str, Any]) -> s
     output = command.get("output")
     template = command.get("template")
     if output == "path":
-        plan = Path(layer.layer_dir) / "specs" / f"plan-{state.adw_id}-{step}.md"
+        plan = Path(layer.layer_dir) / "specs" / state.adw_id / f"plan-{state.adw_id}-{step}.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(f"# Plan ({step})\n\nMock plan for adw {state.adw_id}.\n\n## Task\n\n{state.prompt}\n",
                         encoding="utf-8")
@@ -896,6 +975,28 @@ def grok_secrets() -> tuple[str, ...]:
     return tuple(sorted({v for v in found if v}, key=len, reverse=True))
 
 
+# the key names of the hosted providers a pi model chain may call; their values are redacted from a pi call's
+# error, raw.jsonl, stderr.log and output.txt (a provider's error text may echo the key)
+PI_SECRET_ENV = ("OPENROUTER_API_KEY",)
+
+
+def pi_secrets() -> tuple[str, ...]:
+    """The non-empty values of PI_SECRET_ENV in the environment; only used to redact them."""
+    return tuple(sorted({v for v in (os.environ.get(name, "") for name in PI_SECRET_ENV) if v}, key=len, reverse=True))
+
+
+def pi_refusal(raw_path: Path) -> dict[str, Any] | None:
+    """The `refusal` pi_stream put on a pi call's result event ({"reason", "until"}), or None: the call
+    was refused by pi or its provider, not failed by the task."""
+    refused = (last_result(raw_path) or {}).get("refusal")
+    return refused if isinstance(refused, dict) and isinstance(refused.get("reason"), str) else None
+
+
+def _raw_name(model: str) -> str:
+    """The file name a refused call's transcript is kept under: raw.<model>.jsonl, file-safe."""
+    return "raw." + re.sub(r"[^A-Za-z0-9._-]", "_", model) + ".jsonl"
+
+
 def _scrub(text: str, secrets: tuple[str, ...]) -> str:
     for secret in secrets:
         text = text.replace(secret, REDACTED)
@@ -946,7 +1047,14 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     agent on its strongest tier (models.LIMIT_FALLBACK_AGENTS). A grok call, chosen or fallback, has
     no further hop: a limit or any error on it stops the step. The values of the Grok keys are
     redacted from a grok call's error, raw.jsonl, stderr.log and output.txt before anything is
-    recorded.
+    recorded, and so are those of PI_SECRET_ENV from a pi call's.
+
+    A pi call whose tier has a model chain (models.chain_of) that pi or its provider refused (the
+    `refusal` pi_stream puts on the result: a 429, 402, 5xx, 401/403, an unreachable provider or a
+    local server that did not come up) is retried once on the next model of the chain
+    (models.next_in_chain), recorded as the Claude hop is; a known reset is remembered. The retry
+    skips models remembered as limited; when every remaining model is, the step stops as on the last
+    model. It never hops on a task failure, and a refusal on the chain's last model stops the step.
 
     A Claude Code call whose final result names a transient API error (TRANSIENT_API_ERRORS: a lost
     connection) is retried, at most TRANSIENT_RETRIES times, after a pause (TRANSIENT_BACKOFF, or
@@ -983,6 +1091,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
     grok_hop = route.agent_from == "fallback"
     if kind == "grok":
         require_grok(env_stack, step_name, route.agent_from)   # before anything is recorded
+    if kind == "pi":
+        require_pi(env_stack, step_name, route.agent_from)     # before anything is recorded
     used = {"agent": str(agent["id"]), "agent_kind": kind, "model": "" if state.dry_run else choice.model}
     why = {"tier": choice.tier, "tier_from": choice.tier_from, "model_from": choice.model_from,
            "effort": choice.effort}
@@ -1035,9 +1145,9 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         result = _call_agent(layer, state, agent, kind, step_name, command, prompt, args, choice, env_stack,
                              raw_path, directory, cap, bash_limit=limit, resume=session)
     except BaseException as exc:
-        error, secrets = str(exc), ()
-        if route.on_grok:
-            secrets = grok_secrets()
+        error = str(exc)
+        secrets = (grok_secrets() if route.on_grok else ()) + (pi_secrets() if kind == "pi" else ())
+        if secrets:
             _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
             error = _scrub(error, secrets)
         totals = transcript_totals(raw_path)
@@ -1072,7 +1182,33 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
                                       tier_from, args, directory, fallback=fallback,
                                       retry={"n": retries + 1, "session": again})
+            refused_by = pi_refusal(raw_path) if kind == "pi" else None
+            if refused_by:
+                # pi or its provider refused the call (not the task failing): retry it once on the next
+                # model of the tier's chain; a reset time the provider named is remembered
+                if refused_by.get("until") and not state.dry_run:
+                    usage.remember(layer.layer_dir, choice.model, str(refused_by["until"]), refused_by["reason"],
+                                   state.adw_id, step_name)
+                hop = models.next_in_chain(route, model_set, refused_by["reason"], state.overrides,
+                                           remembered=lambda model: usage.remembered(layer.layer_dir, model))
+                if hop:
+                    budget.add_cost(state, agent, totals.get("cost"), found["billing"])
+                    try:
+                        raw_path.replace(raw_path.with_name(_raw_name(choice.model)))  # keep the refused transcript
+                    except OSError:
+                        pass  # the transcript is gone or cannot be moved; the retry writes its own
+                    return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
+                                      tier_from, args, directory, fallback=hop)
             hop = models.after_limit(layer, route, limit, state.overrides) if limit else None
+            if limit and not hop:
+                # the grok hop is refused under a cost limit (grok reports no cost): the step stops at
+                # the Opus limit as it would with no grok agent, and its record says why
+                refused = models.refused_fallback(layer, route, state.overrides)
+                if refused:
+                    if owner is not None:
+                        owner["fallbackRefused"] = refused
+                    call["fallbackRefused"] = refused
+                    print(f"[adw {state.adw_id}] step {step_name}: {refused}", flush=True)
             if hop:
                 # the model this call was routed to refused it at a limit: retry it once on what the
                 # resolver names (Fable → Opus 5.5, Opus 5.5 → the layer's declared grok agent, the
@@ -1083,7 +1219,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
                     usage.remember(layer.layer_dir, choice.model, str(hit["resets_at"]), limit, state.adw_id,
                                    step_name)
                 try:
-                    raw_path.replace(raw_path.with_name(f"raw.{choice.model}.jsonl"))  # keep the refused transcript
+                    raw_path.replace(raw_path.with_name(_raw_name(choice.model)))  # keep the refused transcript
                 except OSError:
                     pass  # the transcript is gone or cannot be moved; the retry writes its own
                 return run_prompt(layer, state, step_name, command, as_given, model_set, env_stack, agent_id,
@@ -1103,8 +1239,8 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
         if type(exc) is StepFailed and error != str(exc):   # a RunStopped keeps its type
             raise StepFailed(exc.step, _scrub(exc.reason, secrets)) from None
         raise
-    if route.on_grok:
-        secrets = grok_secrets()
+    secrets = (grok_secrets() if route.on_grok else ()) + (pi_secrets() if kind == "pi" else ())
+    if secrets:
         _scrub_files([raw_path, raw_path.with_name("stderr.log"), directory / "output.txt"], secrets)
         result = _scrub(result, secrets)
     totals = transcript_totals(raw_path)
@@ -1118,7 +1254,7 @@ def run_prompt(layer: Any, state: Any, step_name: str, command: dict[str, Any], 
 
 def _record_usage(layer: Any, state: Any, step_name: str, owner: str, raw_path: Path, kind: str) -> dict[str, Any]:
     """usage.record of a call; a grok transcript is not a Claude subscription report and is not read."""
-    if kind == "grok":
+    if kind in ("grok", "pi"):
         return {"billing": "", "api_key_source": None, "reports": []}
     return usage.record(layer, state, step_name, owner, raw_path)
 
@@ -1163,6 +1299,9 @@ def _call_agent(layer: Any, state: Any, agent: dict[str, Any], kind: str, step_n
     elif kind == "grok":
         with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"), _host_agent_guard(env_stack):
             output = _run_grok(layer, agent, choice, cwd, env_stack, step_name, raw_path)
+    elif kind == "pi":
+        with slots.slot(layer, "agents", f"adw {state.adw_id} step {step_name}"):
+            output = _run_pi(layer, agent, choice, cwd, env_stack, step_name, raw_path)
     else:
         raise LayerError(f"Unknown agent kind: {kind!r}")
     result = process_output(layer, state, command, output, step_name)

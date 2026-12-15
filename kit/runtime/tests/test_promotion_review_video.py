@@ -18,6 +18,7 @@ import pytest
 
 from adw_modules import ir, promotion, registry, reviewvideo
 from promotion_fixtures import SPRINT, decide, deliver, events_of, git, open_id, promote, refs, sprint_layer, state_of
+from fake_exec import write_executable
 
 DEMO = {"require": False, "fixture": "", "start": "", "url": "", "readyTimeout": 60, "viewport": [1280, 720],
         "steps": ["navigate", "click", "drag", "type", "key", "wait-for", "pause", "run"],
@@ -77,7 +78,7 @@ def fake_al(layer: Path, content: bytes | None = b"video-one", status: str = "pa
     (payload / "chapters.md").write_text(CHAPTERS_MD)
     if content is not None:
         (payload / "review.mp4").write_bytes(content)
-    tool.write_text(f"""#!/bin/sh
+    write_executable(tool, f"""#!/bin/sh
 printf '%s\\n' "$*" >> "{layer}/fake-al.argv"
 id=""; previous=""
 for a in "$@"; do
@@ -90,7 +91,6 @@ cp "{payload}"/* "$target"/
 {'echo "al demo: a scene failed" >&2' if code else ''}
 exit {code}
 """)
-    tool.chmod(0o755)
     return tool
 
 

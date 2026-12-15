@@ -439,6 +439,7 @@ These lines never change the exit code, and with `--json` they go to standard er
 | Nix takes minutes or stalls | fetching nixpkgs | set `#:nixpkgs` to a local or pinned flake reference |
 | a command from your README fails on the clean copy although it works for you | your checkout has files the clean copy lacks (build output, caches), or the documented command was never run as written | find the command that works, put it in `LLM.txt` with its citation, and correct the document |
 | a command passes one time and fails the next | a test that depends on timing | do not use it as a check: an agent would be sent to "fix" it. Declare a deterministic variant, and fix the test |
+| headless Chromium crashes with SIGTRAP / coredumps from a run's container | `/dev/shm` too small for the renderers (podman's default is 64 MB) | al gives the run's container 1 GB; if a suite still needs more, raise it with `#:shm-size "2g"` on the podman option, then `al gen`; a browser started by a path of its own can also take `--disable-dev-shm-usage` (the image's chromium wrapper already does) |
 
 ### The container: `al sandbox`
 
@@ -483,7 +484,10 @@ doctor: 7 ok, 1 missed, 0 skipped
   browser when the workflow collects screenshots or videos, the sidecars) and exits 1 if anything is
   missing. Credential values are never printed. Before its last line (`doctor: N ok, N missed, N skipped`)
   it prints the same `coverage:` lines as `al verify` (checks without `#:covers`, source paths no check
-  covers); they do not change the exit code.
+  covers); they do not change the exit code. Cache volumes (`al-cache-<name>`, the `cache:` rows) are
+  mounted without `:U`: preflight checks the owner of each volume's top directory and fixes it once, and
+  prunes the uv cache at most once a day when it is larger than `AL_CACHE_MAX_GB` (default 20, `0` =
+  never) and no run holds its lock.
 - `shell [--env ID]` — a shell in such a container, to try a command the way a run would; the copy and
   the container are removed when you leave it.
 - `build [--no-cache]` — build now, with the output as it happens (otherwise the next run does it).
@@ -495,9 +499,24 @@ doctor: 7 ok, 1 missed, 0 skipped
   suites left behind (those labelled `al.test`; see `tests/README.md`), printing `removed <ref>` for each
   and `pruned N test leftover(s)`; it never removes an unlabelled image or this layer's current image.
 
+Each run's own container gets a 1 GB `/dev/shm` (a tmpfs, which counts against `#:memory` only for what
+is written to it), instead of podman's 64 MB default that makes headless Chromium renderers crash.
+Sidecar services keep podman's default. Override it on the podman option:
+`(environment podman #:id box … #:shm-size "2g")`.
+
 A workflow that collects no screenshots does not need a browser; one whose environment has no sidecars
 skips that check. To turn the browser or sidecar check off for an environment anyway, give the podman
 option a `preflight` list without it (see `docs/DESIGN.md`, "Sandbox image").
+
+**Pinned agent CLIs.** An agent-inside image gets its agent CLIs (claude, and the agent switch's grok
+and pi with the Node.js pi needs) from one table in `tools/al`, `CLI_PINS`: per CLI the version, the URL
+of the versioned artefact and its sha256 per architecture. Each install line downloads that artefact,
+checks its sha256 before anything runs or unpacks it, installs it and checks `--version`; a wrong sum,
+a failed download, an unknown architecture or a wrong version fails the image build with an `al:` error
+naming the pin. To raise a pin, edit its one entry (the new version and its sums from the vendor's
+manifest or `SHASUMS256.txt`) and run `tools/al gen`. A CLI that only ships an install script would be
+pinned the same way: the script's sha256, then its `--version`. A layer overrides a pin with its own
+`#:setup` line that installs the CLI: that line replaces the kit's.
 
 The compiler also warns (`warning: …` from `al compile`, `al gen` and `al check`) about declarations that
 have no effect: an environment no workflow uses, `#:credentials` without `#:agent-inside #t`,
@@ -534,7 +553,8 @@ all guarded: the Models panel (see [Choose models and limit spending](#choose-mo
 changes the layer's local model setting, the Layers view starts work (see
 [Start work](#start-work-from-the-dashboard-or-the-command-line)), and a run page can settle a finished
 run (see the next section). Start it with `--read-only` to turn them all off, or `--no-start` to turn off
-starting only.
+starting only. On a terminal, `al status LAYER` lists the live runs: the step each is in, what it does,
+and which run it waits for.
 
 The Now view also has a **Stand-in** panel per layer. There you switch on a stand-in that proposes,
 or takes, the routine decisions a stopped run waits on you for, see what it did in its live log, and
@@ -550,7 +570,9 @@ while the run is still building: open the run, then Documents, then **Download**
 open the `plan-feature` step and follow its document link).
 
 To watch several codebases at once: `al dashboard ~/code` (finds every layer under that folder;
-`al dashboard ~/code --read-only` for a page that changes nothing). To run it in its own locked-down
+`al dashboard ~/code --read-only` for a page that changes nothing).
+`al dashboard ~/code --password-file ~/.config/al/dashboard.pw` puts a login in front of it (see the
+dashboard's README, Access). To run it in its own locked-down
 container, declare `(dashboard podman)` in `agentic.rkt`; to turn it off, `(dashboard none)`. It listens
 on your own machine only; exposing it elsewhere requires naming a token variable with `#:token-env`.
 
@@ -1094,7 +1116,9 @@ f0000012  person       skipped: needs-a-person: 1 item of run f0000012 only a pe
 
 The limits. You can give one run to an agent twice; after that `al assign` refuses with `limit` until
 you say `--override`, which allows one more (the preview then counts `limit:      2 of 2 used, and 1
-more by --override`). Every attempt is kept with its outcome (in
+more by --override`). Every attempt counts toward the two: yours, the dashboard's and the stand-in's.
+A run that another run is already integrating, resuming or restarting is refused with `running`, and
+the refusal names that run (the preview lists its attempt as `running`). Every attempt is kept with its outcome (in
 `agents/<run>/assign.json`, in the run's events as `assign.attempt` and `assign.outcome`, and in the
 preview under `attempts:`). When two attempts stopped for the same reason, the refusal says so (`it
 stopped twice for the same reason (…): it stays with you`). A second blocker round continues from the
@@ -1197,7 +1221,9 @@ workflows, and `al explain` says where their result goes.
 
 The prompt is the rest of the line (or stdin with `-`). `--class`, `--model-set`, `--model TIER=ID` and
 `--dry-run` work as for a workflow script; `--yes` confirms a shipping workflow or a repeated request;
-`--request-key K` makes a retry safe. Exit codes: the run's own (0 with `--detach`), 2 for an unknown
+`--request-key K` makes a retry safe; `--parallel` lets the run go at once where it would wait after
+planning for another run that changes the same files (see
+[Runs that change the same files wait their turn](#runs-that-change-the-same-files-wait-their-turn)). Exit codes: the run's own (0 with `--detach`), 2 for an unknown
 name, 3 refused by a limit, 4 needs `--yes`. The prompt is written to `agents/<run id>/request.md` and
 never put on a command line. To start a failed run again under a new id, use `al run … --replaces OLD`, or
 **Start again** on its run page (which reuses its recorded request): the new run records that it replaces
@@ -1367,12 +1393,33 @@ Helper:  Done. Started run 3 F A 2: Start plan-build: add a search box to the no
 - In the dock, when several layers have a voice helper and you did not pick the layer yourself (its page, or
   the dock's picker), the first question is which layer.
 
+The dock also moves you around. Say "open run c4f1", "show me the run that failed at evidence" or "go to
+needs you", and the dashboard switches to that page and says where it went, with what the page shows: the
+same reply already tells you why the run stopped, and your next question is about the new page. "Go back"
+and "home" work too; "go back" on the first page you opened goes to Now. A request that names an action
+("open a pull request for run c4f1") goes to the helper, and the action still needs your yes. When several runs, layers or repositories match, it reads back two or three of them and
+asks which one. Moving around changes nothing, so it needs no yes; a change of state still does. Only the
+dock navigates, not a page's own panel.
+
 Set it up once per machine:
 
 ```bash
+al voice ~/code/myapp.al enable   # declares (voice kokoro), writes adws/voice/, makes one commit in the layer's repository, runs setup
 al voice ~/code/myapp.al setup      # downloads the speech models, checks every sha256
 al voice ~/code/myapp.al doctor     # files, device, load times and measured speed
 ```
+
+`enable` turns voice on for a layer that has none, in one step: it adds `(voice kokoro)` to `agentic.rkt` and
+writes only the compiled definition, `adws/voice/` and their entries in `.al-manifest.json`; it never touches
+another generated file, a hand edit or an unrelated kit change. It makes one commit in the layer's repository
+with exactly those paths, with your git identity and after the repository's hooks; when a hook (or your git
+configuration) refuses the commit, everything is rolled back and the hook's message is printed. It never
+pushes. A layer whose definition
+reaches its default branch only by promotion (an in-repo layer whose default branch is a stage agents may not
+merge into) is not committed to: `enable` exits 3 and prints the `al run` to start, and voice is on with the
+next promotion. The dashboard's **Enable voice** button (the layer page, its Voice card, and the dock's
+"layers without voice") does the same after a confirm step that shows what will change; for a promoted layer
+it starts that run for you.
 
 `setup` downloads only the files recorded in `adws/voice/models.json`: the faster-whisper model of
 `#:stt-model` (`base.en`, about 148 MB) into `$XDG_CACHE_HOME/al/voice/whisper/` and Kokoro's int8 model and
@@ -1455,13 +1502,13 @@ contain the agent CLI. The simplest way is a toolchain with the `agent-cli` feat
 ```
 
 and the workflow names that agent with `#:agent claude-sandboxed`. The compiler only accepts an agent
-with all permissions when it runs inside a container. The Debian form still works if you prefer it; then
-you install the CLI yourself with a `#:setup` line, e.g. the vendor's installer:
+with all permissions when it runs inside a container. The Debian form still works if you prefer it;
+the kit installs a pinned claude into it (see *Pinned agent CLIs* above), so it needs no `#:setup`
+line for the CLI:
 
 ```racket
 (environment podman #:base-image "docker.io/library/python:3.12-slim"
              #:packages ("git" "curl" "ca-certificates")
-             #:setup ("HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude && ln -s /opt/claude/.local/bin/claude /usr/local/bin/claude")
              #:agent-inside #t #:credentials (claude))
 ```
 
@@ -1497,6 +1544,15 @@ all get exactly that set, from one generated file `env/toolchain-dev.nix`:
 generated 61 files in /home/you/code/myapp.al (61 changed)
 lock: env/flake.lock written (no Nix on this host: built in the builder container docker.io/nixos/nix@sha256:b49cb33f…, store volume al-nix-store-b49cb33f3a7e)
 ```
+
+When the layer's agent switch (`agents/settings/agent.json`) selects `pi` and a toolchain's `agent-cli`
+serves a claude-code agent, `al gen` adds `pi` to that toolchain too, so the image can run pi inside.
+pi is built from the locked npm files `env/pi-cli.package.json` and `env/pi-cli.package-lock.json`
+(copied from `kit/toolchain/`), on Node ≥ 22.19. To move to a new pi version, update the dependency in
+`pi-cli.package.json` and `pi.npm.version`/`pi.minVersion` in `agent-cli.json`, and also `CLI_PINS["pi"]`
+in `tools/al` (the Containerfile path). Re-lock with `npm install --package-lock-only --ignore-scripts` in a
+directory holding the manifest as `package.json`, copy the lock back to `pi-cli.package-lock.json`, and
+set `pi.npm.depsHash` to the output of `prefetch-npm-deps pi-cli.package-lock.json`.
 
 The image is the layer's one image, named after its recipe like every sandbox image
 (see [The container: `al sandbox`](#the-container-al-sandbox)): `al-<layer>:<hash>`. With a toolchain the
@@ -1563,7 +1619,7 @@ Which model a tier means, first match wins:
 
 | | Source | Example |
 |---|---|---|
-| 1 | a flag, for this run | `--model heavy=claude-fable-5-2` |
+| 1 | a flag, for this run | `--model heavy=claude-fable-5-2` (or a chain for pi: `--model heavy=a/x,b/y`) |
 | 2 | an environment variable, for this run | `AL_MODELS="heavy=claude-fable-5-2,base=claude-opus-5-5"` |
 | 3 | the local setting of this machine | `al models myapp.al --set heavy=claude-fable-5-2`, or the dashboard's Models panel |
 | 4 | the layer | `(agent claude-code #:model-heavy "claude-fable-5-2")` or `#:models ((heavy …))` |
@@ -1585,7 +1641,8 @@ settings: ~/code/myapp.al/agents/settings/models.json (local to this machine, ne
 ```
 
 `al models LAYER` shows the table without changing anything, `--reset heavy` drops one tier's setting
-and `--reset` all of them. A model id al does not know is accepted with a `note:` and passed to the
+and `--reset` all of them. A tier's value may also be a list of model ids, a chain for the pi agent
+(`--set heavy=a/x,b/y`, written as a JSON list; see *A chain of pi models per tier* below). A model id al does not know is accepted with a `note:` and passed to the
 agent as is; a tier no agent declares is an error. The dashboard's Now view has the same switch: a
 Models panel with one row per tier, its current model and where it comes from, a selector of the known
 models (or a custom id) and a Reset button. It writes the same file in the same format.
@@ -1594,7 +1651,7 @@ Runs in flight keep the models they started with; fan-out candidates use their p
 records which model each tier meant and why: the `tiers:` line of its summary, `models` in its
 `state.json` and its `run.start` event, and the run's page in the dashboard.
 
-**Choose the agent CLI: claude-code or grok.** A layer's `claude-code` agents run on the `claude`
+**Choose the agent CLI: claude-code, grok or pi.** A layer's `claude-code` agents run on the `claude`
 CLI by default. Per layer and per machine you can run them on the `grok` CLI instead; agents of
 other kinds (codex, custom, mock) are never switched. Which CLI a run uses (first match wins):
 `--agent grok` (or `--agent claude-code`) on `adws/adw_*.py`, then `AL_AGENT=grok`, then the local
@@ -1603,6 +1660,58 @@ the dashboard's Models panel after a confirmation; no file means claude-code), t
 `(agent claude-code …)`. The choice is read when a run starts and kept in its `state.json`
 (`overrides.agent`); a run in flight keeps its agent, and fan-out candidates inherit it through
 `AL_AGENT`.
+
+**Or on pi, a local model.** `--agent pi` (or `AL_AGENT=pi`, or the Models panel) runs the layer's
+`claude-code` agents on the [pi coding agent](https://github.com/earendil-works/pi-coding-agent) CLI,
+which talks to any model pi is configured for, including a model served on this machine (llama.cpp,
+Ollama). `kit/runtime/adw_modules/pi_stream.py` runs `pi --mode json` and prints Claude Code
+stream-json, so transcripts, the dashboard's journal and the result parser read a pi call unchanged.
+The model of each tier is a pi `provider/model` id from `AL_PI_MODEL` (every tier), `--model`,
+`AL_MODELS` or the local model setting; else the layer's own `pi` agent (kind `pi`); else the built-in
+`PI_TIERS` (`qwen4-local/qwen4-35b-a3b`). `AL_PI_THINKING` sets pi's thinking level (default `low`).
+For the `qwen4-local` provider the translator starts the local server (`systemctl --user start
+qwen4-server`) when it is not answering. Inside an agent-inside podman environment pi runs in the run's container
+(the image installs Node.js and the pi CLI, pinned like grok in `tools/al` `CLI_PINS`), with the
+host's `~/.pi/agent/models.json` mounted read-only and the ports of loopback model servers it names
+forwarded to the host (`pasta:-T,PORT`), so a local server on 127.0.0.1 is reachable unchanged; the
+translator stays on the host. A hosted pi provider works the same way: for `openrouter/…` models (e.g.
+`openrouter/meta/muse-ember-1.1:free`) set `OPENROUTER_API_KEY` in the environment of the process that
+starts the run (the dashboard's unit, or your shell); it is forwarded into the container by name only
+(`-e OPENROUTER_API_KEY`), never its value on podman's command line, and pi's `auth.json` is not mounted. Without a container pi runs on the host, where it has no permission
+sandbox: use it where the work tree is a disposable worktree. Preflight checks the agent the run's
+switch chose (`pi --version`, `grok --version`), not only the declared one. `al create`, `al author` and `al scout` take `--agent pi` (and
+`--agent grok`) too, and the dashboard's create, adopt and reauthor confirmations have an agent
+picker (`al dashboard --author-agent pi|grok` sets its default).
+
+**A chain of pi models per tier.** A tier may name an ordered list of pi models instead of one, so a
+step gets the stronger hosted model when its provider takes the call and a working local model when it
+does not:
+
+```console
+$ al models myapp.al --set heavy=openrouter/meta/muse-ember-1.1:free,inkling2-local/inkling-2-mini,qwen4-local/qwen4-35b-a3b
+```
+
+The local setting then holds a JSON list (`{"models": {"heavy": ["openrouter/meta/muse-ember-1.1:free",
+"inkling2-local/inkling-2-mini", "qwen4-local/qwen4-35b-a3b"]}, "version": 1}`); `--model` and
+`AL_MODELS` take the same comma form (`heavy=a/x,b/y,base=c/z`: an item without `=` continues the
+previous tier's chain), and so does the Models panel's custom field. The first model is the route.
+When pi or the provider refuses a pi call, the call is retried once on the next model of the chain.
+A refusal is one of these codes, read from pi's error (never the task's own output): `limit:rate`
+(429, too many requests), `limit:quota` (402, insufficient credits), `provider:overloaded` (5xx),
+`provider:auth` (401/403), `provider:unreachable` (no network, connection refused) and
+`provider:local-server` (the `qwen4-local` / `inkling2-local` server did not come up within
+`AL_PI_SERVER_WAIT` seconds). A task failure (pi ended without an answer, a too-long context, a
+failing tool) never hops. The chain is walked once, forward only: a refusal on its last model fails
+the step as before. Each hop is recorded like the Claude fallback: `ranOnFallback {from, to, reason}`
+on the step and the agent call, a `model.fallback` event, and, when the provider names a reset time
+(`Retry-After`, `X-RateLimit-Reset`), that model in `agents/model-limits.json`; until then calls skip
+it and start on the next model of the chain. `AL_PI_MODEL` overrides every tier and turns chains off.
+A chain is only for the pi agent: a run whose workflow has an agent with that tier that does not run
+on pi (a `claude-code` agent without `--agent pi`, a codex agent) refuses to start with a message
+that says so, and `al models` prints a note when a chain is set. Moving between `inkling2-local` and
+`qwen4-local` swaps the GPU server (`inkling2-server` and `qwen4-server` conflict through systemd
+`Conflicts=`), so each such hop may wait for a server start. The values of `OPENROUTER_API_KEY` are
+redacted from a pi call's error, transcript, `stderr.log` and `output.txt` before anything is recorded.
 
 On grok, the model of each tier is a `grok-…` id given for that tier by `--model`, `AL_MODELS` or the
 local model setting; else that tier of the layer's own `grok` agent when it declares one (the agent of
@@ -1620,16 +1729,19 @@ switch and the limit fallback never disagree:
 | The call ran on | Refused at a usage or rate limit |
 |---|---|
 | claude-code, Fable (choice claude-code) | retried once on Opus 5.5 |
-| claude-code, Opus 5.5, the layer declares a `grok` agent | retried once on that grok agent, strongest tier |
+| claude-code, Opus 5.5, the layer declares a `grok` agent | retried once on that grok agent, strongest tier, unless the run has a cost limit: then the step stops and the step record's `fallbackRefused` says why (grok reports no cost) |
 | claude-code, Opus 5.5, no declared `grok` agent | the step stops |
 | grok, chosen by the switch | the step stops with the error: grok is the end of the chain, with no hop back to Claude and no loop |
 | grok, reached by the fallback | the step stops |
+| pi, a tier with a model chain | refused by the provider or pi (see the codes above): retried once on the next model of the chain; a refusal on the last model, or any task failure, stops the step as before |
 
 Sandbox: the agent-inside image of a workflow with a `claude-code` agent installs the grok CLI
-too: release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
-architecture (`al gen` writes the line into `env/Containerfile`; it does not fail the build when the
-download or the check fails, and then keeps no grok). A `#:setup` line that contains `x.ai/cli/`
-replaces it. When grok is
+too when the layer can use grok, that is when it declares a `grok` agent or its local agent setting
+(`agents/settings/agent.json`) is grok at `al gen`; a claude-only layer's image does not download
+it (switching to grok later needs `al gen` and a rebuild). The CLI is release `1.0.106`, downloaded from `x.ai/cli/` and checked by its sha256 for the image's
+architecture (`al gen` writes the line into `env/Containerfile` from `tools/al` `CLI_PINS`; a failed
+download, a wrong sha256 or a wrong `grok --version` fails the image build with an `al:` error, see
+*Pinned agent CLIs*). A `#:setup` line that contains `x.ai/cli/` replaces it. When grok is
 chosen but the CLI is not where the call runs, the step fails with a clear error ("the grok CLI is
 not available …: install it …, or set the agent back to claude-code"); a sandboxed agent is never
 moved to the host. Flags the installed CLI does not list in `grok --help` (`--add-dir`,
@@ -1638,6 +1750,12 @@ moved to the host. Flags the installed CLI does not list in `grok --help` (`--ad
 and only when the layer declares a `grok` agent or the run's switch chose grok, the run's container
 gets `~/.grok/auth.json` read-only (when it exists) over a writable `~/.grok`, and
 `XAI_API_KEY` / `GROK_API_KEY` by name only, whichever is set; a claude-only run gets neither.
+Each login folder in the container (`~/.claude`, `~/.grok`) is a tmpfs owned by the run user with
+mode 0700, so no other user in the container can write it. The run's copies of the logins,
+`agents/<run>/credentials/`, are deleted when the run ends; the host's own login files stay. A remote
+self-run (`host.py start`) gets `XAI_API_KEY` / `GROK_API_KEY` from the host's env file, by name and
+in its environment only, when grok is in use (the run's switch chose it or the layer declares a
+`grok` agent), the same way as the other agent keys.
 
 **When Fable hits its usage limit.** An agent call of a `claude-code` agent that is routed to
 `claude-fable-5-2` and refused at a usage or rate limit (a provider "usage limit reached" message
@@ -1820,7 +1938,9 @@ and test ids that prove it, what it writes, and what it needs.
 ```
 
 Right after the plan, the step `prove` (no agent) checks that every criterion can be proven where the
-run runs. When one cannot, the run stops **before the build** and names the party who can clear it:
+run runs. `tool:chrome`, `tool:chromium` and `tool:google-chrome` are one browser family: whichever of
+`google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser` is installed meets them, and
+the row records which binary it found. When one cannot, the run stops **before the build** and names the party who can clear it:
 the **layer author** (a declaration is missing, e.g. an image limit below the screenshots the plan
 writes; the stop prints the exact declaration to add), an **approver** (a decision only a person may
 take, such as new vocabulary), or a **person** (the operator: it cannot be proven here at all). A plan
@@ -2312,6 +2432,33 @@ Testing
 ```
 
 `al verify` prints the same `testing:` lines next to its `coverage:` lines.
+
+### Pinning a check command's environment
+
+A check runs its command with the environment the cmd pins, not whatever al was started with. Say
+which interpreter, umask and worker count it gets:
+
+```racket
+(cmd test "pytest -q -n ${workers}" #:interpreter (host-tool python) #:umask "022" #:workers-max 8)
+```
+
+`#:interpreter` takes a directory relative to the repository root (`".venv/bin"`) or `(host-tool
+NAME)`: a directory of this machine, never written into the committed `agentic.rkt`. Name it in the
+layer's untracked `agents/settings/toolchain.json`, or on the layer page's **Toolchain** card in the
+dashboard:
+
+```json
+{"tools": {"python": "/path/to/python/bin"}}
+```
+
+Without an entry the check runs with the inherited PATH and its log says `host tool python not
+configured`; a directory that is missing or not executable fails the check with an error naming the
+tool, the directory and the file. `al check` refuses a committed `toolchain.json`. `#:env (("LC_ALL"
+"C.UTF-8"))` exports variables, `#:workers-max 8` fills `${workers}` with the CPUs this host has free
+(2 to 8), and `#:data-paths` with `#:data-exclude "--deselect {test}"` defers tests whose data a sparse
+worktree leaves out to forge CI. `al explain` adds one sentence per cmd, e.g. "runs with host tool
+`python` first on PATH (this machine's agents/settings/toolchain.json; the inherited PATH without an
+entry), umask 022 and ${workers} sized to the free CPUs, 2 to 8".
 
 ## How work is delivered
 
@@ -2986,6 +3133,14 @@ repository that al does not make for you.
 CI runs on pushes to `main` and `integration` and on pull requests into `main`. A difference between
 Python versions therefore shows on `integration` first.
 
+al's own layer is generated from this repository's kit. A change under `kit/` (runtime, dashboard,
+templates), `tools/` or `racket/` therefore implies a regenerated `agentic/`: run `tools/al gen agentic` and
+include the regenerated files in the same change. `tools/al gen agentic --check` fails and names every
+stale file. It runs in `tests/tools/test_own_layer.py`, which GitHub CI runs on every push to
+`integration`, and in `tests/integration/test_own_layer_current.py`, which a zero-touch run must pass
+before it ships. A run whose change includes regenerated files under `agentic/` goes to a person at the
+gate (`protected-path:`), like every change to the layer.
+
 ## Delivery
 
 - Style: sprint
@@ -3016,6 +3171,82 @@ task and keep the best result, see `(fan-out …)` in the language reference.
 When one machine is not enough, `(placement auto #:hosts (home build-1 build-2))` lets runs execute
 on other machines you have deployed the layer to, while the merge stays on yours: see
 [Run on several machines](#run-on-several-machines).
+
+### Runs that change the same files wait their turn
+
+Runs started side by side that all change one large file conflict when they deliver: the second one to
+merge hits a conflict, spends a resolve round of an agent on it and runs every check again, so starting
+it early saved nothing. Tell the layer which parts of the code are such areas and which files are hot,
+and a run that would change what another live run is changing waits its turn instead, before it builds.
+Runs that do not overlap start and run in parallel as before.
+
+The declaration is a committed file of the layer, `templates/areas.json` (`al gen` never writes it):
+
+```json
+{"version": 1, "serialize": true, "areas": {"dashboard": ["kit/dashboard/**"]}, "hot": ["tools/al"]}
+```
+
+- `"areas"`: a name (lower case, digits and `-`) and its path patterns. `dir/**` is the folder and
+  everything under it; a plain path is that file or folder; anything else is a glob (`*.css`).
+- `"hot"`: single files (or patterns) that almost every change touches.
+- `"serialize"`: `true` puts runs that change the same area or hot file in a row; it is the default.
+  `"serialize": false` switches it off and keeps the declaration.
+- `"version"`: 1.
+
+Without the file nothing is declared and every run starts and runs exactly as before. A file that is
+not valid JSON, has an unknown key or a wrong type never stops a run: the run says what is wrong in its
+log and runs as without the file; `al overlap LAYER` names the problem too.
+
+**When it is decided.** At the start the request text gives an estimate: the paths it names, mapped to
+the areas and hot files. When that overlaps a run that is changing the same area, the start says so:
+
+```text
+run 2b3c4d5e started (layer: myapp, workflow sdlc)
+note: it will wait after planning for run 1a2b3c4d (same area: dashboard)
+```
+
+The decision itself is taken after planning, before build, from the paths the plan names. A run whose
+plan names an area or hot file that a live run has claimed (or that an earlier waiting run is queued for)
+waits in a step of its own, `overlap`, and gives its run slot back while it waits:
+
+```text
+[adw 2b3c4d5e] waiting for 1a2b3c4d (same area: dashboard)
+```
+
+When the other run has ended (delivered, handed over, failed, died, or stopped for a person's approval,
+for example for a protected path after green checks), the waiting run goes on. A stopped run no longer
+blocks, so the runs queued behind it go ahead; if it is approved and resumed later, it keeps its claim and
+goes on without waiting, so the two may then meet at delivery, where the usual conflict handling applies.
+The waiting run takes a run slot again, ahead of newly started runs and without the slot wait limit, and
+merges the target branch into its worktree. That is a merge commit when the plan step committed. A merge
+that conflicts is aborted, the summary says so in a note, and the build continues from the old base
+(freshen-review brings the target in later). Its summary says what happened (`overlap: area dashboard; waited 12 min for 1a2b3c4d
+(same area: dashboard); base refreshed: 3 commits of main`), and the dashboard's Now card and run page
+show the same `waiting for …` line, with a "queued" badge, as for a run waiting for a slot. A plan that
+names a file only in prose ("the dashboard script") is not seen, so that run runs in parallel as before;
+the paths a run was matched on are in its `state.json` (`overlap.paths`).
+
+**Who waits for whom.** `al status LAYER` lists the live runs, oldest first:
+
+```text
+$ al status myapp.al
+3 running (1 waiting for another run)
+1a2b3c4d  sdlc            Make the cart button blue               ▶ build: working · changing area dashboard
+2b3c4d5e  sdlc            Show the cart total                     ▶ overlap: waiting for 1a2b3c4d (same area: dashboard) for 6 min
+3c4d5e6f  sdlc            Round invoice totals                    ▶ build: working
+```
+
+`--json` gives the same rows with each run's `overlap` record; `al runs LAYER --view running --json`
+carries it too. `al overlap LAYER` shows the setting, the areas and hot files, and who waits for whom.
+
+**Letting a run go.** `al run LAYER /NAME … --parallel` starts a run that never waits for another one.
+For a run that is already waiting, however it was started, `al overlap LAYER RUN --go [--who NAME]` lets
+it go on at its next look (within seconds); the run records who let it go. A run that waits for a run
+that hangs alive keeps waiting on purpose (a real build can take hours): this is how you end it.
+
+**What does not wait.** Runs of workflows without a plan step (single-command runs, workflows that do
+not plan), integration, promotion and batch runs, fan-out candidates, and runs placed on another host
+neither wait nor claim an area.
 
 ## Step 14 — Change the layer later
 
@@ -3081,6 +3312,13 @@ Two ways forward:
 
 Either eject the template and move your edit into it, or discard the edit with
 `al gen ~/code/myapp.al --discard-edits`. `al check` reports the same thing.
+
+`al gen LAYER --check` writes nothing and fails when generating now would change a generated file:
+a kit change (after updating al) or a definition change that was not regenerated yet. It names each file,
+and lists hand edits separately with the command that keeps them. `.al-manifest.json` is compared too: a
+manifest that does not match what `al gen` writes is reported as stale. Scaffolding (`tasks.md`,
+`expertise.yaml`) and files that name this machine's paths are never reported; a prompt generated from
+your own `templates/` is reported as stale when you changed its template but did not run `al gen` yet.
 
 ### Back up, regenerate or write the definition again
 
@@ -3769,6 +4007,7 @@ host with `#:images build` and no `(registry …)` builds the sandbox image itse
 | a run fails at `preflight` with a table | its container lacks something the workflow needs | the `fix` column names the declaration to change; `al gen`, then `al sandbox LAYER doctor` until it passes |
 | the image did not change although you changed `env/Containerfile` by hand | the Containerfile is generated: `al gen` overwrites it from `agentic.rkt` | change `#:packages` / `#:setup` in `agentic.rkt`; `al sandbox LAYER status` shows the recipe hash |
 | the image is older than the pinned packages you expect | with a toolchain, `env/flake.lock` and the toolchain's declaration are part of the recipe: a changed lock or declaration is a new recipe | it is built at the next run or by `al sandbox LAYER build`; `al sandbox LAYER update` re-pins nixpkgs in `env/flake.lock` |
+| `nix flake lock` / `update` fails with `HTTP error 403 … API rate limit exceeded` | Nix resolves `github:` inputs through the GitHub API, which allows 60 anonymous requests an hour per IP address; a shared address (mobile network, VPN, CI) runs out | log in with `gh auth login` or set `GITHUB_TOKEN`/`GH_TOKEN`: al hands the token to every nix call it makes as `extra-access-tokens` in `NIX_CONFIG` (the process environment, never a command line or file); tokens you set in `NIX_CONFIG` yourself win, `AL_NIX_GITHUB_TOKEN=off` turns this off |
 | a podman or Nix environment does not start on this machine | podman or Nix is missing, stopped or not set up for al | run `al doctor --platform`: it says what is missing and what can run here |
 | a run fails at its `prepare` step | an install command of `#:prepare` (or the dev container's `postCreateCommand`) failed | read its log on the dashboard or in `agents/<run id>/scripts/prepare.1.log` |
 

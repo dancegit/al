@@ -229,13 +229,13 @@ def test_tool_registry_is_fixed(talk, voice_site, monkeypatch):
     model, conv = talk
     assert isinstance(d.HELPER_TOOLS, types.MappingProxyType)
     assert list(d.HELPER_TOOLS) == ["list_runs", "run_summary", "run_documents", "startables", "repo_state", "queue",
-                                    "layers", "needs_you", "propose"]
+                                    "layers", "needs_you", "navigate", "propose"]
     with pytest.raises(TypeError):
         d.HELPER_TOOLS["shell"] = ("", {}, print)   # type: ignore[index]
     for name, (_description, hint, function) in d.HELPER_TOOLS.items():
         assert isinstance(hint, types.MappingProxyType) and callable(function)
-        assert ("layer" in hint) == (name != "layers"), name     # every tool but `layers` takes an optional layer
-        if name != "layers":
+        assert ("layer" in hint) == (name not in ("layers", "navigate")), name   # every tool but `layers` and `navigate` takes an optional layer
+        if name not in ("layers", "navigate"):
             assert hint["layer"] == "optional: the layer, when the person or the page names one"
     for name in ("read_file", "shell", "start", "run", "", None, 3):
         assert d.run_helper_tool(model, conv, name, {})["error"].startswith("no such tool; tools: list_runs")

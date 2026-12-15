@@ -3,7 +3,9 @@
     "nixpkgs": "claude-code",
     "minVersion": "2.0.0",
     "binary": "claude",
-    "env": {"DISABLE_AUTOUPDATER": "1"},
+    "env": {
+      "DISABLE_AUTOUPDATER": "1"
+    },
     "fallback": {
       "version": "2.1.325",
       "patchelf": true,
@@ -43,5 +45,22 @@
       }
     }
   },
-  "unfree": ["claude-code"]
+  "pi": {
+    "nixpkgs": "pi-coding-agent",
+    "minVersion": "1.8.0",
+    "binary": "pi",
+    "env": {},
+    "npm": {
+      "package": "@earendil-works/pi-coding-agent",
+      "version": "1.8.0",
+      "entry": "dist/bundle/cli.js",
+      "minNode": "22.19.0",
+      "manifest": "pi-cli.package.json",
+      "lock": "pi-cli.package-lock.json",
+      "depsHash": "sha256-x8kOq1wI1/DAXsksEv8/sxJBjDUDXXCtrLEe9//sVbo="
+    }
+  },
+  "unfree": [
+    "claude-code"
+  ]
 }

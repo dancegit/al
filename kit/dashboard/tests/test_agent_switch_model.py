@@ -39,7 +39,7 @@ def _chosen_run(layer: Path, rid: str = CHOSEN_RID) -> None:
 def test_models_view_default_agent_is_claude_code(fx) -> None:
     view = _layer(fx).models_view(False)
     assert view["agent"] == "claude-code" and view["agent_source"] == "default"
-    assert view["agents"] == ["claude-code", "grok"]
+    assert view["agents"] == ["claude-code", "grok", "pi"]
     assert not any("grok" in t for t in view["tiers"])
 
 

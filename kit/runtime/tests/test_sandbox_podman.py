@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from adw_modules import envs, gitsafe, steps
+from adw_modules import cache_volumes, envs, gitsafe, steps
 from adw_modules.errors import StepFailed
 from adw_modules.ir import load
 from adw_modules.runner import main
@@ -250,6 +250,81 @@ def test_claude_login_folder_is_writable_by_the_run_user(make_layer, sandbox_ima
             stack.teardown(success=True)
         finally:
             _podman("rm", "-f", stack.run_name)
+
+
+@pytest.mark.parametrize("login", ["grok", "claude"])
+def test_login_folders_are_owned_by_the_run_user_with_mode_0700(make_layer, sandbox_image, monkeypatch, tmp_path,
+                                                                login) -> None:
+    monkeypatch.setattr(envs.EnvStack, "image", property(lambda self: sandbox_image))
+    fake_home = tmp_path / "host-home"
+    relpath = envs.CREDENTIALS[login][0]
+    (fake_home / relpath).parent.mkdir(parents=True)
+    (fake_home / relpath).write_text(json.dumps({"login": "placeholder"}), encoding="utf-8")
+    # Path.home(), not HOME: rootless podman keeps its image store under $HOME and would lose the image
+    monkeypatch.setattr(envs.Path, "home", classmethod(lambda cls: fake_home))
+    worktree, box = _options()
+    layer = load(make_layer({"environments": [
+        worktree, {**box, "agentInside": True, "credentials": ["claude"] if login == "claude" else []}]}))
+    state = ADWState("5c" + secrets.token_hex(3), "test", prompt=f"{login} folder owner", klass="chore")
+    if login == "grok":
+        state.overrides = {"agent": "grok"}   # the run's switch chose grok: only then does grok's login reach it
+    folder = f'"$HOME/{Path(relpath).parent.as_posix()}"'
+    stack = envs.build(layer, state, ["wt", "box"])
+    try:
+        stack.setup()
+        code, output = _inside(stack, f"stat -c '%u:%g %a' {folder}")
+        assert code == 0, output
+        assert output.strip().splitlines()[-1] == f"{os.getuid()}:{os.getgid()} 700", output
+        code, output = _inside(stack, "set -e; "
+                               f'test -r "$HOME/{relpath}"; '
+                               f'if ( echo x > "$HOME/{relpath}" ) 2>/dev/null; then exit 3; fi; '
+                               f'echo s > {folder}/session.json')
+        assert code == 0, output
+    finally:
+        try:
+            stack.teardown(success=True)
+        finally:
+            _podman("rm", "-f", stack.run_name)
+
+
+def test_a_wrong_owner_cache_volume_is_fixed_once_and_writable_without_U(sandbox_image, monkeypatch) -> None:
+    name = f"t{SESSION}{secrets.token_hex(2)}"
+    vol = cache_volumes.volume(name)
+    try:
+        # root in a rootless container is the host user; uid 1234 is a sub-uid the host user does not own
+        made = _podman("run", "--rm", "-v", f"{vol}:/c", sandbox_image, "sh", "-c",
+                       "mkdir -p /c/sub && echo old > /c/sub/f && chown -R 1234:1234 /c")
+        assert made.returncode == 0, made.stderr
+        path = cache_volumes.mountpoint(name)
+        assert path is not None
+        assert os.stat(path).st_uid != os.getuid()
+
+        calls: list[list[str]] = []
+        real_run = cache_volumes.subprocess.run
+
+        def record(argv, *args, **kwargs):
+            calls.append(list(argv))
+            return real_run(argv, *args, **kwargs)
+
+        monkeypatch.setattr(cache_volumes.subprocess, "run", record)
+        monkeypatch.setattr(cache_volumes, "_owned", set())
+        cache_volumes.ensure_owned(name, say=lambda _m: None)
+        assert sum(call[:5] == ["podman", "unshare", "chown", "-R", "0:0"] for call in calls) == 1, calls
+        assert os.stat(path).st_uid == os.getuid()
+
+        # the next start, without :U, can write as the run user
+        started = _podman("run", "--rm", "--userns=keep-id", "-v", f"{vol}:/caches/x", sandbox_image, "sh", "-c",
+                          "echo new > /caches/x/sub/f && touch /caches/x/n && stat -c %u /caches/x/n")
+        assert started.returncode == 0, started.stderr
+        assert started.stdout.strip().splitlines()[-1] == str(os.getuid()), started.stdout
+
+        # fixed once: a new process finds it owned and walks nothing
+        calls.clear()
+        monkeypatch.setattr(cache_volumes, "_owned", set())
+        cache_volumes.ensure_owned(name, say=lambda _m: None)
+        assert not any("unshare" in call for call in calls), calls
+    finally:
+        _podman("volume", "rm", "-f", vol)
 
 
 def test_end_to_end_sandboxed_mock_run(make_layer, app_repo, sandbox_image, monkeypatch) -> None:

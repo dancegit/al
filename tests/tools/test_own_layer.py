@@ -1,5 +1,6 @@
 """al's own layer (agentic/, in-repo, committed with the repository): its declared stand-in, what
-`al explain` says about it, and that the committed generated layer equals its definition."""
+`al explain` says about it, and that the committed generated layer equals its definition and that
+regenerating it from the current kit changes nothing."""
 from __future__ import annotations
 
 import dataclasses
@@ -47,6 +48,8 @@ def test_committed_own_layer_equals_its_definition() -> None:
     # run's own store (SANDBOX_GIT); outside a run SANDBOX_GIT is empty.
     cp = al("check", LAYER, ok=False, env=SANDBOX_GIT)
     assert cp.returncode == 0 and cp.stdout.strip().endswith("check: ok"), cp.stdout
+    cp = al("gen", LAYER, "--check", ok=False, env=SANDBOX_GIT)
+    assert cp.returncode == 0, "agentic/ is stale: run tools/al gen agentic and include the result\n" + cp.stdout
 
 
 def test_own_sandbox_image_carries_gitleaks() -> None:
@@ -66,6 +69,24 @@ def test_own_sandbox_image_carries_gitleaks() -> None:
     assert line.index("sha256sum -c") < line.index("tar -x"), "verified before it is unpacked"
     assert "-C /usr/local/bin gitleaks" in line
     assert line in (LAYER / "env" / "Containerfile").read_text(), "the generated image recipe carries the line"
+
+
+def test_own_sandbox_image_installs_pinned_agent_clis() -> None:
+    """al's own image installs claude from the kit's pin table (tools/al CLI_PINS): a sha256-checked,
+    versioned artefact, never an unverified script piped to bash."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("al_tool_own", str(ROOT / "tools/al"))
+    spec = importlib.util.spec_from_loader("al_tool_own", loader)
+    tool = importlib.util.module_from_spec(spec)
+    loader.exec_module(tool)
+    text = (LAYER / "env" / "Containerfile").read_text()
+    assert "| bash" not in text
+    assert text.count(f"RUN {tool.AGENT_CLI_INSTALL['claude-code']}\n") == 1
+    data = json.loads((LAYER / "agentic-layer.json").read_text())
+    [sandbox] = [env for env in data["environments"] if env["id"] == "sandbox"]
+    assert not [line for line in sandbox["setup"] if "install.sh" in line], sandbox["setup"]
 
 
 def test_own_layer_requires_the_podman_suites_on_the_host() -> None:

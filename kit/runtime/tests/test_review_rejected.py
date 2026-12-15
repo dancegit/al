@@ -14,6 +14,7 @@ import pytest
 
 from adw_modules import events
 from adw_modules.runner import main
+from fake_exec import write_executable
 
 ADW_ID = "aaaa0001"
 MOCK = {"id": "mock", "kind": "mock", "scriptDir": "mock", "status": "stable", "timeout": 20}
@@ -170,8 +171,7 @@ GATE = '#!/bin/sh\n[ -f "$ADW_LAYER_DIR/ready" ] || { echo waiting; exit 75; }\n
 def test_resume_after_a_waiting_step_does_not_rerun_a_rejected_review(make_layer, app_repo):
     script = app_repo / "adws" / "gate.sh"
     script.parent.mkdir(exist_ok=True)
-    script.write_text(GATE, encoding="utf-8")
-    script.chmod(0o755)
+    write_executable(script, GATE)
     for args in (["add", "adws"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "gate"]):
         subprocess.run(["git", "-C", str(app_repo), *args], check=True, capture_output=True)
     layer = _layer(make_layer, AGENT_REVIEW,

@@ -28,6 +28,10 @@ stage branch, the default branch, a branch checked out in another worktree or th
 settled as shipped that has not landed (the head of its pull request), and it keeps
 agents/<id> and artefacts/<id>; what it removed is noted in the run's settlement under "pruned".
 A run pruned earlier is looked at again for its scratch copies only.
+
+`al status LAYER [--json]` lists the live runs, oldest first: the step each is in and what it does,
+which run it waits for when it waits after planning for a run that changes the same area or hot file
+(templates/areas.json, the runtime's overlap.py), and the area or hot file a run is changing.
 """
 from __future__ import annotations
 
@@ -186,7 +190,7 @@ def list_runs(layer_dir: Path, view: str = "needs-you", as_json: bool = False, f
     if as_json:
         keep = ("id", "status", "adw", "title", "started", "ended", "branch", "target_branch", "replaces", "bucket",
                 "reason", "next", "landing", "settled", "replaced_by", "superseded_by", "group", "integration",
-                "landed_by")
+                "landed_by", "overlap", "queued")
         print(json.dumps([{k: r.get(k) for k in keep} for r in chosen], indent=1, sort_keys=True))
         return 0
     print(header(rows, view))
@@ -207,6 +211,52 @@ def list_runs(layer_dir: Path, view: str = "needs-you", as_json: bool = False, f
         print(format_row(row, layer_dir))
     for line in kit().review_policy_lines(layer.review_policy_view()):   # the ship-without-review limits, on this machine
         print(f"limit: {line}")
+    return 0
+
+
+# ---------------------------------------------------------------- status
+
+def _for(since: Any) -> str:
+    """` for 6 min` since an epoch, or ""."""
+    if not isinstance(since, (int, float)):
+        return ""
+    seconds = max(0, int(time.time() - since))
+    return f" for {seconds} s" if seconds < 60 else f" for {round(seconds / 60)} min"
+
+
+def _changing(overlap: Any) -> str:
+    """` · changing area storefront` for a run that has claimed its areas and hot files, else ""."""
+    if not isinstance(overlap, dict) or not overlap.get("claimed"):
+        return ""
+    parts = []
+    if overlap.get("areas"):
+        parts.append(f"area{'s' if len(overlap['areas']) > 1 else ''} {', '.join(overlap['areas'])}")
+    if overlap.get("hot"):
+        parts.append(f"hot file{'s' if len(overlap['hot']) > 1 else ''} {', '.join(overlap['hot'])}")
+    return f" · changing {', '.join(parts)}" if parts else ""
+
+
+def status(layer_dir: Path, as_json: bool = False) -> int:
+    """The live runs of the layer, oldest first: step, action, whom a run waits for."""
+    rows = [r for r in rows_of(_load(layer_dir)) if r.get("bucket") == "running"]
+    rows.sort(key=lambda r: (r.get("started") or 0, r["id"]))
+    if as_json:
+        print(json.dumps([{"id": r["id"], "status": r.get("status"), "adw": r.get("adw"), "title": r.get("title"),
+                           "started": r.get("started"), "step": (r.get("current") or {}).get("step") or "",
+                           "action": ((r.get("queued") or {}).get("text") or (r.get("current") or {}).get("action")
+                                      or ""), "overlap": r.get("overlap")} for r in rows], indent=1, sort_keys=True))
+        return 0
+    if not rows:
+        print("0 running")
+        return 0
+    waiting = sum(1 for r in rows if (r.get("queued") or {}).get("pool") == "overlap")
+    print(f"{len(rows)} running ({waiting} waiting for another run)")
+    for row in rows:
+        current, queued = row.get("current") or {}, row.get("queued") or {}
+        action = (str(queued.get("text") or "") + _for(queued.get("since"))) if queued else str(current.get("action") or "")
+        step = str(current.get("step") or queued.get("step") or "")
+        print(f"{row['id']}  {_clip(row.get('adw') or '', 14):<14}  {_clip(row.get('title') or '', 38):<38}  "
+              f"▶ {step + ': ' if step else ''}{action}{_changing(row.get('overlap'))}")
     return 0
 
 
@@ -368,6 +418,8 @@ def main(a: Any, al: Any) -> int:
     global AL, SHOWN
     AL, SHOWN = al, str(a.layer)
     layer_dir = a.layer.resolve()
+    if a.cmd == "status":
+        return status(layer_dir, a.json)
     if a.cmd == "settle":
         return settle(layer_dir, a.run, a.as_, a.by or "", a.note or "", a.who or "",
                       allow_no_commits=bool(getattr(a, "allow_no_commits", False)),

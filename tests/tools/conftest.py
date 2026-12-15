@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 AL = ROOT / "tools" / "al"
 KIT = ROOT / "kit"
+if str(ROOT / "tests") not in sys.path:      # tests/fake_exec.py; appended, so nothing in tests/ shadows a module
+    sys.path.append(str(ROOT / "tests"))
+
+from fake_exec import write_executable  # noqa: E402
 
 LAYER_TEMPLATE = """#lang al
 (agentic-layer #:name "notes" #:description "Agentic layer of a tiny test app"
@@ -103,8 +108,7 @@ def stub_bin(tmp_path: Path, name: str, script: str) -> Path:
     directory = tmp_path / "stub-bin"
     directory.mkdir(exist_ok=True)
     path = directory / name
-    path.write_text(script)
-    path.chmod(0o755)
+    write_executable(path, script)
     return directory
 
 
@@ -118,8 +122,7 @@ def app(tmp_path: Path) -> Path:
     repo.mkdir()
     git(repo, "init", "-q", "-b", "main")
     (repo / "app.py").write_text("NOTES = []\n")
-    (repo / "test.sh").write_text("#!/bin/sh\npython3 -c 'import app'\n")
-    (repo / "test.sh").chmod(0o755)
+    write_executable(repo / "test.sh", "#!/bin/sh\npython3 -c 'import app'\n")
     commit(repo, "the app")
     return repo
 
@@ -250,8 +253,7 @@ def privacy_gate_passes(monkeypatch, tmp_path_factory):
     denylist."""
     directory = tmp_path_factory.mktemp("privacy")
     gitleaks = directory / "gitleaks"
-    gitleaks.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
-    gitleaks.chmod(0o755)
+    write_executable(gitleaks, "#!/bin/sh\nexit 0\n")
     denylist = directory / "private-denylist.txt"
     denylist.write_text("zzqx-never-matches-zzqx\n", encoding="utf-8")
     monkeypatch.setenv("AL_GITLEAKS", str(gitleaks))

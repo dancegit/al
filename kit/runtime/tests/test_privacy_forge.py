@@ -12,6 +12,7 @@ import pytest
 
 import privacy_fixtures
 from adw_modules import forge, launch
+from fake_exec import write_executable
 
 WORD = "quuxmere"
 GITHUB = {"id": "github", "kind": "github", "host": "github.com", "repo": "acme/shop",
@@ -24,11 +25,9 @@ def gh(tmp_path: Path, monkeypatch) -> Path:
     record = tmp_path / "gh.jsonl"
     program = tmp_path / "bin" / "gh"
     program.parent.mkdir()
-    program.write_text(f"#!{sys.executable}\nimport json, sys\nsys.stdin.read() if not sys.stdin.isatty() else None\n"
-                       f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
-                       "print('[]' if sys.argv[1:3] == ['pr', 'list'] else 'https://github.com/acme/shop/pull/7')\n",
-                       encoding="utf-8")
-    program.chmod(0o755)
+    write_executable(program, f"#!{sys.executable}\nimport json, sys\nsys.stdin.read() if not sys.stdin.isatty() else None\n"
+                              f"open({str(record)!r}, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                              "print('[]' if sys.argv[1:3] == ['pr', 'list'] else 'https://github.com/acme/shop/pull/7')\n")
     monkeypatch.setenv("PATH", f"{program.parent}{os.pathsep}{os.environ['PATH']}")
     return record
 

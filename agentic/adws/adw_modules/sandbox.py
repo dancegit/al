@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import checkenv, envs, envsource, events, gitsafe, images, nested_engine, slots
+from . import cache_volumes, checkenv, envs, envsource, events, gitsafe, images, nested_engine, slots
 from .errors import LayerError, StepFailed
 
 LEGACY_TAG = "latest"
@@ -51,7 +51,11 @@ DOCTOR_TIMEOUT = 180
 DEFAULT_PREFLIGHT = ("services", "browser")
 INIT_NAMES = ("catatonit", "tini", "dumb-init", "podman-init", "docker-init")
 BROWSER_ARTEFACTS = {"image", "video", "trace"}
-AGENT_BINARIES = {"claude-code": ("claude", "claude"), "codex": ("codex", "codex")}  # kind -> (binary, credential)
+AGENT_BINARIES = {"claude-code": ("claude", "claude"), "codex": ("codex", "codex"), "grok": ("grok", "grok"),
+                  "pi": ("pi", "pi")}  # kind -> (binary, credential)
+# the text whose presence in env/Containerfile means the image installs that switch CLI; equal to
+# tools/al AGENT_CLI_MARK (a test in tests/tools keeps them equal)
+SWITCH_CLI_MARK = {"grok": "x.ai/cli/", "pi": "@earendil-works/pi-coding-agent"}
 NOOP_BUILTINS = {"cd", "export", "set", "source", ".", "true", ":", "unset", "umask", "shopt", "alias"}
 WRAPPERS = {"env", "exec", "command", "nohup", "time", "builtin"}
 MARK = "AL-DOCTOR"
@@ -665,14 +669,32 @@ def workflow_commands(layer: Any, adw: dict[str, Any] | None, env_id: str | None
     return out
 
 
-def agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None) -> tuple[str, str] | None:
+def agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None,
+                      chosen: str = "") -> tuple[str, str] | None:
     """(binary, agent kind) the workflow's agent needs inside the container; None for the mock
-    agent and when the agent runs on the host (see host_agent_requirement)."""
+    agent and when the agent runs on the host (see host_agent_requirement). `chosen` is the run's
+    agent switch (overrides.agent): a claude-code agent switched to grok or pi needs that CLI."""
     found = _agent(layer, adw)
+    if found is not None and found[1] == "claude-code" and chosen in ("grok", "pi"):
+        found = AGENT_BINARIES[chosen][0], chosen
     if found is None:
         return None
     option = (stack.podman_option if stack is not None else None) or _stack_podman(layer, adw) or {}
     return found if option.get("agentInside") else None
+
+
+def missing_switch_cli(layer: Any, adw: dict[str, Any] | None, chosen: str) -> str:
+    """The binary the run's switch `chosen` needs inside the container that the layer's recipe
+    (env/Containerfile) does not install, else "". Host runs, the mock and agents that are not
+    claude-code need nothing; a missing recipe is left to the run's own "run `al gen`" error."""
+    need = agent_requirement(layer, adw, None, chosen)
+    if need is None or need[1] not in SWITCH_CLI_MARK:
+        return ""
+    try:
+        text = (Path(layer.layer_dir) / "env" / "Containerfile").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return need[0] if SWITCH_CLI_MARK[need[1]] not in text else ""
 
 
 def host_agent_requirement(layer: Any, adw: dict[str, Any] | None, stack: Any = None) -> tuple[str, str] | None:
@@ -861,6 +883,11 @@ def _fix(check: Check, option: dict[str, Any], cmds: dict[str, dict[str, Any]], 
         return f"check (service container #:id {service} …): its image, #:ready-cmd and #:ready-timeout"
     if name == "image":
         return f"build it: al sandbox {layer_dir} build"
+    if name == "container" and "timed out" in check.detail:
+        volumes = "; ".join(f"podman volume inspect al-cache-{cache}" for cache in option.get("caches") or [])
+        return ((f"check the cache volumes ({volumes}) and their size, capped by AL_CACHE_MAX_GB; " if volumes else
+                 "check the cache volumes and their size, capped by AL_CACHE_MAX_GB; ")
+                + "check for another podman command holding podman's lock, then start the run again")
     if name == "container":
         return f"see why the container does not start: al sandbox {layer_dir} build, then al sandbox {layer_dir} shell"
     return ""
@@ -882,14 +909,30 @@ def doctor(layer: Any, stack: Any, adw: dict[str, Any] | None, *, fast: bool = F
                 + (list(nested_engine.ROWS) if nested_engine.enabled(option) else []) + ["disk"])
     checks: list[Check] = []
     started_ok = True
+    caches = list(option.get("caches") or [])
+
+    def start() -> list[str]:
+        return stack._podman_argv(["sh", "-c", script]) if stack.podman_option else stack.wrap(script)
     try:
-        argv = stack._podman_argv(["sh", "-c", script]) if stack.podman_option else stack.wrap(script)
+        try:
+            argv = start()
+        except (StepFailed, LayerError) as exc:
+            if "timed out" not in str(exc) or re.search(r"sidecar (\S+) ", str(exc)):
+                raise
+            print("container start timed out; retrying once", flush=True)
+            for cache in caches:
+                cache_volumes.ensure_owned(cache)
+            argv = start()
     except (StepFailed, LayerError) as exc:
         started_ok = False
         message = str(exc)
         sidecar = re.search(r"sidecar (\S+) ", message)
         name = f"service:{sidecar.group(1)}" if sidecar else "container"
-        checks.append(Check(name, "miss", message.splitlines()[0][:300]))
+        if "timed out" in message and not sidecar:
+            message += ("; podman run did not finish within its limit: a cache volume chowned on start "
+                        f"(caches: {', '.join(caches) or 'none'}) or podman's lock held by another podman "
+                        "command is the usual cause")
+        checks.append(Check(name, "miss", message))
         checks += [Check(item, "skip", "the container did not start") for item in expected]
     if started_ok:
         try:
@@ -976,7 +1019,8 @@ def preflight(layer: Any, state: Any, adw: dict[str, Any], stack: Any) -> list[C
         return []
     cmds = workflow_commands(layer, adw)
     dry_run = bool(getattr(state, "dry_run", False))   # a dry run's agent is the mock, which runs on the host
-    agent = None if dry_run else agent_requirement(layer, adw, stack)
+    chosen = str((getattr(state, "overrides", None) or {}).get("agent") or "")
+    agent = None if dry_run else agent_requirement(layer, adw, stack, chosen)
     agent_inside = bool(option.get("agentInside")) and not dry_run and _agent_kind(layer, adw) != "mock"
     if not cmds and not agent_inside:
         print(f"[adw {state.adw_id}] preflight: skipped, this workflow runs nothing in the container", flush=True)
@@ -986,6 +1030,11 @@ def preflight(layer: Any, state: Any, adw: dict[str, Any], stack: Any) -> list[C
     if not getattr(state, "image", ""):
         state.image = image_ref(layer)
     nested_engine.prepare(layer, state, option)
+    caches = list(option.get("caches") or [])
+    for cache in caches:
+        cache_volumes.ensure_owned(cache)
+    if "uv" in caches:
+        print(f"[adw {state.adw_id}] cache uv: {cache_volumes.prune_uv()}", flush=True)
     on = set(option.get("preflight", list(DEFAULT_PREFLIGHT)))
     checks = doctor(layer, stack, adw, fast=True, cmds=cmds, agent=agent,
                     browser=needs_browser(layer, adw) and "browser" in on, services="services" in on)

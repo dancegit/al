@@ -357,7 +357,8 @@ def test_handle_existing_items_first_suggests_then_applies(notes):
         status, data = post(running, {"layer": "bare", "apply": [RUN, OTHER]}, path="/api/standin")
         assert status == 202 and data == {"queued": 2}
         for run in (RUN, OTHER):
-            row = sf.wait_for(lambda: (r := sf.run_row(running, "bare", run)) and r.get("bucket") == "settled" and r)
+            row = sf.wait_for(lambda: (r := sf.run_row(running, "bare", run)) and r.get("bucket") == "settled"
+                              and (r.get("standin_last") or {}).get("status") == "acted" and r)
             assert row["standin_last"]["status"] == "acted" and row["suggestion"] is None
         assert sf.standin_of(running, "bare")["counts"]["today"] == 2
     finally:

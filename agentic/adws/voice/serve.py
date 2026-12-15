@@ -623,7 +623,7 @@ class FakeRecognizer:
 
 
 class FakeSynthesizer:
-    """A 220 Hz tone, 60 ms per character, with 300 ms of silence after each comma (loud and quiet moments)."""
+    """A 220 Hz tone, 60 ms per character, with 600 ms of silence after each comma (loud and quiet moments)."""
 
     rate = 24000
     model = "fake"
@@ -635,7 +635,8 @@ class FakeSynthesizer:
             base = len(out)
             out.extend(0.5 * math.sin(2 * math.pi * 220 * (base + i) / self.rate) for i in range(per))
             if ch == ",":
-                out.extend([0.0] * int(self.rate * 0.300))
+                # a pause lasts at least 10 animation frames past the envelope margins, even at 30 fps
+                out.extend([0.0] * int(self.rate * 0.600))
         return out, self.rate
 
 

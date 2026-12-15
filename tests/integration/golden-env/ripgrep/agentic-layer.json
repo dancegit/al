@@ -813,6 +813,7 @@
       "scope": "run",
       "services": [],
       "setup": [],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"
@@ -837,6 +838,11 @@
     "id": "forgejo",
     "kind": "forgejo",
     "pullRequests": true,
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "repo": "<REPO>",
     "status": "stable",
     "tokenEnv": "FORGEJO_TOKEN",
@@ -909,7 +915,7 @@
       "id": "agent",
       "kind": "agent",
       "maxRetries": 3,
-      "reviewers": 1,
+      "reviewers": 2,
       "status": "stable"
     }
   ],

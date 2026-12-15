@@ -25,6 +25,10 @@ ship.py is protected, so its pushes are gated from its callers (`before_ship` in
 `before_handoff` in runner.py) and what it posts is scanned in the forge client (`guard`, installed by
 forge.get_client). Every other push calls `before_push` right before it.
 
+Every push is also checked by `identity_guard.check_push`, called from `before_push` and `_gate_run`:
+it refuses a push that would add a commit whose author or committer email is outside the layer's
+push-identities (`forge.pushIdentities`, else identity_guard.DEFAULT), whatever the forge's visibility.
+
 Standard library only.
 """
 from __future__ import annotations
@@ -41,7 +45,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import events, gitsafe
+from . import events, gitsafe, identity_guard
 from .errors import StepFailed
 
 GATE = "privacy-scan"
@@ -447,7 +451,15 @@ def before_push(layer: Any, state: Any, step: str, *, repo: Path, remote: str, c
                 fail: Callable[[str], BaseException] | None = None) -> dict[str, Any]:
     """The gate for one `git push` of `commit` as `name`: the commits after `base` when it is known,
     else those the remote's tracking refs do not hold (stale tracking refs make the scan larger,
-    never smaller), plus the name and the `texts` that go with the push."""
+    never smaller), plus the name and the `texts` that go with the push. The identity guard runs
+    first, whatever the forge's visibility."""
+    refspec = f"{commit}:{'refs/tags/' if label == 'tag name' else 'refs/heads/'}{name}"
+    try:
+        identity_guard.check_push(Path(repo), remote, [refspec], allow=identity_guard.allowlist(layer), base=base)
+    except StepFailed as exc:
+        if fail is not None:
+            raise fail(str(exc)) from None
+        raise
     rev_args = [f"{base}..{commit}"] if base else [commit, "--not", f"--remotes={remote}" if remote else "--remotes"]
     return gate(layer, state, step, repo=Path(repo), rev_args=rev_args, texts={label: name, **dict(texts or {})},
                 what=f"push of {label}", fail=fail)
@@ -474,6 +486,9 @@ def _gate_run(layer: Any, state: Any, step: str, sandbox: Any, texts: Mapping[st
     base = f"refs/heads/{layer.default_branch}"
     git_env = _sandbox_env(sandbox) if sandbox is not None else None
     git = _default_git(worktree, git_env)
+    # the two refs ship.py pushes: the run's branch (_push_branch) and the default branch (_merge_via_remote)
+    identity_guard.check_push(worktree, "origin", [f"HEAD:refs/heads/{state.branch}", f"HEAD:refs/heads/{layer.default_branch}"],
+                              allow=identity_guard.allowlist(layer), git_env=git_env)
     result = gate(layer, state, step, repo=worktree, rev_args=[f"{base}..HEAD"], texts=texts, what=what,
                   git=git, git_env=git_env)
     if result["status"] == "passed" and not result["commits"]:
@@ -537,6 +552,8 @@ def before_handoff(layer: Any, state: Any, adw: Mapping[str, Any], env_stack: An
             with contextlib.suppress(Exception):
                 state.ship["handoff_error"] = str(exc)[:2000]
             refused = f"{GATE}: refused: {gitsafe.INTEGRITY} failure, the worktree is left for inspection"
+        elif exc.step == identity_guard.STEP:
+            refused = f"{exc.step}: {exc.reason}"
         else:
             refused = exc.reason if exc.reason.startswith(f"{GATE}: refused") else f"{GATE}: refused: the scan failed (StepFailed)"
     except Exception as exc:  # noqa: BLE001 — fail closed: a handoff that was not scanned does not happen

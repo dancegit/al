@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import envs, events, slots
+from . import envs, events, nixauth, slots
 from .errors import LayerError, StepFailed
 
 LOCK = Path("agents") / ".env-source.lock"
@@ -74,7 +74,9 @@ def _tail(text: str) -> str:
 
 def _call(argv: list[str], what: str, timeout: int, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
     try:
-        result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
+        env = nixauth.nix_env() if argv[:1] == ["nix"] else None   # GitHub token for flake inputs (nixauth)
+        result = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False,
+                                **({"env": env} if env is not None else {}))
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StepFailed(STEP, f"{what}: {exc}") from exc
     if result.returncode:

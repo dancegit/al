@@ -123,7 +123,10 @@
   /** Mounts the voice helper panel for a layer (and, on a repository's panel, that repository) into
    * container; layer "*" is General, every layer. `opts.page` (a function) describes the page the person is
    * on: it goes with every turn, and the server builds what the helper sees from it; with `opts.opening`
-   * (the dock) the helper also says an opening line about each new page. Returns {el, destroy, pageChanged}. */
+   * (the dock) the helper also says an opening line about each new page. `opts.navigate` (a function; only the
+   * dock passes it, a page's own panel would not survive the route change) lets the helper switch the route:
+   * each turn then sends `nav: true`, and an answer's `navigate` ({hash, title} or {back: true}) is handed to
+   * it. Returns {el, destroy, pageChanged}. */
   function panel(container, opts) {
     const { h, api } = window.alUi;
     const layer = opts.layer;
@@ -707,7 +710,11 @@
       } else {
         for (let b = 0; b < 5; b += 1) bands[b] *= 0.8;
       }
-      st.level = target >= st.level ? target : Math.max(target, st.level * 0.7);
+      // decay by time, not by frame: x0.7 per 60 Hz frame, so a busy page that drops frames still goes quiet on time
+      const now = performance.now();
+      const frames = st.measuredAt ? Math.min(60, (now - st.measuredAt) / (1000 / 60)) : 1;
+      st.measuredAt = now;
+      st.level = target >= st.level ? target : Math.max(target, st.level * 0.7 ** frames);
       if (st.level < 0.005) st.level = 0;
     }
 
@@ -809,6 +816,8 @@
         await loadTranscript();
         st.thinking -= 1;
         update();
+        // a navigation switches the route; the reply is still shown and spoken (the dock survives the switch)
+        if (answer.navigate && typeof opts.navigate === "function") opts.navigate(answer.navigate);
         const acts = answer.dialogue && answer.dialogue.decision === "yes" && answer.card && answer.card.state === "confirmed";
         if (acts) approveNow(answer.card);
         else if (reply && reply.speak && st.status && st.status.available) speak(reply);
@@ -821,6 +830,13 @@
       }
     }
 
+    /** Whether the history has an earlier dashboard entry: the Navigation API's entries() are same-origin
+     * only, so index 0 is the first dashboard entry; false without the API. */
+    function canGoBack() {
+      const entry = window.navigation && window.navigation.currentEntry;
+      return !!(entry && entry.index > 0);
+    }
+
     function turn(said, via) {
       const body = { layer, text: said, via };
       if (typeof opts.sure === "function") body.sure = !!opts.sure();   // did the person choose this layer?
@@ -828,6 +844,10 @@
       if (repo) body.repo = repo;
       const page = pageNow();
       if (page) body.page = page;
+      if (typeof opts.navigate === "function") {   // this panel can switch the route
+        body.nav = true;
+        body.back = canGoBack();   // without an earlier dashboard entry, "go back" opens Now
+      }
       return exchange(body);
     }
 
@@ -949,7 +969,7 @@
     }
 
     // the marks of the helper's entries in the transcript: what was asked, what was read back, what was decided
-    const ENTRY_MARKS = { question: "question", readback: "read-back", decision: "decision", outcome: "result" };
+    const ENTRY_MARKS = { question: "question", readback: "read-back", decision: "decision", outcome: "result", navigation: "navigation" };
 
     function renderEntries(entries) {
       while (transcript.firstChild) transcript.removeChild(transcript.firstChild);
@@ -957,7 +977,7 @@
         const who = entry.who === "person" ? "You" : entry.who === "helper" ? "Helper" : "note";
         const kind = Object.prototype.hasOwnProperty.call(ENTRY_MARKS, entry.kind) ? entry.kind : "";
         const mark = kind === "decision" ? `decision: ${entry.decision || ""}` : ENTRY_MARKS[kind];
-        transcript.appendChild(h("li", { class: `voice-entry voice-${entry.who || "system"}${entry.echo ? " echo" : ""}${kind ? ` voice-kind-${kind}` : ""}`, dataset: { who: entry.who || "system" } },
+        transcript.appendChild(h("li", { class: `voice-entry voice-${entry.who || "system"}${entry.echo ? " echo" : ""}${kind ? ` voice-kind-${kind}` : ""}`, dataset: { who: entry.who || "system", ...(kind ? { kind } : {}) } },
           h("span", { class: "voice-who", text: who }), mark ? h("span", { class: "voice-mark", text: mark }) : null,
           h("span", { class: "voice-said", text: entry.text || "" }),
           entry.via === "voice" ? h("span", { class: "faint voice-via", text: " (spoken)" })

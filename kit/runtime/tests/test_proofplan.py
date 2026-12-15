@@ -261,6 +261,25 @@ def test_needs_declaration_missing_package_in_podman(make_layer, monkeypatch):
     assert engine["fix"] == "#:nested-engine #t on (environment podman #:id box …)"
 
 
+@pytest.mark.parametrize("need", ["tool:chrome", "tool:chromium", "tool:google-chrome"])
+def test_a_chrome_need_is_met_by_chromium(make_layer, monkeypatch, need):
+    layer = _layer(make_layer)
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: name == "chromium")
+    box = _stack(Path("."), podman={"id": "box", "network": "slirp"})
+    result = _evaluate(layer, _row(needs=[need]), stack=box)
+    assert proofplan.proven(result["outcome"]), result
+    assert result["found"] == {need: "chromium"}
+
+
+def test_a_chrome_need_without_any_browser_needs_declaration(make_layer, monkeypatch):
+    layer = _layer(make_layer)
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: False)
+    box = _stack(Path("."), podman={"id": "box", "network": "slirp"})
+    result = _evaluate(layer, _row(needs=["tool:chrome"]), stack=box)
+    assert (result["outcome"], result["party"]) == ("needs-declaration", "layer author")
+    assert "found" not in result
+
+
 def test_needs_person_unapproved_and_pre_approved_passes(make_layer):
     layer = _layer(make_layer)
     state = ADWState(adw_id=RUN, adw=cf.ADW)

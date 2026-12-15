@@ -14,6 +14,7 @@ from types import SimpleNamespace
 from adw_modules import events, ir, notify
 from adw_modules.runner import main
 from adw_modules.state import ADWState
+from fake_exec import write_executable
 
 ADW_ID = "5c0e1a75"
 WATCH = r"""#!/bin/sh
@@ -56,8 +57,7 @@ MAIL = {"id": "mail", "kind": "email", "status": "stable", "events": ["needs-hum
 def _layer(make_layer, app_repo: Path, *, waiting=(75,), journal=".work/j/{adw_id}", notifiers=None) -> Path:
     script = app_repo / "adws" / "watch.sh"
     script.parent.mkdir(exist_ok=True)
-    script.write_text(WATCH, encoding="utf-8")
-    script.chmod(0o755)
+    write_executable(script, WATCH)
     (app_repo / ".gitignore").write_text(".work/\nready\n", encoding="utf-8")
     for args in (["add", "adws", ".gitignore"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-m", "watch"]):
         subprocess.run(["git", "-C", str(app_repo), *args], check=True, capture_output=True)

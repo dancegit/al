@@ -6,6 +6,7 @@ import json
 import sys
 from pathlib import Path
 from typing import Any, Iterable
+from fake_exec import write_executable
 
 NEVER_MATCHES = "zzqx-never-matches-zzqx"
 
@@ -44,9 +45,8 @@ def fake_gitleaks(directory: Path, findings: Iterable[dict[str, Any]] = (), exit
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "gitleaks"
-    path.write_text(_SCRIPT.format(python=sys.executable, findings=json.dumps(list(findings)), exit_code=exit_code,
-                                   record=str(record) if record else "", output=output), encoding="utf-8")
-    path.chmod(0o755)
+    write_executable(path, _SCRIPT.format(python=sys.executable, findings=json.dumps(list(findings)), exit_code=exit_code,
+                                          record=str(record) if record else "", output=output))
     return path
 
 

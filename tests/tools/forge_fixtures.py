@@ -17,6 +17,7 @@ from pathlib import Path
 
 import existing_setup
 import suite_setup
+from fake_exec import write_executable
 
 MAKEFILE = "all:\n\t@echo built\n\ntest:\n\t@echo tested\n"
 FORGEJO_CI = ("name: ci\non: [push, pull_request]\njobs:\n  test:\n    runs-on: docker\n    steps:\n"
@@ -49,8 +50,7 @@ def make_env(tmp: Path) -> dict[str, str]:
         return {}
     folder = Path(tmp) / "make-bin"
     folder.mkdir(parents=True, exist_ok=True)
-    (folder / "make").write_text(MAKE_STAND_IN.format(python=sys.executable))
-    (folder / "make").chmod(0o755)
+    write_executable(folder / "make", MAKE_STAND_IN.format(python=sys.executable))
     return {"PATH": f"{folder}{os.pathsep}{os.environ.get('PATH', '')}"}
 
 
@@ -66,10 +66,10 @@ def _repo(root: Path, name: str, files: dict[str, str], remote: str = "", execut
     for rel, text in files.items():
         path = app / rel
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-    for rel in executable:
-        if (app / rel).is_file():
-            (app / rel).chmod(0o755)
+        if rel in executable:
+            write_executable(path, text)
+        else:
+            path.write_text(text, encoding="utf-8")
     _git(app, "init", "-q", "-b", "main")
     if remote:
         _git(app, "remote", "add", "origin", remote)

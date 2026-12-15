@@ -248,10 +248,17 @@ class ApplyError(Exception):
 
 class _ReadStack:
     """The environment of the stand-in's own call: on this machine, read only, no sandbox."""
-    env: dict[str, str] = {}
     read_only = True
     sandbox = None
     agent_inside = False
+    writable_dirs: tuple[Path, ...] = ()
+
+    def __init__(self, cwd: Path | None = None) -> None:
+        self.cwd = cwd if cwd is not None else Path.cwd()
+        self.env: dict[str, str] = {}
+
+    def process_env(self) -> dict[str, str]:
+        return {**os.environ, **self.env}
 
     @staticmethod
     def wrap_agent(argv: list[str]) -> list[str]:
@@ -497,19 +504,22 @@ def call_overrides(layer: Any, state: Any, tier: str = "heavy") -> dict[str, Any
 
     over = json.loads(json.dumps(dict(getattr(state, "overrides", None) or {}), default=str))
     over["tier"] = ""
-    remap = dict(over.get("models") or {})
-    sources = dict(over.get("models_from") or {})
-    if sources.get(tier) not in ("--model", models.ENV_MODELS):
+    over["models"] = dict(over.get("models") or {})
+    over["models_from"] = dict(over.get("models_from") or {})
+    over["chains"] = dict(over.get("chains") or {})
+    if over["models_from"].get(tier) not in ("--model", models.ENV_MODELS):
         try:
             settings, _notes = models.local_settings(layer)
         except (LayerError, OSError):
             settings = {}
         if tier in settings:
-            remap[tier], sources[tier] = settings[tier], "local setting"
+            models.put(over, tier, settings[tier], "local setting")
         else:
-            remap.pop(tier, None)
-            sources.pop(tier, None)
-    over["models"], over["models_from"] = remap, sources
+            over["models"].pop(tier, None)
+            over["models_from"].pop(tier, None)
+            over["chains"].pop(tier, None)
+    if not over["chains"]:
+        over.pop("chains")
     return over
 
 
@@ -1075,12 +1085,12 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
         state.overrides = call_overrides(layer, state, scope_["model_set"])
         if job is not None:
             output = agents.run_prompt(layer, state, decide.STEP, decide.COMMAND, prompt, scope_["model_set"],
-                                       _ReadStack(), tier_from="stand-in",
+                                       _ReadStack(cwd), tier_from="stand-in",
                                        directory=Path(layer.layer_dir) / JOBS_DIR / str(job["id"]) / decide.STEP)
         else:
             with events.recording(layer.layer_dir, state.adw_id):
                 output = agents.run_prompt(layer, state, decide.STEP, decide.COMMAND, prompt, scope_["model_set"],
-                                           _ReadStack(), tier_from="stand-in")
+                                           _ReadStack(cwd), tier_from="stand-in")
         found = decide.validate(json.loads(output), names, allowed=offered)
     except (StepFailed, LayerError, ValueError, OSError) as exc:
         failure = (str(exc.reason) if isinstance(exc, StepFailed) else f"{type(exc).__name__}: {exc}")[:500]
@@ -1277,6 +1287,17 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
     decision.pop("started", None)
     if action == "approve":
         return _approve(layer, state, decision, who, via, resume)
+    reason = ""
+    if action in ("integrate", "restart", "resume", "resume-with"):
+        from . import assign, integrate   # lazily: assign imports decide at its top
+
+        found = assign.live(layer, state.adw_id)
+        if found:                          # another run already works on this one: start no second
+            raise ApplyError(found["why"])
+        reason = assign.stop(layer, integrate._state(layer, state.adw_id))["key"]
+
+        def attempt(kind: str, run: str) -> None:
+            assign.record_attempt(layer, state.adw_id, by="decider", who=who, kind=kind, run=run, reason=reason)
     if action == "bugfix":
         run = _start_bugfix(layer, state, decision, count)
         decision.update(status="applied", bugfix_run=run, started=run)
@@ -1285,10 +1306,12 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
         if who == "stand-in":
             decision["rounds"] = int(decision.get("rounds", 0) or 0) + 1
         decide.prepare_resume(state, _adw_of(layer, state), decision, extra=extra, layer_dir=layer.layer_dir)
+        attempt("resume", state.adw_id)
         return f"resuming from {decision.get('from_step') or decision.get('stopped_at') or '?'}", resume, None
     if action == "restart":
         run = _launch(layer, state, _with_decision(_request_text(layer, state), decision, extra, who),
                       f"standin-{state.adw_id}-{count}", state.adw_id)
+        attempt("start-again", run)
         decision.update(status="applied", started=run)
         return f"started {run}", None, None
     if action == "answer":
@@ -1306,6 +1329,7 @@ def _perform(layer: Any, state: Any, decision: dict[str, Any], who: str, via: st
         prompt = (f"Integrate the work of run {state.adw_id} (branch {state.branch or '?'}) onto the current {target} "
                   f"and make every check pass.\n\nThe original request:\n\n{_request_text(layer, state)}")
         run = _launch(layer, state, _with_decision(prompt, decision, extra, who), f"standin-int-{state.adw_id}-{count}", "")
+        attempt("integrate", run)
         decision.update(status="applied", started=run)
         return f"integration run {run} started", None, None
     if action == "land":

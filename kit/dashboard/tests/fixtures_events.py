@@ -277,6 +277,26 @@ def add_setup_runs(layer: Path, now: float | None = None) -> None:
                    100_000.0)
 
 
+def add_refreshed_run(layer: Path) -> None:
+    """e1000008 passed: a resumed run that first merged 2 commits of origin/main (base_refreshed at
+    5 s), then restarted its check `test` (6–9 s)."""
+    agents, host = Path(layer) / "agents", socket.gethostname()
+    rid, run = "e1000008", agents / "e1000008"
+    ev = Events()
+    ev.add(0, "run.start", adw="zte", adw_id=rid, klass="chore", dry_run=False, resumed=True, pid=1, host=host,
+           fanout_parent=None)
+    ev.add(5, "base_refreshed", base="origin/main", old="1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5",
+           new="5c4b3a2d1e0f9a8b7c6d5e4f3a2b1c0d9e8f7a6b", commits=2)
+    ev.step(6, 9, "test", "check")
+    ev.add(10, "run.end", status="passed", exit=0)
+    fixtures.write(run / "events.jsonl", ev.text(), 100_000.0)
+    fixtures.write(run / "state.json", json.dumps(state(rid, "zte", "Tidy the shelf", "passed", 0, 10,
+                                                        [rec("test", "check", "passed", 6, 9, "exit 0")], pid=1,
+                                                        host=host, heartbeat=iso(9.9)), indent=2), 100_000.0)
+    fixtures.write(run / "run.log", f"2026-11-01T10:00:00.000Z [adw {rid}] zte start: class=chore dry_run=False\n"
+                   f"2026-11-01T10:00:05.000Z [adw {rid}] refresh-base: merged 2 commit(s) of origin/main\n", 100_000.0)
+
+
 PROOF_TREE = "9f2c1e7ab4d05566778899aabbccddeeff001122"
 
 

@@ -132,22 +132,38 @@ CACHE_ENV = {"uv": ["UV_CACHE_DIR"], "pip": ["PIP_CACHE_DIR"], "cargo": ["CARGO_
              "go": ["GOMODCACHE"], "npm": ["npm_config_cache"], "pre-commit": ["PRE_COMMIT_HOME"]}
 CREDENTIALS = {"claude": (".claude/.credentials.json", ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]),
                "codex": (".codex/auth.json", ["OPENAI_API_KEY"]),
-               "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"])}
+               "grok": (".grok/auth.json", ["XAI_API_KEY", "GROK_API_KEY"]),
+               # pi's model registry (providers such as a local llama.cpp server); its key for a hosted
+               # provider (OpenRouter) comes from the environment, forwarded by name
+               "pi": (".pi/agent/models.json", ["OPENROUTER_API_KEY"])}
 CONTAINER_HOME = "/tmp/home"
 # key variables forwarded by name (`-e NAME`): the value never enters podman's argv
-NAME_ONLY_CREDENTIALS = frozenset({"grok"})
+NAME_ONLY_CREDENTIALS = frozenset({"grok", "pi"})
 # A file mount's parent is created root:root 0755. The container runs as the host uid, so it can
 # read the login and cannot create a session beside it (grok exits FS_PERMISSION_DENIED before
 # any turn). This tmpfs replaces each login's folder; the login file is mounted :ro on top of it.
+# The folder is owned by the run user with mode 0700, so no other user in the container can
+# write it: `U=true` chowns it to the container user, which --userns=keep-id makes the host
+# uid/gid (podman rejects uid=/gid= as --tmpfs options).
 CREDENTIAL_HOME_TMPFS_SIZE = "1g"
 
 
+def pasta_forward(ports: list[int]) -> str:
+    """pasta options forwarding the container's loopback `ports` to the host's (one `-T` per port: podman
+    splits the option string on commas, so `-T,8080,11434` would hand pasta a stray `11434`)."""
+    return ",".join(f"-T,{port}" for port in ports)
+
+
 def credential_home_tmpfs(relpath: str) -> str:
-    """`--tmpfs` spec for the directory that holds one login file (`/.grok`, `/.claude`)."""
-    return f"{CONTAINER_HOME}/{Path(relpath).parent.as_posix()}:rw,mode=1777,size={CREDENTIAL_HOME_TMPFS_SIZE}"
+    """`--mount` spec of the tmpfs for the directory that holds one login file (`/.grok`, `/.claude`)."""
+    return (f"type=tmpfs,destination={CONTAINER_HOME}/{Path(relpath).parent.as_posix()},"
+            f"tmpfs-mode=0700,tmpfs-size={CREDENTIAL_HOME_TMPFS_SIZE},U=true")
 
 
 DEFAULT_PIDS_LIMIT = 2048
+# /dev/shm of the run's container. Podman's 64 MB default makes headless Chromium renderers (browser
+# tests, screenshots) die with SIGTRAP/SIGBUS under load; tmpfs only uses what is written, within --memory.
+DEFAULT_SHM_SIZE = "1g"
 DEFAULT_TMP_SIZE = "8g"
 READY_POLL_SECONDS = 1.0
 
@@ -161,7 +177,7 @@ def hardening_flags(option: dict[str, Any]) -> list[str]:
 
     Verified against real rootless podman (tests/test_isolation_podman.py): with
     --userns=keep-id the container user IS the host uid, so the worktree, the quarantine and the
-    `:U` cache volumes are owned by it and nothing needs a capability: git add/commit, Python and
+    cache volumes (made its own once, cache_volumes.ensure_owned) are owned by it and nothing needs a capability: git add/commit, Python and
     cache writes all work with every capability dropped and no-new-privileges set. --read-only
     keeps the image immutable; /tmp is a private tmpfs (and HOME=/tmp/home lives in it, created at
     container start, or is a tmpfs of its own when a login is mounted); bind mounts and named
@@ -238,6 +254,14 @@ class EnvStack:
         return {**os.environ, **self.env}
 
     @property
+    def writable_dirs(self) -> tuple[Path, ...]:
+        """Only this run's outputs, never a shared layer directory or git metadata."""
+        if self.read_only:
+            return ()
+        return tuple(Path(self.layer.layer_dir) / name / self.state.adw_id
+                     for name in ("specs", "agents", "artefacts"))
+
+    @property
     def run_name(self) -> str:
         """Name of the run's container and pod; sidecars are `<run_name>-<service id>`."""
         return f"al-{self.layer.name}-{self.state.adw_id}"
@@ -247,6 +271,7 @@ class EnvStack:
             self._validate_podman(self.podman_option)
         if self.worktree_option:
             self._setup_worktree(self.worktree_option)
+            (Path(self.layer.layer_dir) / "specs" / self.state.adw_id).mkdir(parents=True, exist_ok=True)
         elif self.host_option:
             self.cwd = self.layer.app_root
         if self.podman_option:
@@ -434,7 +459,7 @@ class EnvStack:
                         mounts += ["--tmpfs", f"{CONTAINER_HOME}:rw,mode=1777,size={option.get('tmpSize') or DEFAULT_TMP_SIZE}"]
                         home = True
                     # a writable parent, the login :ro on top of it
-                    mounts += ["--tmpfs", credential_home_tmpfs(CREDENTIALS[name][0])]
+                    mounts += ["--mount", credential_home_tmpfs(CREDENTIALS[name][0])]
                     mounts += ["-v", f"{copy}:{CONTAINER_HOME}/{CREDENTIALS[name][0]}:ro"]
         mounts += ["-v", f"{worktree}:{worktree}", "-v", f"{git_dir}:{git_dir}:ro"]
         for name in ("refs", "logs", "reftable"):
@@ -443,7 +468,8 @@ class EnvStack:
         sandbox.quarantine.mkdir(parents=True, exist_ok=True)
         mounts += ["-v", f"{sandbox.admin}:{sandbox.admin}", "-v", f"{sandbox.quarantine}:{sandbox.quarantine}"]
         for name in option.get("caches", []):
-            mounts += ["-v", f"al-cache-{name}:/caches/{name}:U"]
+            # no :U: it chowns the whole volume on every start; cache_volumes.ensure_owned fixes it once
+            mounts += ["-v", f"al-cache-{name}:/caches/{name}"]
         return mounts
 
     def _labels(self) -> list[str]:
@@ -461,6 +487,13 @@ class EnvStack:
             raise LayerError(f"Unknown podman network: {option.get('network')}")
         # "slirp" = podman's default rootless user-mode network (pasta or slirp4netns), so no flag.
         network = [] if option["network"] == "slirp" else ["--network", option["network"]]
+        if option["network"] == "slirp" and option.get("agentInside") and self.pi_chosen():
+            # pi inside the container talks to a model server on the host's loopback (e.g. llama.cpp on
+            # 127.0.0.1:8080): pasta forwards those ports, so its usual baseUrl works unchanged
+            from . import pi_stream
+            ports = pi_stream.local_ports()
+            if ports:
+                network = ["--network", "pasta:" + pasta_forward(ports)]
         publish = [flag for container_port, host_port in zip(option.get("publish") or [], self.state.ports)
                    for flag in ("-p", f"127.0.0.1:{host_port}:{container_port}")]
         return ["--userns=keep-id", *network, *publish]
@@ -471,6 +504,7 @@ class EnvStack:
         namespace = ["--pod", self._pod] if self._pod else self._network_flags()
         return [*namespace, "--security-opt", "label=disable", *hardening_flags(option), *self._labels(),
                 "--memory", str(option["memory"]), "--cpus", str(option["cpus"]),
+                "--shm-size", str(option.get("shmSize") or DEFAULT_SHM_SIZE),
                 "-w", str(self.state.worktree), *self._podman_mounts()]
 
     def _ensure_pod(self) -> str | None:
@@ -615,7 +649,12 @@ class EnvStack:
         if (self.agent_inside and "grok" not in names
                 and (chosen or models.declared_grok_agent(self.layer) is not None)):
             names.append("grok")
+        if self.agent_inside and "pi" not in names and self.pi_chosen():
+            names.append("pi")   # the run's switch chose pi: its model registry, mounted read-only
         return names
+
+    def pi_chosen(self) -> bool:
+        return (getattr(self.state, "overrides", None) or {}).get("agent") == models.PI_AGENT
 
     def _sync_credential(self, name: str) -> Path | None:
         """The run's own copy of a credential file, brought up to date with the host's. The container

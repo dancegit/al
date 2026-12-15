@@ -197,8 +197,21 @@ def _forged(host: ir.Layer, path: str, data: bytes = b"x") -> bytes:
     return json.dumps(head).encode() + b"\n" + data
 
 
+def test_per_run_plan_directory_syncs_without_a_siblings_plan(sides):
+    host, home = sides
+    for run in (RUN, OTHER):
+        directory = host.layer_dir / "specs" / run
+        directory.mkdir()
+        (directory / "plan.md").write_text(f"plan for {run}\n")
+    result = _pull(host, home)
+    assert f"specs/{RUN}/plan.md" in result["changed"]
+    assert (home.layer_dir / "specs" / RUN / "plan.md").read_text() == f"plan for {RUN}\n"
+    assert not (home.layer_dir / "specs" / OTHER).exists()
+
+
 @pytest.mark.parametrize("path", [f"agents/{RUN}/../../../escape.txt", "/etc/al-escape", f"agents/{OTHER}/state.json",
-                                  "specs/plan-of-someone-else.md", f"specs/sub/{RUN}.md", "adws/adw_modules/runner.py",
+                                  "specs/plan-of-someone-else.md", f"specs/sub/{RUN}.md", f"specs/{OTHER}/{RUN}.md",
+                                  "adws/adw_modules/runner.py",
                                   f"agents/{RUN}", "agentic-layer.json", f"artefacts/{OTHER}/log.txt"])
 def test_paths_outside_the_run_are_refused(sides, tmp_path, path):
     host, home = sides

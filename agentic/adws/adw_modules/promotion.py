@@ -1397,7 +1397,7 @@ def _check_code(data: Any) -> str:
 
 
 def _change_lines(included: Iterable[Change], with_head: bool = False) -> list[str]:
-    """One bullet per change (`- \`id\` (klass): title`), or `- none`; with its delivered head on request."""
+    """One bullet per change (`- `id` (klass): title`), or `- none`; with its delivered head on request."""
     lines = [f"- `{c.id}` ({c.klass}): {c.title}" + (f" — `{c.head[:7]}`" if with_head and c.head else "")
              for c in included]
     return lines or ["- none"]
@@ -1723,7 +1723,7 @@ def build_pack(run: _Run, checks: Mapping[str, Any] | None = None) -> Path:
 # ---------------------------------------------------------------- the delivery request's body
 
 def _areas(app: Path, base_ref: str, head_ref: str) -> list[str]:
-    """`- \`area\`: N files, +added −removed` per first path component (a file at the top is its own
+    """`- `area`: N files, +added −removed` per first path component (a file at the top is its own
     area) of `git diff --numstat base...head`, most lines changed first; `- none` for an empty diff."""
     out = _app_git(Path(app), ["diff", "--numstat", f"{base_ref}...{head_ref}"])
     areas: dict[str, list[int]] = {}

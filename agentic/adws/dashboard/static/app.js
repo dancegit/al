@@ -592,9 +592,217 @@
       view.error ? h("div", { class: "why error", text: view.error }) : null);
   }
 
+  /** The optional password login: `on` when the server has a password (GET /api/session says
+   * {"login": true}); then the Log out button shows, and a 401 sends the browser to /login. */
+  const session = {
+    on: false,
+    probed: 0,
+    gone() { location.assign("/login"); },
+    async init() {
+      let data = null;
+      try { data = await api("/api/session"); } catch (_err) { return; }
+      if (!data || data.login !== true) return;
+      session.on = true;
+      const button = document.getElementById("logout-button");
+      if (!button) return;
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        try { await api.post("/api/logout", {}); } catch (_err) { /* leave anyway */ }
+        session.gone();
+      });
+    },
+    async probe() {
+      if (!session.on || Date.now() - session.probed < 5000) return;
+      session.probed = Date.now();
+      try {
+        const response = await fetch("/api/session", { credentials: "same-origin", cache: "no-store" });
+        if (response.status === 401) session.gone();
+      } catch (_err) { /* the server is down: the stream reconnects */ }
+    },
+  };
+
+  const voiceEnableNotes = new Map();   // layer key -> {text, error, href, link, notice}: the last status, kept when the page re-renders
+
+  /** The confirm step of Enable voice, built like confirmAction: what it runs, what it changes and (a layer
+   * whose definition reaches its default branch only by promotion) the notice that it takes effect with the
+   * next promotion. Confirm posts the preview's nonce; `done(answer)` gets the job or the started run. An
+   * error stays in the dialog. */
+  function voiceEnableDialog(layer, preview, done) {
+    const overlay = document.getElementById("overlay");
+    const close = () => { overlay.hidden = true; clear(overlay); };
+    const status = h("div", { class: "dim", "data-role": "preview-status" });
+    const confirm = h("button", { type: "button", class: "btn primary", "data-role": "confirm", text: "Confirm" });
+    const cancel = h("button", { type: "button", class: "btn", "data-role": "cancel", text: "Cancel", onclick: close });
+    confirm.addEventListener("click", async () => {
+      confirm.disabled = true;
+      try {
+        const answer = await api.post("/api/voice/enable", { layer: layer.key, confirm: preview.nonce });
+        close();
+        done(answer);
+      } catch (error) {
+        status.className = "why error";
+        status.textContent = error.message;
+        confirm.disabled = false;
+      }
+    });
+    replace(overlay, h("div", { class: "panel action-confirm voice-enable-confirm", dataset: { layer: layer.key }, onclick: (e) => e.stopPropagation() },
+      h("div", { class: "card-head" }, h("h3", { text: `Enable voice for ${layer.key}` }), h("span", { class: "spacer" }), cancel),
+      h("div", { class: "dim", text: "the dashboard's voice helper: (voice kokoro) in the layer's agentic.rkt" }),
+      h("h4", { text: "It runs" }), h("div", { class: "commands" }, (preview.commands || []).map((line) => h("code", { class: "cmd", text: line }))),
+      h("h4", { text: "It changes" }), h("ul", { class: "writes" }, (preview.writes || []).map((path) => h("li", { class: "mono", text: path }))),
+      preview.notice ? h("div", { class: "why voice-enable-notice", text: preview.notice }) : null,
+      status, h("div", { class: "actions-row" }, confirm, cancel)));
+    overlay.hidden = false;
+    overlay.onclick = close;
+  }
+
+  /** The Enable voice action of a layer without (voice …) (`layer.voice.enable`): a button (disabled, with
+   * why and the command to run by hand, when it is unavailable), the confirm step, then the job's progress
+   * and result (direct) or the started run and its notice (promotion). `reload` runs when voice is on. */
+  function voiceEnable(layer, reload) {
+    const enable = (layer.voice || {}).enable;
+    if (!enable) return null;
+    const key = layer.key;
+    const statusEl = h("span", { class: "voice-enable-status", role: "status" });
+    const paint = (note) => {
+      voiceEnableNotes.set(key, note);
+      for (const el of new Set([statusEl, ...document.querySelectorAll(`.voice-enable[data-layer="${CSS.escape(key)}"] .voice-enable-status`)])) {
+        el.classList.toggle("error", !!note.error);
+        replace(el, note.text, note.href ? " " : null, note.href ? h("a", { href: note.href, text: note.link || note.href }) : null,
+          note.notice ? h("span", { class: "dim", text: ` ${note.notice}` }) : null);
+      }
+    };
+    const button = h("button", { type: "button", class: "btn voice-enable-button", text: "Enable voice",
+      disabled: !enable.available, title: enable.available ? `runs ${enable.command} after a confirm step` : enable.why });
+    const follow = async (answer) => {
+      if (answer.job) {
+        const href = `#/job/${enc(answer.job)}`;
+        paint({ text: `enabling voice… (job ${answer.job})`, href, link: "the job" });
+        const job = await waitForJob(answer.job, (current) => {
+          const running = (current.steps || []).find((s) => s.status === "running");
+          if (current.status === "running") paint({ text: `enabling voice… (job ${answer.job}${running ? `: ${running.name}` : ""})`, href, link: "the job" });
+          return current.status !== "running";
+        }, 3700000);
+        if (job.status === "passed") {
+          paint({ text: "voice is enabled" });
+          reload();
+          voiceDock.sync();
+        } else {
+          paint({ text: `enabling voice failed: ${job.reason || job.status}`, error: true, href, link: "the job" });
+        }
+      } else if (answer.run_id) {
+        paint({ text: `run ${answer.run_id} started`, href: answer.url, link: "open the run", notice: answer.notice || "" });
+      }
+    };
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const preview = await api.post("/api/voice/enable", { layer: key });
+        voiceEnableDialog(layer, preview, (answer) => { follow(answer).catch((error) => paint({ text: `enabling voice failed: ${error.message}`, error: true })); });
+      } catch (error) {
+        paint({ text: error.message, error: true });
+      } finally {
+        button.disabled = !enable.available;
+      }
+    });
+    const last = voiceEnableNotes.get(key);
+    const out = h("span", { class: "voice-enable", dataset: { layer: key } }, button,
+      enable.available ? null : h("code", { class: "cmd", text: enable.command }), statusEl);
+    if (last) paint(last);
+    return out;
+  }
+
+  /** The Layer page's Voice card: the dashboard's voice helper of this layer: off (with Enable voice), or
+   * declared and whether it can be used, and the setup command when the models are not set up. */
+  function voicePanel(layer, reload) {
+    const v = layer.voice;
+    if (!v) return null;
+    return h("div", { class: "card voice-settings", dataset: { layer: layer.key } },
+      h("div", { class: "card-head" }, h("h3", { text: "Voice" }),
+        h("span", { class: "dim", text: "the dashboard's voice helper ((voice kokoro) in agentic.rkt)" })),
+      v.declared
+        ? h("div", { class: "voice-settings-state" }, h("span", { class: "badge", text: "declared" }), " ",
+          v.available ? h("span", { class: "badge ok", text: "available" }) : h("span", { class: "dim", text: v.why || v.off || "" }),
+          v.not_set_up && v.setup ? h("code", { class: "cmd", text: v.setup }) : null)
+        : h("div", { class: "voice-settings-state" }, h("span", { class: "badge warn", text: "off" }), " ", voiceEnable(layer, reload)));
+  }
+
+  const toolchainNotes = new Map();   // layer key -> {text, error}: the last answer, kept when the page reloads
+
+  /** The Layer page's Toolchain card: this machine's tool directories for the cmds declared
+   * #:interpreter (host-tool NAME) (agents/settings/toolchain.json, never committed), each with its state and
+   * the cmds that use it, Reset when configured, and a form that sets one. Absent when the layer uses no host
+   * tool and the file names none. */
+  function toolchainPanel(layer, reload) {
+    const view = layer.toolchain;
+    if (!view || (!(view.used || []).length && !(view.tools || []).length)) return null;
+    const key = layer.key;
+    const last = toolchainNotes.get(key);
+    const note = h("span", { class: `toolchain-note faint${last && last.error ? " error" : ""}`, role: "status", text: last ? last.text : "" });
+    const show = (text, error) => {
+      toolchainNotes.set(key, { text, error });
+      for (const n of new Set([note, ...document.querySelectorAll(".toolchain-panel .toolchain-note")])) { n.textContent = text; n.classList.toggle("error", error); }
+    };
+    const send = async (body, button, saved) => {
+      button.disabled = true;
+      try {
+        await api.post("/api/toolchain", { layer: key, ...body });
+        show(saved, false);
+        reload();
+      } catch (err) {
+        show(String(err.message || err), true);
+        button.disabled = false;
+      }
+    };
+    const configured = new Map((view.tools || []).map((t) => [t.name, t]));
+    const names = [...new Set([...(view.used || []).map((u) => u.tool), ...configured.keys()])].sort();
+    const rows = names.map((name) => {
+      const tool = configured.get(name);
+      const cmds = (view.used || []).filter((u) => u.tool === name).map((u) => u.cmd);
+      const reset = tool ? h("button", { type: "button", class: "btn toolchain-reset", text: "Reset", disabled: !view.writable,
+        title: "drop the entry: its cmds run with the inherited PATH again" }) : null;
+      if (reset) reset.addEventListener("click", () => send({ name, reset: true }, reset, `reset: ${name} is not configured`));
+      return h("tr", { dataset: { tool: name } },
+        h("td", { class: "mono", text: name }),
+        h("td", { class: `mono toolchain-dir${tool ? "" : " faint"}`, text: tool ? tool.shown : "not configured" }),
+        h("td", {}, tool ? h("span", { class: `toolchain-state${tool.state === "ok" ? "" : " badge warn"}`, text: tool.state })
+          : h("span", { class: "toolchain-state faint", text: "inherited PATH" })),
+        h("td", { class: "mono", text: cmds.length ? cmds.join(", ") : "—" }),
+        h("td", {}, reset));
+    });
+    const nameInput = h("input", { type: "text", class: "toolchain-name", placeholder: "name", "aria-label": "host tool name",
+      value: names.find((n) => !configured.has(n)) || "", disabled: !view.writable });
+    const dirInput = h("input", { type: "text", class: "toolchain-dir mono", placeholder: "/path/to/python/bin",
+      "aria-label": "directory on this machine", disabled: !view.writable });
+    const apply = h("button", { type: "button", class: "btn primary toolchain-apply", text: "Apply" });
+    const mark = () => {
+      apply.disabled = !view.writable || !/^[a-z0-9][a-z0-9._-]*$/.test(nameInput.value.trim()) || !dirInput.value.trim().startsWith("/");
+    };
+    nameInput.addEventListener("input", mark);
+    dirInput.addEventListener("input", mark);
+    mark();
+    apply.addEventListener("click", () => {
+      const name = nameInput.value.trim();
+      send({ name, dir: dirInput.value.trim() }, apply, `saved: ${name} applies to checks started from now on`);
+    });
+    return h("div", { class: "card toolchain-panel", dataset: { layer: key } },
+      h("div", { class: "card-head" }, h("h3", { text: "Toolchain" }),
+        h("span", { class: "dim", text: "this machine's tool directories (agents/settings/toolchain.json, never committed)" }),
+        h("span", { class: "spacer" }), note),
+      h("div", { class: "table-wrap" }, h("table", { class: "toolchain-tools" },
+        h("thead", {}, h("tr", {}, ["host tool", "directory", "state", "used by", ""].map((label) => h("th", { text: label })))),
+        h("tbody", {}, rows))),
+      h("div", { class: "toolchain-form" }, nameInput, dirInput, apply),
+      !view.writable && view.why ? h("div", { class: "why", text: view.why }) : null,
+      view.error ? h("div", { class: "why error", text: view.error }) : null);
+  }
+
   async function api(path) {
     const response = await fetch(path, { credentials: "same-origin", cache: "no-store" });
-    if (!response.ok) throw new Error(`${response.status} ${path}`);
+    if (!response.ok) {
+      if (response.status === 401 && session.on) session.gone();
+      throw new Error(`${response.status} ${path}`);
+    }
     return response.json();
   }
 
@@ -606,6 +814,7 @@
     let data = null;
     try { data = await response.json(); } catch (_err) { data = null; }
     if (!response.ok) {
+      if (response.status === 401 && session.on) session.gone();
       const error = new Error((data && data.error) || `${response.status} ${path}`);
       error.status = response.status;
       error.data = data;
@@ -656,6 +865,15 @@
     };
   }
 
+  /** Where the voice dock's helper sends the person: back in the history, or to a route the server built
+   * (`#/…`); anything else is ignored. The dock tells the server whether there is an earlier dashboard
+   * entry (`back` in each turn); when there is none, the server answers the home page's hash, not `back`. */
+  function voiceNavigate(nav) {
+    if (!nav || typeof nav !== "object") return;
+    if (nav.back === true) history.back();
+    else if (typeof nav.hash === "string" && nav.hash.startsWith("#/")) go(nav.hash);
+  }
+
   /** The voice panel of a page: mounts once per (layer, repository) and survives the page's re-renders.
    * A page slot (not `docked`) stands back while the voice dock is open, so one panel is live (and holds
    * the microphone) at a time; `refresh()` shows again what was last asked for. */
@@ -675,7 +893,7 @@
         mountedKey = wanted;
         clear(host);
         // the dock's panel says an opening line about each page it opens on; a page's own panel does not
-        if (wanted) mounted = window.alVoice.panel(host, { layer: layerKey, repo: repoKey || "", sure, page: page || pageDescriptor, opening: docked });
+        if (wanted) mounted = window.alVoice.panel(host, { layer: layerKey, repo: repoKey || "", sure, page: page || pageDescriptor, opening: docked, navigate: docked ? voiceNavigate : undefined });
       },
       refresh() { if (last) slot.show(...last); },
       pageChanged() { if (mounted && mounted.pageChanged) mounted.pageChanged(); },
@@ -719,6 +937,12 @@
       return first ? first.key : "";
     }
 
+    /** The layers offered Enable voice (and whether it is available), as part of what the dock lists. */
+    function offKeys() {
+      return (store.layers || []).filter((l) => l.voice && l.voice.enable)
+        .map((l) => `|-${l.key}:${l.voice.enable.available ? 1 : 0}`).join("");
+    }
+
     /** The repository of the current page (#/repo/KEY), read when the panel makes a request. */
     function pageRepo() { const r = parseRoute(); return r.view === "repo" ? r.parts[1] || "" : ""; }
 
@@ -759,9 +983,15 @@
         slot.show(null);
         body = h("div", { class: "voice-dock-off", role: "status", text: layer.voice.off || layer.voice.why || "voice is off for this layer" });
       }
-      replace(dock, head, body);
+      // the layers without voice, each with its Enable voice (the mic button's own rule is unchanged)
+      const off = (store.layers || []).filter((l) => l.voice && l.voice.enable);
+      const enableList = off.length ? h("details", { class: "voice-dock-enable" },
+        h("summary", { text: `${off.length} layer${off.length === 1 ? "" : "s"} without voice` }),
+        off.map((l) => h("div", { class: "voice-dock-enable-row", dataset: { layer: l.key } },
+          h("span", { class: "mono", text: l.key }), voiceEnable(l, () => voiceDock.sync())))) : null;
+      replace(dock, head, enableList, body);
       dock.dataset.layer = chosen;
-      listed = options.map((o) => o.value).join("|");
+      listed = options.map((o) => o.value).join("|") + offKeys();
     }
 
     function openDock() {
@@ -800,7 +1030,7 @@
       const layer = list.find((l) => l.key === chosen);
       if (chosen === GENERAL ? !g && !list.length : !layer) { close(); return; }
       if (chosen === GENERAL && !g) { chosen = ""; render(); return; }
-      const keys = [...(g ? [GENERAL] : []), ...list.map((l) => l.key)].join("|");
+      const keys = [...(g ? [GENERAL] : []), ...list.map((l) => l.key)].join("|") + offKeys();
       if (keys !== listed || (layer && voiceShown(layer.voice) !== shown)) render();
     }
 
@@ -844,7 +1074,7 @@
     {
       const current = m.agent || "claude-code";
       const select = h("select", { "aria-label": "agent CLI", disabled: !m.writable },
-        (m.agents || ["claude-code", "grok"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
+        (m.agents || ["claude-code", "grok", "pi"]).map((id) => h("option", { value: id, text: id, selected: id === current })));
       const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
       apply.addEventListener("click", async () => {
         const value = select.value;
@@ -852,7 +1082,9 @@
         const yes = await confirmDialog(`Run ${layer.name || layer.key}'s agent steps on ${value}?`,
           value === "grok"
             ? "Runs started from now on run every claude-code agent step on the grok CLI. Runs in flight keep theirs. The usage-limit fallback is unchanged."
-            : "Runs started from now on use the claude CLI again.",
+            : value === "pi"
+              ? "Runs started from now on run every claude-code agent step on the pi CLI (a local model such as Qwen4 by default, started on demand). pi runs on the host: environments that put the agent in a container refuse it. Runs in flight keep theirs."
+              : "Runs started from now on use the claude CLI again.",
           "Switch");
         if (yes) await send({ agent: value, confirm: true }, apply);
       });
@@ -864,22 +1096,30 @@
     }
     for (const t of m.tiers || []) {
       const known = m.known || [];
-      const custom = !known.includes(t.model);
+      const chain = Array.isArray(t.chain) && t.chain.length > 1 ? t.chain : null;   // a chain of pi models
+      const custom = !!chain || !known.includes(t.model);
       const select = h("select", { "aria-label": `model of tier ${t.tier}`, disabled: !m.writable },
         known.map((id) => h("option", { value: id, text: id, selected: !custom && id === t.model })),
         h("option", { value: "", text: "custom…", selected: custom }));
-      const input = h("input", { type: "text", class: "mono", placeholder: "model id", "aria-label": `custom model id of tier ${t.tier}`,
-        value: custom ? t.model || "" : "", disabled: !m.writable, hidden: !custom });
+      const input = h("input", { type: "text", class: "mono", placeholder: "model id, or ids separated by commas",
+        "aria-label": `custom model id of tier ${t.tier}`,
+        value: chain ? chain.join(",") : custom ? t.model || "" : "", disabled: !m.writable, hidden: !custom });
       select.addEventListener("change", () => { input.hidden = select.value !== ""; if (!input.hidden) input.focus(); });
       const apply = h("button", { class: "btn apply", text: "Apply", disabled: !m.writable });
-      apply.addEventListener("click", () => send({ tier: t.tier, model: select.value || input.value.trim() }, apply));
+      apply.addEventListener("click", () => {
+        // several comma-separated ids are a chain: pi falls back along it when a provider refuses a call
+        const ids = input.value.split(",").map((id) => id.trim()).filter((id) => id);
+        const model = select.value || (ids.length > 1 ? ids : ids[0] || "");
+        send({ tier: t.tier, model }, apply);
+      });
       const reset = t.local ? h("button", { class: "btn reset", text: "Reset", disabled: !m.writable,
         title: "drop the local setting of this tier" }) : null;
       if (reset) reset.addEventListener("click", () => send({ tier: t.tier, reset: true }, reset));
       el.appendChild(h("div", { class: "tier-row", dataset: { tier: t.tier } },
         h("span", { class: "tier", text: t.tier }),
-        h("span", { class: "current mono", text: t.model || "?" }),
+        h("span", { class: "current mono", text: chain ? chain.join(" → ") : t.model || "?" }),
         t.grok ? h("span", { class: "grok-model mono", title: "the model a grok call of this tier uses", text: `→ ${t.grok}` }) : null,
+        t.pi ? h("span", { class: "grok-model mono", title: "the model a pi call of this tier uses", text: `→ ${t.pi}` }) : null,
         h("span", { class: "source", text: t.source || "unknown" }),
         h("span", { class: "controls" }, select, input, apply, reset)));
     }
@@ -1325,7 +1565,7 @@
       this.source = source;
       const status = (cls, text) => { conn.className = `conn ${cls}`; conn.textContent = text; };
       source.addEventListener("open", () => status("conn-live", "live"));
-      source.addEventListener("error", () => status("conn-wait", "reconnecting"));
+      source.addEventListener("error", () => { status("conn-wait", "reconnecting"); session.probe(); });
       source.addEventListener("snapshot", (event) => {
         const snap = JSON.parse(event.data);
         store.layers = snap.layers;
@@ -3343,7 +3583,7 @@
         ["attempts", attempts.length ? h("ul", { class: "assign-attempts" }, attempts.map((a) => h("li", {},
           `${a.at ? `${fmt.time(Date.parse(a.at) / 1000)} · ` : ""}by ${a.by || "?"}${a.who ? ` (${a.who})` : ""} · ${a.kind || "?"} · `,
           a.run ? h("a", { class: "mono", href: `#/run/${enc(layerKey)}/${enc(a.run)}`, text: a.run }) : "no run",
-          ` · ${a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
+          ` · ${a.outcome === "started" ? "running" : a.outcome || "?"}${a.why ? `: ${a.why}` : ""}`))) : ""],
         ["limit", h("span", { class: `assign-limit${limited ? " reached" : ""}`,
           text: `given to an agent ${givenCount(p.clicks, " times")}${limited ? `: ${p.blocked_why || "the limit is reached"}` : ""}` })],
         ["note", startable ? text : ""],
@@ -3976,7 +4216,7 @@
       const shipping = shipApprovalOf(sm);
       if (shipping) {
         // first on the page: the checks and the review passed, and the gate asked for this person's yes
-        const result = h("div", { class: "approve-result", role: "status" });
+        const result = h("div", { class: "approve-result", role: "status" }, approveResultNodes(approveResults.get(sm.key)));
         const button = h("button", { type: "button", class: "btn primary approve-ship", text: shipping.ship.label || "Approve & ship",
           dataset: { way: shipping.ship.way || "" }, onclick: async () => {
             const answer = await approveShipDialog(layerKey, [{ run: sm.id, title: sm.title || "", approval: shipping }]);
@@ -5174,12 +5414,16 @@
             h("a", { class: "toggle", href: `/files/${enc(key)}/agentic-layer.json`, target: "_blank", rel: "noopener", text: "agentic-layer.json" }),
             h("a", { class: "toggle", href: routeHash(["runs"], { layer: key }), text: "all runs" }),
             h("span", { class: "badge layer-agent", title: "the agent CLI this layer's claude-code steps run on; switch it in the Models panel on Now",
-              text: `agent ${(layer.models || {}).agent || "claude-code"} (${(layer.models || {}).agent_source || "default"})` }))),
+              text: `agent ${(layer.models || {}).agent || "claude-code"} (${(layer.models || {}).agent_source || "default"})` }),
+            layer.voice && layer.voice.enable ? h("span", { class: "badge warn voice-off", text: "voice off" }) : null,
+            layer.voice && layer.voice.enable ? voiceEnable(layer, load) : null)),
           h("div", { class: "figures" }, [["runs", st.count], ["pass rate", fmt.pct(st.pass_rate)], ["total cost", fmt.cost(st.cost_total)], ["median time", fmt.dur(st.duration_median)]]
             .map(([label, value]) => h("div", { class: "stat" }, h("div", { class: "label", text: label }), h("div", { class: "value", text: value }))))));
       replace(rest,
         testingPanel(layer, load),
         reviewPolicyPanel(layer, load),
+        toolchainPanel(layer, load),
+        voicePanel(layer, load),
         (data.promotions || []).length ? h("div", { class: "card promotions-section" },
           h("div", { class: "card-head" }, h("h3", { text: "Promotions" }), h("span", { class: "dim", text: "a stage moves into the next once people accept it" }),
             h("span", { class: "spacer" }), h("span", { class: "promotion-note", role: "status" })),
@@ -5419,6 +5663,10 @@
     const choicesPart = h("div", { hidden: true }, h("h4", { text: "Detected choices" }),
       h("div", { class: "dim", text: "what al author will declare, each with the fact that supports it; change any before you confirm" }), choicesSlot);
     let form = null;
+    // create, adopt, reauthor: which agent CLI runs scout and author (claude-code, pi on a local model, grok)
+    const AGENT_NOTE = { "claude-code": "Claude Code (claude CLI)", pi: "pi — a local model (Qwen4 by default)", grok: "grok CLI" };
+    const agentSelect = preview.author_agents ? h("select", { "aria-label": "author agent", "data-role": "author-agent" },
+      preview.author_agents.map((id) => h("option", { value: id, text: AGENT_NOTE[id] || id, selected: id === preview.author_agent }))) : null;
     const confirm = h("button", { type: "button", class: "btn primary", "data-role": "confirm", text: "Confirm", disabled: !!preview.job });
     const cancel = h("button", { type: "button", class: "btn", "data-role": "cancel", text: "Cancel", onclick: close });
     confirm.addEventListener("click", async () => {
@@ -5428,6 +5676,7 @@
         if (preview.placement) body.placement = preview.placement.name;   // the one that was previewed
         const changed = form ? form.changed() : {};
         if (Object.keys(changed).length) body.choices = changed;
+        if (agentSelect && agentSelect.value !== preview.author_agent) body.agent = agentSelect.value;
         const answer = await api.post("/api/action", body);
         close();
         done(answer.job);
@@ -5443,6 +5692,8 @@
       preview.placement ? h("div", { class: "placement-line", "data-role": "placement" }, "placement: ",
         h("strong", { text: PLACEMENT_LABEL[preview.placement.name] || preview.placement.name }), " → ",
         h("span", { class: "mono", text: preview.placement.path })) : null,
+      agentSelect ? h("div", { class: "agent-line", "data-role": "agent" }, "agent: ", agentSelect,
+        h("span", { class: "dim", text: " — runs scout and author; the commands below show the default" })) : null,
       h("h4", { text: "It runs" }), h("div", { class: "commands" }, preview.commands.map((line) => h("code", { class: "cmd", text: line }))),
       typed.request ? h("div", { class: "typed-request", "data-role": "typed-request" }, "request: ", h("q", { text: typed.request })) : null,
       typed.snapshot ? h("div", { class: "typed-snapshot", "data-role": "typed-snapshot" }, "snapshot: ", h("span", { class: "mono", text: typed.snapshot })) : null,
@@ -6280,6 +6531,7 @@
     }
   }, 1000);
   document.getElementById("help-button").addEventListener("click", help);
+  session.init();
   window.addEventListener("hashchange", router);
   if (!location.hash) history.replaceState(null, "", "#/now");
   voiceDock.button.addEventListener("click", voiceDock.toggle);

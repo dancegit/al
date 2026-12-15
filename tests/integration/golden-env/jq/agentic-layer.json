@@ -774,6 +774,7 @@
       "scope": "run",
       "services": [],
       "setup": [],
+      "shmSize": "1g",
       "status": "stable",
       "target": "",
       "tmpSize": "8g"
@@ -783,6 +784,11 @@
   "forge": {
     "id": "none",
     "kind": "none",
+    "pushIdentities": [
+      "^[0-9]+\\+[A-Za-z0-9-]+@users\\.noreply\\.github\\.com$",
+      "^adw@localhost$",
+      "^noreply@github\\.com$"
+    ],
     "remote": "",
     "status": "stable",
     "visibility": "public"
@@ -873,7 +879,7 @@
         "build",
         "test"
       ],
-      "reviewers": 1,
+      "reviewers": 2,
       "ship": "pr",
       "status": "stable"
     }

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from conftest import AL, LAYER_TEMPLATE, ROOT, al, commit, git, mock_scripts
+from fake_exec import write_executable
 
 ADW = "abcd0001"
 BIG = 256 * 1024
@@ -232,8 +233,7 @@ def logging_git(tmp_path: Path) -> tuple[dict[str, str], Path]:
     directory, log = tmp_path / "git-bin", tmp_path / "git.log"
     directory.mkdir()
     wrapper = directory / "git"
-    wrapper.write_text(WRAPPER.format(python=sys.executable, real=real, log=str(log)))
-    wrapper.chmod(0o755)
+    write_executable(wrapper, WRAPPER.format(python=sys.executable, real=real, log=str(log)))
     return {"PATH": f"{directory}{os.pathsep}{os.environ.get('PATH', '')}", "AL_GIT": str(wrapper)}, log
 
 

@@ -267,8 +267,11 @@
          (unless (null? pos) (fail "~a: unexpected ~s" who (car pos)))
          (when (findf (lambda (c) (equal? (hash-ref c 'name) (symbol->string (cadr s)))) cmds)
            (fail "~a: declared twice" who))
-         (define compiled (compile-fields (rec-fields 'cmd) (cons (cons '#:run (caddr s)) k) who
-                                          #:init (hasheq 'name (symbol->string (cadr s)))))
+         (define-values (k* host-tool) (desugar-interpreter k who))
+         (define fields (compile-fields (rec-fields 'cmd) (cons (cons '#:run (caddr s)) k*) who
+                                        #:init (hasheq 'name (symbol->string (cadr s)))))
+         (define compiled (if host-tool (hash-set fields 'hostTool host-tool) fields))
+         (check-cmd-environment compiled who)
          (when (and (not (hash-ref compiled 'always)) (null? (hash-ref compiled 'covers)))
            (fail "~a: #:always #f needs #:covers: without declared paths the command would never run" who))
          (for ([entry (in-list (hash-ref compiled 'covers))])
@@ -276,9 +279,7 @@
              (fail "~a: #:covers ~s must be a path or glob relative to the repository root, without `..` or a leading `/`"
                    who entry)))
          (check-cmd-forms compiled who)
-         ;; needsHome is in the IR only when it is #t, so a layer that never says it keeps its IR
-         (set! cmds (cons (if (hash-ref compiled 'needsHome #f) compiled (hash-remove compiled 'needsHome))
-                          cmds))]
+         (set! cmds (cons (drop-cmd-defaults compiled) cmds))]
         [(paths)
          (when paths (fail "(codebase): (paths …) given twice"))
          (define-values (pos k) (split-kwargs (cdr s) "(paths)"))
@@ -300,6 +301,69 @@
 ;; A path or glob that is empty, absolute, or climbs out of the repository with `..`.
 (define (outside-repository? p)
   (or (string=? p "") (regexp-match? #rx"^/" p) (and (member ".." (string-split p "/")) #t)))
+
+;; The keywords of a cmd's environment are in the IR only when they differ from their default,
+;; so a layer that never says them keeps its IR. #:data-exclude is emitted as `exclude`, the key
+;; testing reads.
+(define (drop-cmd-defaults c)
+  (define dropped
+    (for/fold ([c c]) ([k (in-list '(needsHome interpreter umask env dataPaths workersMax))]
+                       [default (in-list '(#f "" "" () () 0))])
+      (if (and (hash-has-key? c k) (equal? (hash-ref c k) default)) (hash-remove c k) c)))
+  (define exclude (hash-ref dropped 'dataExclude ""))
+  (define without (hash-remove dropped 'dataExclude))
+  (if (string=? exclude "") without (hash-set without 'exclude exclude)))
+
+(define host-tool-name-rx #px"^[a-z0-9][a-z0-9._-]*$")
+
+;; #:interpreter is a directory relative to the repository root or (host-tool NAME). The form is
+;; replaced by "" before the fields are compiled; NAME is returned and becomes `hostTool`.
+(define (desugar-interpreter kws who)
+  (define entry (assq '#:interpreter kws))
+  (define v (and entry (cdr entry)))
+  (define (bad)
+    (fail "~a: #:interpreter ~s: expected a directory \"DIR\" relative to the repository root or (host-tool NAME), NAME in lowercase letters, digits, `.`, `_` and `-`"
+          who v))
+  (cond
+    [(or (not entry) (string? v)) (values kws #f)]
+    [(pair? v)
+     (unless (and (eq? (car v) 'host-tool) (list? v) (= (length v) 2)) (bad))
+     (define name (let ([n (cadr v)]) (cond [(symbol? n) (symbol->string n)] [(string? n) n] [else #f])))
+     (unless (and name (regexp-match? host-tool-name-rx name)) (bad))
+     (values (for/list ([kv (in-list kws)]) (if (eq? kv entry) (cons '#:interpreter "") kv)) name)]
+    [else (bad)]))
+
+;; The environment a cmd runs with: #:interpreter, #:umask, #:workers-max, #:env, #:data-paths,
+;; #:data-exclude and the {excluded} placeholder.
+(define (check-cmd-environment c who)
+  (define interpreter (hash-ref c 'interpreter ""))
+  (when (and (not (string=? interpreter "")) (outside-repository? interpreter))
+    (fail "~a: #:interpreter ~s must be a directory relative to the repository root, without `..` or a leading `/`; name a directory of this machine with (host-tool NAME) and agents/settings/toolchain.json"
+          who interpreter))
+  (define umask (hash-ref c 'umask ""))
+  (unless (or (string=? umask "") (regexp-match? #px"^0?[0-7]{3}$" umask))
+    (fail "~a: #:umask ~s is not an octal umask like \"022\"" who umask))
+  (define workers (hash-ref c 'workersMax 0))
+  (unless (or (= workers 0) (>= workers 2))
+    (fail "~a: #:workers-max ~a is below 2 (0 turns ${workers} off)" who workers))
+  (for ([v (in-list (hash-ref c 'env '()))])
+    (unless (regexp-match? #px"^[A-Za-z_][A-Za-z0-9_]*$" (hash-ref v 'name))
+      (fail "~a #:env: `~a` is not a variable name (letters, digits and _, not starting with a digit)" who (hash-ref v 'name))))
+  (define data-paths (hash-ref c 'dataPaths '()))
+  (for ([entry (in-list data-paths)])
+    (for ([p (in-list (cons (hash-ref entry 'tests) (hash-ref entry 'needs)))])
+      (when (outside-repository? p)
+        (fail "~a: #:data-paths path ~s must be relative to the repository root, without `..` or a leading `/`" who p)))
+    (when (null? (hash-ref entry 'needs))
+      (fail "~a: #:data-paths entry ~s needs at least one data path" who (hash-ref entry 'tests))))
+  (define exclude (hash-ref c 'dataExclude ""))
+  (unless (string=? exclude "")
+    (unless (string-contains? exclude "{test}")
+      (fail "~a: #:data-exclude ~s needs {test}: that is where the deferred test goes" who exclude))
+    (when (null? data-paths)
+      (fail "~a: #:data-exclude needs #:data-paths" who)))
+  (when (and (string-contains? (hash-ref c 'run) "{excluded}") (string=? exclude ""))
+    (fail "~a: {excluded} in the command needs #:data-exclude" who)))
 
 (define targeted-placeholders '("{tests}" "{files}" "{packages}"))
 (define path-map-placeholders '("{name}" "{dir}"))

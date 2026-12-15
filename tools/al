@@ -9,7 +9,7 @@
   al init    APP --in-repo [--dir agentic]   … or inside the application repository, committed with it
   al scout   APP [-o LLM.txt] [--layer LAYER]  deterministic LLM.txt draft (an LLM completes it: meta/commands/scout-codebase.md);
                                    with --layer, its declared forge is asked for branch protection
-  al scout   APP --into LAYER [--agent claude-code|mock] [--scout-mock F] [--timeout S] [--network] [--raw]
+  al scout   APP --into LAYER [--agent claude-code|pi|grok|mock] [--scout-mock F] [--timeout S] [--network] [--raw]
                                    complete LAYER's facts: run each detected command once in a throwaway worktree
                                    (exit code, duration) into LAYER/scout.json and LLM.txt, then an isolated agent
                                    reads the CI files (meta/commands/scout-codebase.md); APP is never changed;
@@ -17,6 +17,7 @@
   al compile LAYER                 agentic.rkt -> agentic-layer.json (validated against the schema)
   al gen     LAYER [--discard-edits]  compile + generate commands, HOPs, ADWs, env, triggers, forge files
   al gen     LAYER --list-edits    list the hand-edited generated files --discard-edits would overwrite; write nothing
+  al gen     LAYER --check         fail and name the generated files al gen would change now (a kit change not regenerated); write nothing
   al snapshot LAYER [--note TEXT] [--json] | --list [--json] | --restore ID [--dry-run]
                                    back up the layer folder (a commit plus an archive of agents/ when it is its own
                                    git repository, else a dated archive; a record in LAYER/.work/snapshots/), list
@@ -28,7 +29,7 @@
                                    copy a kit template into LAYER/templates/ so your edits to it survive `al gen`
   al improve LAYER "request" [--dry-run] [--review human|agent] [--model-set T] [--model T=ID] [--max-cost USD]
                                    change the layer through al's own reviewed workflow: ends in a pull request
-  al author  LAYER [--agent claude-code|mock] [--mock F] [--preferences T] [--choice KEY=VALUE …] [--accept-existing] [--raw]
+  al author  LAYER [--agent claude-code|pi|grok|mock] [--mock F] [--preferences T] [--choice KEY=VALUE …] [--accept-existing] [--raw]
                                    have agentic.rkt written: hands meta/commands/author-layer.md to the agent CLI
                                    with the layer's LLM.txt and preferences built from its scout.json (--choice
                                    overrides one), then compiles it; never overwrites an agentic.rkt
@@ -37,7 +38,7 @@
   al author  LAYER --set-aside | --diff-set-aside
                                    move agentic.rkt to agentic.rkt.before-DATE (no agent; the rest of the layer is
                                    kept), or print the diff of the newest set-aside definition against agentic.rkt
-  al create  APP [--in-repo] [--agent claude-code|mock] [--mock F] [--scout-mock F] [--choice KEY=VALUE …]
+  al create  APP [--in-repo] [--agent claude-code|pi|grok|mock] [--mock F] [--scout-mock F] [--choice KEY=VALUE …]
                                    a layer beside APP (or inside it with --in-repo) in one command, the sequence
                                    the dashboard runs: init, scout (--into), adopt, author, gen, check, result;
                                    `--choices [--json]` prints the choices the facts lead to (value, options,
@@ -55,17 +56,19 @@
                                    bring a codebase's existing agent setup (rule files, prompts, workflow
                                    scripts) into the layer, deterministically; reports what a person must decide
                                    (--dry-run --diff also prints the unified diff of every file it would write)
-  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start]
+  al dashboard [LAYER_OR_DIR …] [--port N] [--open] [--podman] [--read-only] [--no-start] [--password-file PATH]
                                    watch the runs of any layers (or every layer below a directory) live; it writes
                                    model settings (the Models panel), starts work (the Layers view) and runs al on a
                                    repository (the Repos view), off with --read-only (all of them), --no-start
                                    (starting) or --no-actions (actions)
+                                   --password-file PATH (or AL_DASHBOARD_PASSWORD) puts a login in front of it
   al dashboard … [--workspace DIR …] [--workspace-depth N] [--no-workspace] [--no-actions]
                                    also list the git repositories beside the layer's (or in DIR) with their al state,
                                    and run al on one from the page (scout, create, adopt, gen, check, verify, explain,
                                    snapshot, regen, reauthor, improve, restore)
   al run     LAYER /NAME [ARGS …] [--class C] [--model-set T] [--model T=ID …] [--detach] [--dry-run] [--yes]
              [--again] [--replaces OLD] [--testing light|standard|heavy] [--approve WHAT … [--who NAME]] [--on HOST]
+             [--parallel]
                                    start one of the layer's workflows, or one command or hop as a recorded run
                                    that never ships, exactly as the dashboard does; ARGS (or stdin) are the prompt;
                                    --replaces OLD starts run OLD again (it then reads as replaced by the new run);
@@ -74,7 +77,9 @@
                                    --approve WHAT pre-approves a decision only a person may take (vocabulary,
                                    edit:PATH, dependency:NAME), recorded with who and when;
                                    --on HOST: run it on that host of the layer's (placement …) instead of letting
-                                   the scheduler pick one
+                                   the scheduler pick one;
+                                   --parallel: do not wait after planning for another run that changes the same
+                                   area or hot file (templates/areas.json)
   al testing LAYER [--set light|standard|heavy | --reset | --full-before-ship RUN] [--json]
                                    the layer's testing policy, the level on this machine (a local setting,
                                    agents/settings/testing.json, never committed), typical minutes per level and
@@ -96,6 +101,13 @@
   al runs    LAYER prune --landed --older-than DAYS [--dry-run]
                                    remove the worktrees, containers, local branches and large scratch copies of
                                    landed or settled runs; their records (agents/<id>, artefacts/<id>) are kept
+  al status  LAYER [--json]        the live runs of the layer, oldest first: the step each is in, what it does, and
+                                   which run it waits for (same area or hot file, templates/areas.json)
+  al overlap LAYER [--json]        the layer's areas and hot files (templates/areas.json), whether runs that change
+                                   the same ones are put in a row, and who waits for whom
+  al overlap LAYER RUN --go [--who NAME]
+                                   let run RUN, waiting for another run, go on now (exit 3: it is not waiting,
+                                   4: no such run)
   al kpis    LAYER [--since YYYY-MM-DD] [--json|--md]
                                    numbers from the layer's run records: runs by outcome and why, attempts per step,
                                    review rounds, how often a person acted, time and cost; no names, paths or prompts
@@ -143,7 +155,7 @@
   al decide  LAYER FROM TO accept|refuse|approve|reviewed [CHANGE …] --by NAME [--comment T] [--then revert|patch]
                                    record a person's decision on the open promotion (promotions/<id>/acceptance.jsonl);
                                    reviewed: you watched the promotion's review video (it takes no CHANGE)
-  al models  LAYER [--set TIER=ID …] [--reset [TIER]]
+  al models  LAYER [--set TIER=ID[,ID…] …] [--reset [TIER]]
                                    show or change which model each tier uses on this machine (a local setting,
                                    agents/settings/models.json, never committed); applies to runs started afterwards
   al review  LAYER [--set ID=N … | --reset [ID]] [--who NAME] [--json]
@@ -185,10 +197,11 @@
                                    nixpkgs in env/flake.lock
   al verify  LAYER [--cmd NAME …] [--timeout S] [--json]
                                    run the layer's codebase cmds on a throwaway worktree, in the ADWs' environment
-  al voice   LAYER setup|doctor [--json]
+  al voice   LAYER enable|setup|doctor [--json]
                                    the dashboard's voice helper ((voice kokoro …)): setup downloads the speech
                                    models recorded in adws/voice/models.json once and checks every sha256;
                                    doctor checks the files, loads both engines and measures their speed
+                                   enable declares (voice kokoro), writes adws/voice/, commits those paths, runs setup
   al notify-test LAYER [--event needs-human|failed|passed|shipped]
                                    send one marked test message through every (notify …) of the layer and report
                                    per notifier whether it was accepted
@@ -980,7 +993,7 @@ GENERATOR = "al 0.2"
 IMPROVE_DIR = ".al-improve"                 # run state of `al improve` inside a layer
 DASHBOARD_KIT = KIT / "dashboard"
 DASHBOARD_FILES = ("dashboard.py", "static/index.html", "static/app.js", "static/app.css", "static/voice.js",
-                   "static/voice-worklet.js")
+                   "static/voice-worklet.js", "static/login.html", "static/login.js")
 DASHBOARD_PODMAN_FILES = ("Containerfile", "run-in-podman.sh")
 
 # adws/dashboard.py: the same text for every machine (paths are resolved when it runs), so it is
@@ -1223,38 +1236,117 @@ BROWSER_NIX_HOOK = """ + lib.optionalString pkgs.stdenv.isLinux ''
               export AL_BROWSER=${pkgs.chromium}/bin/chromium
               export CHROME_BIN=$AL_BROWSER
             ''"""
-# The grok CLI release an image installs, and its sha256 per architecture. Both come from
-# https://x.ai/cli/grok-<version>-linux-<arch> and are raised together: a new version needs new sums.
-GROK_CLI_VERSION = "1.0.106"
-GROK_CLI_SHA256 = {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd",
-                   "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}
-
-
-def grok_install_line(version: str, sums: dict[str, str], root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
-    """One shell line that downloads the pinned grok CLI for this machine's architecture, checks its
-    sha256 and links it onto PATH. Non-fatal: an image without network or curl, an unknown
-    architecture or a wrong checksum still builds, keeps no download and says the switch cannot use grok."""
-    download = f"{root}/bin/grok.download"
-    arches = " ".join(f"{arch}) s={digest};;" for arch, digest in sums.items())
-    return (f'(a=$(uname -m) && case "$a" in {arches} *) exit 1;; esac && mkdir -p {root}/bin '
-            f'&& curl -fsSL -o {download} "https://x.ai/cli/grok-{version}-linux-$a" '
-            f'&& echo "$s  {download}" | sha256sum -c - && mv {download} {root}/bin/grok '
-            f'&& chmod 0755 {root}/bin/grok && ln -sfn {root}/bin/grok {bin_dir}/grok) '
-            f"|| (rm -f {download}; echo 'al: the grok CLI was not installed in this image; "
-            f"the agent switch cannot use grok here')")
-
-
-AGENT_CLI_INSTALL = {
-    "claude-code": "HOME=/opt/claude bash -c 'curl -fsSL https://claude.ai/install.sh | bash' && chmod -R a+rX /opt/claude "
-                   "&& ln -sf /opt/claude/.local/bin/claude /usr/local/bin/claude",
-    "codex": "npm install -g @openai/codex",
-    # non-fatal: an image without network or curl still builds, and the agent switch says why it cannot use grok
-    "grok": grok_install_line(GROK_CLI_VERSION, GROK_CLI_SHA256),
+# curl, its certificates and xz (Node's archive) for the downloads of the agent CLIs: a slim base image has
+# none of them, and a layer's #:packages may bring curl without xz
+ENSURE_CURL = ("((command -v curl && command -v xz && [ -e /etc/ssl/certs/ca-certificates.crt ]) >/dev/null 2>&1 "
+               "|| (apt-get update && apt-get install -y --no-install-recommends curl ca-certificates xz-utils "
+               "&& rm -rf /var/lib/apt/lists/*))")
+# Every CLI a sandbox image installs: its version, the url of its versioned artefact ({version}, {arch}),
+# the vendor's name for each `uname -m` (arch; omitted when equal) and the artefact's sha256 per `uname -m`
+# ("any": one artefact for every architecture). A pin is raised by editing its entry only: a new version
+# with the sums from the vendor's manifest or SHASUMS256.txt. The install lines below follow from it.
+CLI_PINS = {
+    # the same manifest install.sh reads: downloads.claude.ai/claude-code-releases/<version>/manifest.json
+    "claude-code": {"version": "2.1.332",
+                    "url": "https://downloads.claude.ai/claude-code-releases/{version}/linux-{arch}/claude",
+                    "arch": {"x86_64": "x64", "aarch64": "arm64"},
+                    "sha256": {"x86_64": "a2df1f41bb00250992926420d0063f89b127cb81abdd284dbefb80c50ff1d026",
+                               "aarch64": "50c305fcb8912851ce774429131d94ed6f84edbe3d8d0ed7a59dade5d893acc0"}},
+    "grok": {"version": "1.0.106",
+             "url": "https://x.ai/cli/grok-{version}-linux-{arch}",
+             "sha256": {"x86_64": "73e6e0dcb737e85ead1f463073fae12662262493e4bbc4df5368042ae0bfa1cd",
+                        "aarch64": "235612a56544557bef8cac1b4384a1c17e817df857e640f3f945a2d848fdec13"}},
+    # the Node.js pi needs (>= 22.19; Debian stable has 20), sums from nodejs.org/dist/<version>/SHASUMS256.txt
+    "node": {"version": "v22.24.0",
+             "url": "https://nodejs.org/dist/{version}/node-{version}-linux-{arch}.tar.xz",
+             "arch": {"x86_64": "x64", "aarch64": "arm64"},
+             "sha256": {"x86_64": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2",
+                        "aarch64": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"}},
+    # the pi coding agent package tarball as the npm registry serves it (its dependencies are not pinned)
+    "pi": {"version": "1.8.0",
+           "url": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-{version}.tgz",
+           "sha256": {"any": "32b0ba6dc151a4ca3ef46384e7a62835df5a785f74f81ba0cf11d7be2a5db6bc"}},
 }
-# a #:setup line that contains the marker already installs that CLI
-AGENT_CLI_MARK = {"claude-code": "claude.ai/install.sh", "codex": "@openai/codex", "grok": "x.ai/cli/"}
-# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets each
-SANDBOX_CLIS = ("claude-code", "grok")
+
+
+def pinned_download(name: str, pin: dict, dest: str) -> str:
+    """A shell fragment that downloads the pinned artefact of `name` for this machine to `dest` and checks
+    its sha256 before anything runs, moves or unpacks it. An unknown architecture, a failed download or a
+    wrong sum exits 1 with an `al:` error on stderr and keeps no download."""
+    arch_names = pin.get("arch", {})
+    branches = []
+    for arch, digest in pin["sha256"].items():
+        if arch == "any":
+            continue
+        branches.append(f"{arch}) n={arch_names.get(arch, arch)} s={digest};;")
+    if "any" in pin["sha256"]:
+        branches.append(f'*) n="$a" s={pin["sha256"]["any"]};;')
+    else:
+        branches.append(f'*) echo "al: no pinned {name} build for $a (CLI_PINS)" >&2; exit 1;;')
+    url = pin["url"].format(version=pin["version"], arch="$n")
+    return (f'a=$(uname -m) && case "$a" in {" ".join(branches)} esac '
+            f'&& {{ curl -fsSL -o {dest} "{url}" || {{ rm -f {dest}; echo "al: could not download {name} {url} (CLI_PINS)" >&2; exit 1; }}; }} '
+            f'&& (echo "$s  {dest}" | sha256sum -c - >/dev/null || '
+            f'{{ rm -f {dest}; echo "al: sha256 of {name} {pin["version"]} does not match CLI_PINS" >&2; exit 1; }})')
+
+
+def version_check(exe: str, name: str, version: str) -> str:
+    """A shell fragment that fails with an `al:` error unless `exe --version` names the pinned version."""
+    return (f"({exe} --version 2>&1 | grep -qF '{version}' || "
+            f'{{ echo "al: {exe} --version is not {version} (CLI_PINS {name})" >&2; exit 1; }})')
+
+
+def claude_install_line(pin: dict, root: str = "/opt/claude", bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line: the pinned Claude Code binary, sha256-checked, at root/bin/claude, linked onto PATH
+    and version-checked. Fatal: any mismatch fails the image build."""
+    download, exe = f"{root}/bin/claude.download", f"{root}/bin/claude"
+    return (f"({ENSURE_CURL} && mkdir -p {root}/bin && {pinned_download('claude-code', pin, download)} "
+            f"&& mv {download} {exe} && chmod 0755 {exe} && ln -sfn {exe} {bin_dir}/claude "
+            f"&& {version_check(f'{bin_dir}/claude', 'claude-code', pin['version'])})")
+
+
+def pi_install_line(pin: dict, node_pin: dict, bin_dir: str = "/usr/local/bin", tmp: str = "/tmp") -> str:
+    """One shell line: Node.js (pinned, sha256-checked) unless a node >= 22 is there, then the pinned pi
+    package tarball (sha256-checked) installed with npm into /opt/pi, linked onto PATH and version-checked.
+    Fatal: any mismatch fails the image build."""
+    node_ok = "node -e 'process.exit(+process.versions.node.split(\".\")[0] < 22)' 2>/dev/null"
+    node_tar, pi_tgz = f"{tmp}/node.tar.xz", f"{tmp}/pi.tgz"
+    return (f"({ENSURE_CURL} && ({node_ok} || ({pinned_download('node', node_pin, node_tar)} && mkdir -p /opt/node "
+            f"&& tar -xJf {node_tar} -C /opt/node --strip-components=1 && rm -f {node_tar} "
+            f"&& ln -sfn /opt/node/bin/node {bin_dir}/node && ln -sfn /opt/node/bin/npm {bin_dir}/npm)) "
+            f"&& {pinned_download('pi', pin, pi_tgz)} "
+            f"&& npm install -g --prefix /opt/pi {pi_tgz} && rm -f {pi_tgz} "
+            f"&& ln -sfn /opt/pi/bin/pi {bin_dir}/pi && {version_check(f'{bin_dir}/pi', 'pi', pin['version'])})")
+
+
+def grok_install_line(pin: dict, root: str = "/opt/grok", bin_dir: str = "/usr/local/bin") -> str:
+    """One shell line: the pinned grok CLI for this machine's architecture, sha256-checked, linked onto
+    PATH and version-checked. Fatal: any mismatch fails the image build."""
+    download, exe = f"{root}/bin/grok.download", f"{root}/bin/grok"
+    return (f"({ENSURE_CURL} && mkdir -p {root}/bin && {pinned_download('grok', pin, download)} "
+            f"&& mv {download} {exe} && chmod 0755 {exe} && ln -sfn {exe} {bin_dir}/grok "
+            f"&& {version_check(f'{bin_dir}/grok', 'grok', pin['version'])})")
+
+
+def agent_cli_install(pins: dict) -> dict[str, str]:
+    """The install line of each agent CLI, from the pin table (codex is not pinned)."""
+    return {
+        # fatal: a wrong sum, a failed download or a wrong --version fails the image build with an al: error
+        "claude-code": claude_install_line(pins["claude-code"]),
+        "codex": "npm install -g @openai/codex",
+        "grok": grok_install_line(pins["grok"]),
+        # node (pinned) + the pi CLI; pi talks to the model server the host runs
+        "pi": pi_install_line(pins["pi"], pins["node"]),
+    }
+
+
+AGENT_CLI_INSTALL = agent_cli_install(CLI_PINS)
+# a #:setup line that contains the marker already installs that CLI (and replaces the kit's pinned line)
+AGENT_CLI_MARK = {"claude-code": "claude.ai/", "codex": "@openai/codex", "grok": "x.ai/cli/",
+                  "pi": "@earendil-works/pi-coding-agent"}
+# the CLIs the layer's agent switch can run a claude-code agent on; an agent-inside image of a claude-code workflow gets
+# each the layer can use: grok only when the layer declares a `grok` agent or its local agent setting is grok
+SANDBOX_CLIS = ("claude-code", "grok", "pi")
 
 
 def apt_guarded(packages: list[str], why: str) -> str:
@@ -1280,7 +1372,7 @@ def runs_in(adw: dict, environments: dict) -> tuple[str, str]:
 
 
 TOOLCHAIN_KIT = KIT / "toolchain"
-TOOLCHAIN_FILES = ("features.nix", "agent-cli.json")   # copied into env/ unchanged
+TOOLCHAIN_FILES = ("features.nix", "agent-cli.json", "pi-cli.package.json", "pi-cli.package-lock.json")   # copied into env/ unchanged
 NIX_SYSTEMS = '[ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ]'
 
 
@@ -1727,8 +1819,8 @@ if __name__ == "__main__":
                     lines += ["RUN apt-get update && apt-get install -y --no-install-recommends "
                               + " ".join(BROWSER_APT) + " && rm -rf /var/lib/apt/lists/*", BROWSER_ENV]
                 lines += [f"RUN {s}" for s in e["setup"]]
-                if e["agentInside"]:   # the claude CLI stays the layer's own #:setup line here
-                    lines += self.switch_cli_lines(e["id"])
+                if e["agentInside"]:   # the pinned agent CLIs (CLI_PINS), except one a #:setup line installs
+                    lines += self.agent_cli_lines(e["id"], kinds=SANDBOX_CLIS) + self.switch_cli_lines(e["id"])
                 if engine is not None:
                     lines.append("COPY al-engine/ /etc/containers/")
                 lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work", ""]
@@ -1825,20 +1917,52 @@ if __name__ == "__main__":
         return "\n".join(s for o in self.ir["environments"] if o.get("id") == option_id and o.get("kind") == "podman"
                          for s in o.get("setup") or [])
 
-    def agent_cli_lines(self, option_id: str) -> list[str]:
-        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option, except one
-        a #:setup line of the option already installs."""
+    def agent_cli_lines(self, option_id: str, kinds: tuple[str, ...] | None = None) -> list[str]:
+        """RUN lines installing the agent CLIs of the ADWs whose stack has this podman option (only those of
+        `kinds` when given), except one a #:setup line of the option already installs."""
         setup = self.setup_text(option_id)
-        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id) if AGENT_CLI_MARK[k] not in setup]
+        return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in self.agent_kinds(option_id)
+                if (kinds is None or k in kinds) and AGENT_CLI_MARK[k] not in setup]
+
+    def pi_switched(self) -> bool:
+        """Whether the layer's local agent switch (agents/settings/agent.json) selects pi at `al gen`."""
+        try:
+            setting = json.loads((self.layer / "agents/settings/agent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(setting, dict) and setting.get("agent") == "pi"
+
+    def with_switch_clis(self, t: dict) -> dict:
+        """A toolchain whose agent-cli feature serves a claude-code agent also gets the pi CLI when the
+        agent switch selects pi (the Nix counterpart of switch_cli_lines): its image then runs pi inside."""
+        if "agent-cli" in t.get("features", []) and "claude-code" in t.get("agentClis", []) \
+                and "pi" not in t["agentClis"] and self.pi_switched():
+            return {**t, "agentClis": [*t["agentClis"], "pi"]}
+        return t
+
+    def grok_reachable(self) -> bool:
+        """Whether the layer can run on grok: it declares an agent with the id `grok` that is not a
+        claude-code or mock agent (the limit fallback's target, as models.declared_grok_agent), or its
+        local agent switch (agents/settings/agent.json) selects grok at `al gen`."""
+        if any(a.get("id") == "grok" and a.get("kind") not in ("claude-code", "mock") for a in self.ir["agents"]):
+            return True
+        try:
+            setting = json.loads((self.layer / "agents/settings/agent.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        return isinstance(setting, dict) and setting.get("agent") == "grok"
 
     def switch_cli_lines(self, option_id: str) -> list[str]:
         """RUN lines installing the other CLIs the layer's agent switch can run a claude-code agent on
-        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent; none a #:setup line installs."""
-        if "claude-code" not in self.agent_kinds(option_id):
+        (SANDBOX_CLIS), for an option whose workflows use a claude-code agent: grok only when the layer can use
+        grok (grok_reachable); none a #:setup line or agent_cli_lines (an agent of that kind) already installs."""
+        kinds = self.agent_kinds(option_id)
+        if "claude-code" not in kinds:
             return []
         setup = self.setup_text(option_id)
+        grok = self.grok_reachable()
         return [f"RUN {AGENT_CLI_INSTALL[k]}" for k in SANDBOX_CLIS
-                if k != "claude-code" and AGENT_CLI_MARK[k] not in setup]
+                if k != "claude-code" and (k != "grok" or grok) and k not in kinds and AGENT_CLI_MARK[k] not in setup]
 
     def sourced_containerfile(self, e: dict) -> tuple[dict, list[str]]:
         """The thin env/Containerfile on top of the repository's Containerfile or dev container.
@@ -1955,7 +2079,7 @@ if __name__ == "__main__":
         for f in TOOLCHAIN_FILES:
             self.write(f"env/{f}", (TOOLCHAIN_KIT / f).read_text())
         for t in toolchains:
-            self.write(f"env/toolchain-{t['id']}.nix", toolchain_nix(t))
+            self.write(f"env/toolchain-{t['id']}.nix", toolchain_nix(self.with_switch_clis(t)))
         self.write("env/flake.nix", toolchain_flake(name, toolchains, envs.get("nix-devshell")))
         podman = envs.get("podman")
         if podman and podman.get("toolchain"):
@@ -2375,6 +2499,38 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
         self.prepare()
         return self.hand_edits(load_manifest(self.layer))
 
+    def drift(self) -> tuple[list[str], list[str]]:
+        """(stale, hand-edited): the generated files `al gen` would change, write or remove now,
+        `.al-manifest.json` included, and the hand edits it would stop on; writes nothing. Never
+        reported: scaffolding written once (yours) and machine-local files (`.al-manifest.local.json`
+        included). An output of a layer-local template is reported like any other generated file when
+        the template changed and was not regenerated."""
+        self.prepare()
+        old = load_manifest(self.layer)
+        edited = self.hand_edits(old)
+        stale: list[str] = []
+        for rel, (content, mode, keep, local) in sorted(self.outputs.items()):
+            if keep or local or rel in edited:
+                continue
+            path = self.layer / rel
+            # only the executable bit counts: git records no other, and a checkout's umask is not drift
+            if (not path.is_file() or path.is_symlink() or path.read_bytes() != content.encode("utf-8")
+                    or bool(path.stat().st_mode & 0o111) != bool(mode & 0o111)):
+                stale.append(rel)
+        for rel in sorted(set(old) - set(self.written)):
+            if (self.layer / rel).is_file() and rel not in edited:
+                stale.append(rel)
+        path = self.layer / MANIFEST
+        if not path.is_file() or path.read_text() != self.manifest_text(False):
+            stale.append(MANIFEST)
+        return stale, edited
+
+    def manifest_text(self, local: bool) -> str:
+        """The text `flush()` writes to the committed manifest (local=False) or the machine-local one."""
+        files = {rel: sha256_text(content) for rel, (content, _m, keep, is_local) in sorted(self.outputs.items())
+                 if not keep and is_local == local}
+        return json.dumps({"generator": GENERATOR, "files": files}, indent=1) + "\n"
+
     def generate(self, discard_edits: bool = False) -> list[str]:
         self.prepare()
         old = load_manifest(self.layer)
@@ -2418,14 +2574,61 @@ Not committed (`.gitignore`, written by `al gen`): {ignored}.
                 (self.layer / stale).unlink()
                 changed.append(stale)
         for name, local in ((MANIFEST, False), (LOCAL_MANIFEST, True)):
-            files = {rel: sha256_text(content) for rel, (content, _m, keep, is_local) in sorted(self.outputs.items())
-                     if not keep and is_local == local}
-            text = json.dumps({"generator": GENERATOR, "files": files}, indent=1) + "\n"
+            text = self.manifest_text(local)
             path = self.layer / name
             if not path.is_file() or path.read_text() != text:
                 path.write_text(text)
                 changed.append(name)
         self.changed = changed
+
+    def write_only(self, keep: Callable[[str], bool]) -> list[str]:
+        """Write the generated outputs `keep` selects, as `flush` writes them, and record their sha256 in the
+        manifest; every other file and manifest entry stays as it is (`al voice LAYER enable`). prepare() must
+        have run. Refuses (HandEditError) to overwrite a hand edit of a kept file. Returns the changed paths."""
+        if not self.outputs:
+            raise AlError("Generator.write_only: prepare() has not run")
+        kept = sorted(rel for rel in self.outputs if keep(rel))
+        for rel in kept:
+            if self.outputs[rel][2] or self.outputs[rel][3]:
+                raise AlError(f"{rel} is scaffolding or machine-local: only `al gen` writes it")
+        old = load_manifest(self.layer)
+        edited = set(self.hand_edits(old))
+        for rel in kept:
+            path = self.layer / rel
+            content = self.outputs[rel][0]
+            if rel in edited or (path.is_file() and rel not in old and path.read_bytes() != content.encode("utf-8")):
+                raise HandEditError(self.hand_edit_message([rel]), [rel])
+        manifest_path = self.layer / MANIFEST
+        try:
+            record = json.loads(manifest_path.read_text()) if manifest_path.is_file() else {"generator": GENERATOR}
+        except json.JSONDecodeError as exc:
+            raise AlError(f"{manifest_path} is not a manifest written by al ({exc}): run `al gen {self.layer}`") from exc
+        files = record.get("files", {}) if isinstance(record, dict) else None
+        if not isinstance(files, dict):
+            raise AlError(f"{manifest_path} is not a manifest of this al (its files are not an object): "
+                          f"run `al gen {self.layer}`")
+        changed: list[str] = []
+        for rel in kept:
+            content, mode, _keep, _local = self.outputs[rel]
+            path = self.layer / rel
+            files[rel] = sha256_text(content)
+            if path.is_file() and not path.is_symlink() and path.read_bytes() == content.encode("utf-8"):
+                if path.stat().st_mode & 0o777 != mode:
+                    path.chmod(mode)
+                    changed.append(rel)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if path.is_symlink():
+                path.unlink()
+            path.write_text(content, encoding="utf-8")
+            path.chmod(mode)
+            changed.append(rel)
+        record["files"] = dict(sorted(files.items()))   # the format of flush: generator first, files sorted
+        text = json.dumps(record, indent=1) + "\n"
+        if not manifest_path.is_file() or manifest_path.read_text() != text:
+            manifest_path.write_text(text)
+            changed.append(MANIFEST)
+        return changed
 
 
 # ------------------------------------------------------------------------------------------
@@ -2517,18 +2720,78 @@ def in_repo_notes(layer: Path, app: Path) -> list[str]:
             for xy, path in porcelain(app) if not (path == rel or path.startswith(rel + "/"))]
 
 
-def command_env_problems(ir: dict, app: Path) -> list[str]:
-    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
-    an `interpreter` that is not an accessible directory (absolute, or relative to the application
-    checkout), a `umask` that is not octal, a `workersMax` below 2."""
+TOOLCHAIN_FILE = "agents/settings/toolchain.json"  # the layer's host tools (cmdenv.TOOLCHAIN_FILE)
+TOOL_NAME = re.compile(r"[a-z0-9][a-z0-9._-]*")
+
+
+def read_toolchain(layer: Path) -> dict[str, str]:
+    """{NAME: DIR} from the layer's untracked toolchain.json, by the rules of cmdenv.read_tools;
+    {} without the file, ValueError when it is broken."""
+    path = Path(layer) / TOOLCHAIN_FILE
+    if not path.exists():
+        return {}
+    problem = ValueError(f"{TOOLCHAIN_FILE}: expected {{\"tools\": {{NAME: \"/abs/dir\"}}}}; fix or remove it")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        raise problem from None
+    tools = data.get("tools") if isinstance(data, dict) else None
+    if not isinstance(tools, dict) or not all(
+            isinstance(n, str) and TOOL_NAME.fullmatch(n) and isinstance(d, str) and os.path.isabs(d)
+            for n, d in tools.items()):
+        raise problem
+    return dict(tools)
+
+
+def push_identity_problems(ir: dict) -> list[str]:
+    """One problem per `forge.pushIdentities` entry that Python's `re` (the runtime's engine) cannot
+    compile; the message describes the regular expression, never an identity."""
     problems: list[str] = []
-    for cmd in (ir.get("codebase") or {}).get("commands") or []:
+    for number, entry in enumerate((ir.get("forge") or {}).get("pushIdentities") or [], start=1):
+        if not isinstance(entry, str):
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: not a string")
+            continue
+        try:
+            re.compile(entry)
+        except re.error as e:
+            problems.append(f"forge #:push-identities entry {number} is not a valid regular expression: {e}")
+    return problems
+
+
+def command_env_problems(ir: dict, app: Path, layer: Path | None = None) -> list[str]:
+    """What is wrong with the environment a codebase cmd pins (kit/runtime/adw_modules/cmdenv.py):
+    an `interpreter` that is not a string or not an accessible directory (absolute, or relative to
+    the application checkout), a `hostTool` that is not a host-tool name, a `umask` that is not
+    octal, a `workersMax` below 2. With `layer`, a host tool configured in the layer's
+    agents/settings/toolchain.json must name an executable directory, and a broken file is a
+    problem; a host tool without an entry is not (the check runs with the inherited PATH)."""
+    problems: list[str] = []
+    commands = (ir.get("codebase") or {}).get("commands") or []
+    tools: dict[str, str] = {}
+    if layer is not None and any(cmd.get("hostTool") for cmd in commands):
+        try:
+            tools = read_toolchain(layer)
+        except ValueError as exc:
+            problems.append(str(exc))
+    for cmd in commands:
         name = cmd.get("name", "?")
-        interpreter = str(cmd.get("interpreter") or "")
+        raw = cmd.get("interpreter")
+        if raw not in (None, "") and not isinstance(raw, str):
+            problems.append(f"cmd {name}: #:interpreter {raw!r} is not a directory or (host-tool NAME)")
+            raw = ""
+        interpreter = str(raw or "")
         if interpreter:
             directory = Path(interpreter) if os.path.isabs(interpreter) else Path(app) / interpreter
             if not directory.is_dir() or not os.access(directory, os.X_OK):
                 problems.append(f"cmd {name}: #:interpreter {interpreter} does not exist or is not an executable directory")
+        tool = cmd.get("hostTool")
+        if tool not in (None, ""):
+            if not (isinstance(tool, str) and TOOL_NAME.fullmatch(tool)):
+                problems.append(f"cmd {name}: #:interpreter (host-tool {tool}) is not a known host-tool form: "
+                                "NAME is lowercase letters, digits, ., _ and -")
+            elif tool in tools and not (os.path.isdir(tools[tool]) and os.access(tools[tool], os.X_OK)):
+                problems.append(f"cmd {name}: host tool {tool}: {tools[tool]} ({TOOLCHAIN_FILE}) does not exist "
+                                "or is not an executable directory")
         umask = cmd.get("umask")
         if umask not in (None, "") and not re.fullmatch(r"0?[0-7]{3}", str(umask)):
             problems.append(f"cmd {name}: #:umask {umask} is not an octal umask like 022")
@@ -2549,6 +2812,7 @@ def check_layer(layer: Path) -> list[str]:
     ir = json.loads((layer / "agentic-layer.json").read_text())
     if ir != compile_layer(layer):
         problems.append("agentic-layer.json is stale: run `al gen`")
+    problems += push_identity_problems(ir)
     need = [f"commands/{c['name']}.md" for c in ir["commands"]] + [f"hops/{h['name']}.md" for h in ir["hops"]]
     need += [f"adws/adw_{a['name']}.py" for a in ir["adws"]] + ["adws/adw_modules/runner.py", "adws/dispatch.py", "adws/standin.py", "AL-DSL.llms.txt"]
     need += ["adws/integrate.py", "adws/verify_batch.py", "adws/assign.py"] + ([] if declares_kit_command(ir) else [f"commands/{KIT_COMMAND}.md"])
@@ -2597,7 +2861,7 @@ def check_layer(layer: Path) -> list[str]:
     if app.exists():
         adopted_problems, _notes = adopt_module().check(layer, app)
         problems += adopted_problems
-        problems += command_env_problems(ir, app)
+        problems += command_env_problems(ir, app, layer)
     if not app.exists():
         problems.append(f"application checkout {app} not found")
     elif (ir.get("layer") or {}).get("kind") == "in-repo":
@@ -2619,12 +2883,12 @@ def check_layer(layer: Path) -> list[str]:
 
 
 LOCAL_SETTINGS = ("agents/settings/models.json", "agents/settings/decider.json", "agents/settings/testing.json",
-                  "agents/settings/review.json")
+                  "agents/settings/review.json", "agents/settings/toolchain.json")
 
 
 def tracked_settings(layer: Path, ir: dict, app: Path) -> list[str]:
     """The layer's local settings (models, the stand-in decider's mode, the testing level, the
-    ship-without-review limit) are machine-local: committing one is a problem."""
+    ship-without-review limit, the host tools) are machine-local: committing one is a problem."""
     if (ir.get("layer") or {}).get("kind") == "in-repo":
         try:
             repo, prefix = app, f"{layer.resolve().relative_to(app.resolve()).as_posix()}/"
@@ -3519,6 +3783,35 @@ def layer_integrate_module(layer: Path):
     return integrate
 
 
+def layer_overlap_module(layer: Path):
+    """The layer's own overlap module (adw_modules/overlap.py), so `al overlap` and the layer's runs
+    read and write the same files."""
+    if not (layer / "agentic-layer.json").is_file() or not (layer / "adws/adw_modules/overlap.py").is_file():
+        if (layer / "agentic-layer.json").is_file() and (layer / "adws/adw_modules").is_dir():
+            raise AlError(f"{layer} was generated before `al overlap`: run `al gen {layer}`")
+        raise AlError(f"{layer} is not a generated layer: run `al gen {layer}` first")
+    for name in [n for n in sys.modules if n == "adw_modules" or n.startswith("adw_modules.")]:
+        del sys.modules[name]   # another layer's runtime may have been imported before
+    sys.path.insert(0, str(layer / "adws"))
+    try:
+        from adw_modules import overlap
+    except ImportError as exc:
+        raise AlError(f"cannot import the layer runtime from {layer / 'adws'}: {exc}") from exc
+    return overlap
+
+
+def overlap_cli(a: argparse.Namespace) -> int:
+    """al overlap LAYER [--json] | al overlap LAYER RUN --go [--who NAME]."""
+    if bool(a.run) != bool(a.go):
+        print("usage: al overlap LAYER [--json] | al overlap LAYER RUN --go [--who NAME]", file=sys.stderr)
+        return 2
+    layer = a.layer.resolve()
+    overlap = layer_overlap_module(layer)
+    if a.go:
+        return overlap.main(layer, ["go", a.run, "--who", a.who or _login_name()])
+    return overlap.main(layer, ["show", *(["--json"] if a.json else [])])
+
+
 def layer_assign_module(layer: Path):
     """The layer's own module of "Give to an agent" (adw_modules/assign.py), so `al assign`, the
     dashboard's button and the stand-in are the same code."""
@@ -4095,10 +4388,234 @@ def _voice_service_module(serve: Path):
     return module
 
 
+# `al voice LAYER enable`: the declaration, the compiled definition, adws/voice/ and their manifest entries,
+# nothing else. kit/dashboard/dashboard.py mirrors VOICE_ENABLE_PATHS, VOICE_ENABLE_REQUEST and promoted_stage
+# (tests/tools/test_voice_enable_mirror.py holds them equal).
+VOICE_CLAUSE = "(voice kokoro)"
+VOICE_ENABLE_PATHS = ("agentic.rkt", "agentic-layer.json", ".al-manifest.json", "adws/voice")
+VOICE_ENABLE_MESSAGE = "al voice: enable the voice helper ((voice kokoro))"
+VOICE_ENABLE_REQUEST = ("Chore: enable the voice helper of this layer. Add the clause (voice kokoro) inside the "
+                        "(agentic-layer …) form of {dir}/agentic.rkt, regenerate the layer from that definition "
+                        "(al gen {dir}) and include the regenerated files. Change nothing else.")
+
+
+def add_voice_clause(text: str) -> str | None:
+    """`text` with "\\n  (voice kokoro)" inserted just before the closing bracket of the first top-level
+    (agentic-layer …) form; None without such a form or when it is not closed. Strings, `;` line comments,
+    nested #| … |# block comments and character literals (#\\( #\\)) are skipped; (), [] and {} count alike."""
+    opening, closing = "([{", ")]}"
+    i, n, depth, start = 0, len(text), 0, -1
+    while i < n:
+        c = text[i]
+        if c == ";":
+            end = text.find("\n", i)
+            i = n if end < 0 else end + 1
+            continue
+        if c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                i += 2 if text[i] == "\\" else 1
+            if i >= n:
+                return None
+            i += 1
+            continue
+        if text.startswith("#|", i):
+            level, i = 1, i + 2
+            while i < n and level:
+                if text.startswith("#|", i):
+                    level, i = level + 1, i + 2
+                elif text.startswith("|#", i):
+                    level, i = level - 1, i + 2
+                else:
+                    i += 1
+            if level:
+                return None
+            continue
+        if text.startswith("#\\", i):
+            i += 3                       # the character itself, whatever it is; a name (#\space) reads as a word
+            continue
+        if c in opening:
+            if depth == 0:
+                start = i
+            depth += 1
+        elif c in closing:
+            if depth == 0:
+                return None
+            depth -= 1
+            if depth == 0:
+                head = re.match(r"\s*([^\s()\[\]{}\";]+)", text[start + 1:i])
+                if head and head.group(1) == "agentic-layer":
+                    return text[:i] + "\n  " + VOICE_CLAUSE + text[i:]
+        i += 1
+    return None
+
+
+def promoted_stage(ir: dict) -> dict | None:
+    """{"stage", "from", "branch"} when the layer is in-repo and its default branch is a stage agents may not
+    merge into that a promotion feeds: the definition reaches the default branch only by promotion, so a
+    commit on the checked-out branch is not how it changes. Read from the IR only; an older IR answers None."""
+    layer = ir.get("layer") if isinstance(ir, dict) else None
+    if not isinstance(layer, dict) or layer.get("kind") != "in-repo":
+        return None
+    codebase = ir.get("codebase") if isinstance(ir.get("codebase"), dict) else {}
+    branch = codebase.get("defaultBranch")
+    if not branch:
+        return None
+    for stage in ir.get("stages") or []:
+        if not isinstance(stage, dict) or stage.get("branch") != branch or stage.get("agentsMayMerge") is not False:
+            continue
+        for promotion in ir.get("promotions") or []:
+            if isinstance(promotion, dict) and promotion.get("to") == stage.get("name"):
+                return {"stage": stage.get("name"), "from": promotion.get("from"), "branch": branch}
+    return None
+
+
+def shipping_workflow(ir: dict) -> str:
+    """The first workflow that ships without a person (an auto review whose ship is merge or deploy, and a
+    ship step: the rule of launch.py that dashboard.ships_unattended mirrors), else the first with a ship
+    step, else ""."""
+    reviews = {r.get("id"): r for r in ir.get("reviews") or [] if isinstance(r, dict)}
+    adws = [a for a in ir.get("adws") or [] if isinstance(a, dict)]
+    shipping = [a for a in adws if any(isinstance(s, dict) and s.get("kind") == "ship" for s in a.get("steps") or [])]
+    for adw in shipping:
+        review = reviews.get(adw.get("review")) or {}
+        if review.get("kind") == "auto" and review.get("ship") in ("merge", "deploy"):
+            return str(adw.get("name") or "")
+    return str(shipping[0].get("name") or "") if shipping else ""
+
+
+def _voice_git(layer: Path, *args: str) -> subprocess.CompletedProcess:
+    return run(["git", "-C", str(layer), *args], check=False)
+
+
+def voice_enable(layer: Path) -> int:
+    """al voice LAYER enable: declare (voice kokoro) in agentic.rkt, write agentic-layer.json and adws/voice/
+    (and their manifest entries) only, then, when the layer is in a git repository, make one commit in the layer
+    repository with exactly those paths, with the user's git identity and the repository's hooks, then run the
+    setup. Every refusal and every failure up to and including the commit (a refusing hook too) leaves the layer
+    as it was."""
+    layer = layer.resolve()
+    if not (layer / "agentic.rkt").is_file() or not (layer / "agentic-layer.json").is_file():
+        raise AlError(f"{layer} is not a generated layer: run `al gen {layer}` first")
+    tools_module().need(tools_module().NEEDS["gen"], layer)
+    before = compile_layer(layer)
+    name = before.get("name") or layer.name
+    try:
+        on_disk = json.loads((layer / "agentic-layer.json").read_text())
+    except ValueError as exc:
+        raise AlError(f"{layer / 'agentic-layer.json'}: {exc}") from exc
+    if before.get("voice"):
+        if (on_disk.get("voice") and (layer / "adws/voice/serve.py").is_file()
+                and (layer / "adws/voice/models.json").is_file()):
+            print(f"al voice: layer {name} already declares (voice …): nothing to do")
+            return 0
+        raise AlError(f"{layer} declares (voice …) but was not generated since: run `al gen {layer}`")
+    gate = promoted_stage(before)
+    if gate is not None:
+        workflow = shipping_workflow(before)
+        request = VOICE_ENABLE_REQUEST.format(dir=(before.get("layer") or {}).get("dir") or ".")
+        start = (f'Start the change as a run: al run {layer} /{workflow} --class chore "{request}" '
+                 "(the dashboard's Enable voice does this for you)." if workflow else
+                 f"No workflow of this layer ships, so start the change yourself with this request: {request}")
+        print(f"al voice: the definition of {name} changes on stage {gate['from']} and reaches {gate['branch']} only "
+              f"by promotion, so nothing is committed here. {start} Voice is on in this checkout with the next "
+              f"promotion {gate['from']} → {gate['stage']}.", file=sys.stderr)
+        return 3
+    if json.dumps(before, indent=2, sort_keys=True) + "\n" != (layer / "agentic-layer.json").read_text():
+        raise AlError("agentic-layer.json is not what agentic.rkt compiles to now (the definition or the kit changed "
+                      f"since the last al gen): run `al gen {layer}` first; `al voice {layer} enable` adds the voice "
+                      "declaration and nothing else")
+    if not (layer / "adws/adw_modules/helper.py").is_file():
+        raise AlError(f"{layer} was generated before the voice helper: run `al gen {layer}` first")
+    top = _voice_git(layer, "rev-parse", "--show-toplevel")
+    repo = Path(top.stdout.strip()) if top.returncode == 0 and top.stdout.strip() else None
+    if repo is not None:
+        dirty = _voice_git(layer, "status", "--porcelain", "-z", "--untracked-files=all", "--", *VOICE_ENABLE_PATHS)
+        if dirty.returncode != 0:
+            raise AlError(f"git status failed in {layer}: {dirty.stderr.strip()}")
+        paths = sorted({entry[3:] for entry in dirty.stdout.split("\0") if len(entry) > 3})
+        if paths:
+            raise AlError(f"{layer} has uncommitted changes in {', '.join(paths)}: commit or discard them first: "
+                          f"`al voice {layer} enable` commits exactly agentic.rkt, agentic-layer.json, "
+                          ".al-manifest.json and adws/voice/")
+    kept = {rel: (layer / rel).read_bytes() if (layer / rel).is_file() else None
+            for rel in ("agentic.rkt", "agentic-layer.json", MANIFEST)}
+    voice_dir = layer / "adws/voice"
+    had_dir = voice_dir.is_dir()
+    existing = {p for p in voice_dir.rglob("*")} if had_dir else set()
+    kept_voice = {p: (p.read_bytes(), p.stat().st_mode & 0o7777)
+                  for p in existing if p.is_file() and not p.is_symlink()}
+    kept_links = {p: os.readlink(p) for p in existing if p.is_symlink()}
+    try:
+        new = add_voice_clause(kept["agentic.rkt"].decode("utf-8"))
+        not_found = AlError("could not find the (agentic-layer …) form in agentic.rkt: add (voice kokoro) inside it "
+                            f"by hand and run `al gen {layer}`")
+        if new is None:
+            raise not_found
+        (layer / "agentic.rkt").write_text(new, encoding="utf-8")
+        after = compile_layer(layer)
+        if not after.get("voice") or {k: v for k, v in after.items() if k != "voice"} != \
+                {k: v for k, v in before.items() if k != "voice"}:
+            raise not_found
+        gen = Generator(layer, after)
+        gen.prepare()
+        changed = gen.write_only(lambda rel: rel == "agentic-layer.json" or rel.startswith("adws/voice/"))
+        sha = ""
+        if repo is not None:
+            present = [p for p in VOICE_ENABLE_PATHS if (layer / p).exists()]
+            for argv in (["add", "--", *present],
+                         ["commit", "-q", "-m", VOICE_ENABLE_MESSAGE, "--", *present]):
+                cp = _voice_git(layer, *argv)
+                if cp.returncode != 0:
+                    why = " (a hook or your git configuration refused it)" if argv[0] == "commit" else ""
+                    raise AlError(f"git {argv[0]} failed in {layer}{why}: {(cp.stderr or cp.stdout).strip()}")
+            sha = _voice_git(layer, "rev-parse", "HEAD").stdout.strip()
+    except BaseException:
+        for rel, data in kept.items():
+            if data is not None:
+                (layer / rel).write_bytes(data)
+            elif (layer / rel).exists() or (layer / rel).is_symlink():
+                (layer / rel).unlink()
+        if voice_dir.is_dir():
+            for path in sorted(voice_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if path not in existing:
+                    path.rmdir() if path.is_dir() and not path.is_symlink() else path.unlink()
+            for path, (data, mode) in kept_voice.items():
+                path.write_bytes(data)
+                path.chmod(mode)
+            for path, target in kept_links.items():
+                if path.exists() or path.is_symlink():
+                    path.unlink()
+                os.symlink(target, path)
+            if not had_dir:
+                shutil.rmtree(voice_dir, ignore_errors=True)
+        if repo is not None:
+            _voice_git(layer, "reset", "-q", "--", *VOICE_ENABLE_PATHS)
+        raise
+    print(f"declared   {VOICE_CLAUSE} in agentic.rkt")
+    print("generated  " + (", ".join(changed) if changed else "nothing (already current)"))
+    if repo is not None:
+        print(f"committed  {sha[:12]} in {repo} ({len(present)} paths); not pushed: deliver it the way this "
+              "layer's changes are delivered")
+    else:
+        print("not a git repository: nothing committed")
+    serve = layer / "adws/voice/serve.py"
+    code = subprocess.call([sys.executable, str(serve), "setup", "--layer", str(layer)])
+    if code != 0:
+        print(f"al voice: the declaration is in place, but the speech models are not: run `al voice {layer} setup` "
+              "again", file=sys.stderr)
+        return code
+    print("voice is enabled: open the dashboard and press the microphone button")
+    return 0
+
+
 def voice_cli(a: argparse.Namespace) -> int:
-    """al voice LAYER setup|doctor [--json]: the layer's own adws/voice/serve.py. `setup` (downloads and
+    """al voice LAYER enable|setup|doctor [--json]: `enable` is voice_enable; the others run the layer's own
+    adws/voice/serve.py. `setup` (downloads and
     checksums, standard library only) and a `doctor` that finds files missing run with this Python, so nothing
     but the recorded model files is fetched; a full `doctor` loads the engines with `uv run --script`."""
+    if a.action == "enable":
+        return voice_enable(a.layer)
     layer = a.layer.absolute()
     ir_path = layer / "agentic-layer.json"
     if not ir_path.is_file():
@@ -4153,6 +4670,8 @@ def run_cli(a: argparse.Namespace) -> int:
     guarded = "by" in inspect.signature(launch.start).parameters
     if a.again and not guarded:
         raise AlError(f"{layer} was generated before the duplicate-start guard (--again): run `al gen {layer}`")
+    if getattr(a, "parallel", False) and "parallel" not in inspect.signature(launch.start).parameters:
+        raise AlError(f"{layer} was generated before --parallel: run `al gen {layer}`")
     words = list(a.args or [])
     if target.prompt:   # `al run L "/plan-chore tidy the readme"` (one quoted argument)
         words.insert(0, target.prompt)
@@ -4175,6 +4694,7 @@ def run_cli(a: argparse.Namespace) -> int:
                               **({"approvals": list(a.approve), "approved_by": a.who or _login_name()}
                                  if a.approve else {}),
                               **({"on": a.on} if a.on else {}),
+                              **({"parallel": True} if getattr(a, "parallel", False) else {}),
                               **({"by": "cli", "who": _login_name(), "via": "al run", "again": a.again}
                                  if guarded else {}))
     except KeyboardInterrupt:
@@ -4219,7 +4739,7 @@ def models_cli(a: argparse.Namespace) -> int:
         current = {}
     notes: list[str] = []
     if a.set:
-        changes: dict[str, str] = {}
+        changes: dict[str, str | list[str]] = {}
         for item in a.set:
             try:
                 parsed = models.parse_models(item, "--set")
@@ -4258,8 +4778,14 @@ def models_cli(a: argparse.Namespace) -> int:
                 break
         else:
             if tier in (over.get("models") or {}):
-                row = {"model": over["models"][tier], "source": over["models_from"][tier]}
-        print(f"{tier:<8} {row['model']:<20} ({row['source']})")
+                row = {"model": over["models"][tier], "source": over["models_from"][tier],
+                       "chain": (over.get("chains") or {}).get(tier)}
+        shown = " → ".join(row["chain"]) if row.get("chain") else row["model"]
+        print(f"{tier:<8} {shown:<20} ({row['source']})")
+    for tier, value in valid.items():
+        if isinstance(value, list):
+            print(f"note: tier {tier} has a model chain; only runs on the pi agent use it (--agent pi or the "
+                  "dashboard's Models panel), runs on other agents refuse to start with it")
     print(f"settings: {layer / models.SETTINGS_FILE} (local to this machine, never committed); "
           "applies to runs started from now on")
     return 0
@@ -4518,6 +5044,8 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     if a.podman and (workspace or a.workspace_depth is not None or a.no_workspace or a.no_actions):
         raise AlError("--workspace and actions need the host (git and al); not with --podman")
     if a.podman:
+        if a.password_file:
+            raise AlError("--podman has its own token; --password-file does not apply")
         if a.bind or a.token or a.open:
             raise AlError("--podman publishes on 127.0.0.1 with its own token; --bind, --token and --open do not apply")
         return [str(DASHBOARD_KIT / "run-in-podman.sh"), "--port", str(a.port or 8765),
@@ -4535,12 +5063,16 @@ def dashboard_command(a: argparse.Namespace) -> tuple[list[str], dict[str, str]]
     argv += ["--workspace-depth", str(a.workspace_depth)] if a.workspace_depth is not None else []
     argv += ["--no-workspace"] if a.no_workspace else []
     argv += ["--no-actions"] if a.no_actions else []
+    argv += ["--author-agent", a.author_agent] if a.author_agent else []
+    argv += ["--password-file", str(a.password_file.resolve())] if a.password_file else []   # a path; the password never is on argv
     if a.token:
         env["AL_DASHBOARD_TOKEN"] = a.token   # not on argv, where `ps` would show it
     return argv, env
 
 
 def dashboard_cli(a: argparse.Namespace) -> int:
+    if a.remote is not None and a.password_file:
+        raise AlError("--password-file goes with a dashboard started here, not with --remote")
     if a.remote is not None:        # the dashboard of a deployed layer, through an ssh tunnel; nothing starts here
         return deploy_module().dashboard_remote(a, sys.modules[__name__])
     if a.remote_port is not None:
@@ -4588,7 +5120,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--into", type=Path, metavar="LAYER", help="complete LAYER's facts: run each detected command once in a "
                    "throwaway worktree (exit code, duration), write LAYER/scout.json and the draft LLM.txt, then have an "
                    "isolated agent read the CI files (meta/commands/scout-codebase.md)")
-    p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code",
+    p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code",
                    help="with --into: the agent that completes LLM.txt (mock: none, or --scout-mock F)")
     p.add_argument("--scout-mock", type=Path, metavar="FILE", help="with --into --agent mock: a JSON file of the files to write")
     p.add_argument("--timeout", type=int, default=600, metavar="S", help="with --into: seconds per command (default 600)")
@@ -4602,6 +5134,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--discard-edits", action="store_true", help="overwrite generated files that were edited by hand")
     p.add_argument("--list-edits", action="store_true",
                    help="list the hand-edited generated files `--discard-edits` would overwrite; write nothing")
+    p.add_argument("--check", action="store_true",
+                   help="fail when generating now would change a generated file (a kit or definition change not "
+                        "regenerated yet); name the files; write nothing")
     p = sub.add_parser("snapshot", help="back up a layer folder, list its snapshots, or restore one")
     p.add_argument("layer", type=Path)
     p.add_argument("--note", metavar="TEXT", help="what the snapshot is for (default: \"by hand\")")
@@ -4620,6 +5155,9 @@ def main(argv: list[str] | None = None) -> int:
                    help="a layer (has agentic-layer.json) or a directory to scan for layers; default: .")
     p.add_argument("--port", type=int, default=None, help="the port on this machine (default 8765)"); p.add_argument("--bind")
     p.add_argument("--token", help="access token (needed for a non-loopback --bind; also AL_DASHBOARD_TOKEN)")
+    p.add_argument("--password-file", type=Path, metavar="PATH", help="require a login with the password in this file "
+                   "(mode 600; also AL_DASHBOARD_PASSWORD_FILE, or the password itself in AL_DASHBOARD_PASSWORD); "
+                   "--token and --read-only work as without it")
     p.add_argument("--open", action="store_true", help="open the page in a browser")
     p.add_argument("--podman", action="store_true", help="run it in its own locked-down podman container")
     p.add_argument("--read-only", action="store_true", help="the dashboard changes nothing: no model settings, no starts, no actions")
@@ -4634,6 +5172,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--workspace-depth", type=int, metavar="N", help="how deep below a workspace folder to look (default 1)")
     p.add_argument("--no-workspace", action="store_true", help="list no repositories, only layers")
     p.add_argument("--no-actions", action="store_true", help="the page runs no al command on a repository")
+    p.add_argument("--author-agent", choices=("claude-code", "pi", "grok"), default=None,
+                   help="the default agent of the page's create, adopt and reauthor actions (default claude-code; "
+                        "each confirmation can pick another)")
     p = sub.add_parser("run", help="start a workflow, or one command as a recorded run that never ships",
                        description="Start /NAME in LAYER through the layer's own start path (the dashboard's too): a "
                        "workflow the layer declares, or one command or hop (a single-command run: one step in the "
@@ -4665,6 +5206,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--on", metavar="HOST", help="run on this host of the layer's (placement …); `home` is this machine")
     p.add_argument("--restart", metavar="RUN", help="start the lost run RUN again on another host (or --on HOST)")
     p.add_argument("--follow", metavar="RUN", help="follow RUN on its host again after its proxy here died, and finish it")
+    p.add_argument("--parallel", action="store_true",
+                   help="do not wait for another run that changes the same area or hot file")
     p = sub.add_parser("runs", help="what needs you among a layer's runs, and what landed or settled the others; prune leftovers",
                        description="List LAYER's runs that need someone (open hand-overs, waiting runs, failures nothing "
                        "replaces), each with its reason and next action; --view shows the running, landed or settled "
@@ -4681,6 +5224,22 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--landed", action="store_true", help="prune: only runs in the landed or settled bucket (required)")
     p.add_argument("--older-than", type=float, metavar="DAYS", help="prune: runs that ended more than DAYS ago")
     p.add_argument("--dry-run", action="store_true", help="prune: print what would be removed; change nothing")
+    p = sub.add_parser("status", help="the live runs of a layer: the step each is in, and which run it waits for",
+                       description="List LAYER's live runs, oldest first: the step each is in and what it does; a run "
+                       "waiting after planning for another run that changes the same area or hot file "
+                       "(templates/areas.json) says which run and why, and a run that changes one says which.")
+    p.add_argument("layer", type=Path)
+    p.add_argument("--json", action="store_true", help="print the live runs as JSON")
+    p = sub.add_parser("overlap", help="the layer's areas and hot files (templates/areas.json), who waits for whom; "
+                       "let a waiting run go",
+                       description="Show LAYER's areas and hot files (templates/areas.json), whether runs that change "
+                       "the same ones wait for each other (serialize), and which live run waits for which. "
+                       "RUN --go lets a waiting run go on now. Exit 0, 2 bad use, 3 RUN is not waiting, 4 no such run.")
+    p.add_argument("layer", type=Path)
+    p.add_argument("run", nargs="?", metavar="RUN", help="the waiting run to let go (with --go)")
+    p.add_argument("--go", action="store_true", help="let RUN go on now, without waiting")
+    p.add_argument("--who", metavar="NAME", help="who lets it go (default: your login name)")
+    p.add_argument("--json", action="store_true", help="print the settings and the live runs as JSON")
     p = sub.add_parser("kpis", help="numbers from a layer's run records: outcomes, attempts, review rounds, how often a "
                        "person acted, time and cost",
                        description="Count LAYER's runs by outcome (and why they were handed over or failed), attempts "
@@ -4826,8 +5385,10 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("models", help="show or change which model each tier of a layer uses (a local setting)")
     p.add_argument("layer", type=Path)
     group = p.add_mutually_exclusive_group()
-    group.add_argument("--set", action="append", metavar="TIER=MODEL_ID",
-                       help="use MODEL_ID for tier TIER in runs of this layer on this machine (repeatable)")
+    group.add_argument("--set", action="append", metavar="TIER=MODEL_ID[,MODEL_ID…]",
+                       help="use MODEL_ID for tier TIER in runs of this layer on this machine (repeatable); several "
+                       "comma-separated ids are a chain: a pi call the provider refuses (429, 402, 5xx, 401/403, "
+                       "unreachable, local server down) is retried once on the next")
     group.add_argument("--reset", nargs="?", const="*", metavar="TIER",
                        help="drop the local setting of TIER, or of every tier without TIER")
     p = sub.add_parser("review", help="show or change each auto review option's ship-without-review limit (a local "
@@ -4954,7 +5515,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--diff", action="store_true", help="with --dry-run: print the unified diff of every file it would write")
     p = sub.add_parser("author", help="have the layer's agentic.rkt written from its LLM.txt by the agent CLI, then compile it")
     p.add_argument("layer", type=Path)
-    p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code")
+    p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code")
     p.add_argument("--mock", type=Path, metavar="FILE", help="with --agent mock: a JSON file of the files to write")
     p.add_argument("--preferences", metavar="TEXT", help="PITER choices in plain language, and where the codebase is")
     p.add_argument("--accept-existing", action="store_true",
@@ -4977,7 +5538,7 @@ def main(argv: list[str] | None = None) -> int:
         p.add_argument("app", type=Path)
         p.add_argument("--in-repo", action="store_true",
                        help="put the layer inside APP (APP/agentic, committed with it) instead of beside it")
-        p.add_argument("--agent", choices=("claude-code", "mock"), default="claude-code", help="the agent of scout and author")
+        p.add_argument("--agent", choices=("claude-code", "pi", "grok", "mock"), default="claude-code", help="the agent of scout and author")
         p.add_argument("--mock", type=Path, metavar="FILE", help="with --agent mock: the author's files (as al author --mock)")
         p.add_argument("--scout-mock", type=Path, metavar="FILE", help="with --agent mock: the scout agent's files")
         p.add_argument("--choice", action="append", default=[], metavar="KEY=VALUE", help="override a choice (repeatable)")
@@ -4991,7 +5552,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("layer", nargs="?", type=Path, help="a layer whose settings (local.env, ~/.config/al/<name>.env) count")
     p.add_argument("--for", dest="for_", metavar="CMD,…", help="only check the prerequisites of these subcommands: "
                    "print ok, or one sentence per missing tool; no versions")
-    p.add_argument("--agent", choices=("claude-code", "codex", "mock"), help="the agent kind whose CLI counts")
+    p.add_argument("--agent", choices=("claude-code", "codex", "pi", "grok", "mock"), help="the agent kind whose CLI counts")
     p.add_argument("--json", action="store_true", help="print the rows as JSON")
     p.add_argument("--platform", action="store_true", help="what this host can run: OS, architecture, podman "
                    "(machine, rootless), Nix (flakes), a host browser, the environment kinds; changes nothing")
@@ -5037,9 +5598,27 @@ def main(argv: list[str] | None = None) -> int:
                        description="The voice helper of a layer that declares (voice kokoro …) runs speech "
                        "recognition (faster-whisper) and speech (Kokoro) on this machine. `setup` downloads only the "
                        "files recorded in adws/voice/models.json into ~/.cache/al/ ($AL_VOICE_CACHE, "
-                       "$AL_KOKORO_CACHE) and checks every sha256; after it the service runs offline.")
+                       "$AL_KOKORO_CACHE) and checks every sha256; after it the service runs offline. "
+                       "`enable` adds (voice kokoro) to agentic.rkt and writes only agentic-layer.json, adws/voice/ "
+                       "and their entries in .al-manifest.json: other generated files, hand edits and unrelated kit "
+                       "changes are never touched, and it never pushes. It makes one commit in the layer's repository "
+                       "with exactly those paths, with your git identity and after the repository's hooks; a refused "
+                       "commit leaves the layer as it was. A layer whose definition reaches its default "
+                       "branch only by promotion is not committed to: it exits 3 and prints the run to start.")
     p.add_argument("layer", type=Path)
     actions = p.add_subparsers(dest="action", required=True)
+    actions.add_parser("enable", help="declare (voice kokoro) in agentic.rkt, write the compiled definition and "
+                       "adws/voice/ only, make one commit in the layer's repository with exactly those paths (your "
+                       "git identity, after the repository's hooks; a refused commit leaves the layer as it was), "
+                       "never push, then run setup; does nothing when the layer already has voice",
+                       description="Adds (voice kokoro) to agentic.rkt, writes the compiled definition "
+                       "(agentic-layer.json) and adws/voice/ and records them in .al-manifest.json; no other generated "
+                       "file, hand edit or unrelated kit change is touched; it never pushes. In a git repository "
+                       "it makes one commit in the layer's repository with exactly those paths, with your git "
+                       "identity and after the repository's hooks; a refused commit leaves the layer as it was, and "
+                       "the hook's message is printed. Then it runs `al voice LAYER setup`. A layer whose definition "
+                       "reaches its default branch only by promotion is not committed to: it exits 3 and prints the "
+                       "run to start.")
     actions.add_parser("setup", help="download the speech models once and verify their checksums "
                        "(a second setup downloads nothing)")
     q = actions.add_parser("doctor", help="files, device, load times and measured speed of both engines; "
@@ -5102,9 +5681,25 @@ def main(argv: list[str] | None = None) -> int:
         elif a.cmd == "gen":
             layer = a.layer.resolve()
             tools_module().need(tools_module().NEEDS["gen"], layer)
-            if a.list_edits and a.discard_edits:
-                raise AlError("gen: --list-edits and --discard-edits exclude each other")
+            if sum((a.check, a.list_edits, a.discard_edits)) > 1:
+                raise AlError("gen: --check, --list-edits and --discard-edits exclude each other")
             gen = Generator(layer, compile_layer(layer))
+            if a.check:
+                stale, edited = gen.drift()
+                for rel in stale:
+                    print(f"  stale            {rel}")
+                for rel in edited:
+                    print(f"  edited by hand   {rel}   {eject_hint(a.layer, rel)}")
+                if not stale and not edited:
+                    print(f"al gen --check: the generated files in {a.layer} are current")
+                    return 0
+                print(f"al gen --check: {len(stale) + len(edited)} generated file(s) in {a.layer} differ from what "
+                      f"`al gen {a.layer}` writes from the current kit and definition: run it and include the "
+                      "regenerated files in the same change")
+                if edited:
+                    print(f"(edited by hand: keep the change with the al eject command shown, or drop it with "
+                          f"al gen {a.layer} --discard-edits)")
+                return 1
             if a.list_edits:
                 edited = gen.pending_edits()
                 width = max((len(rel) for rel in edited), default=0)
@@ -5187,8 +5782,10 @@ def main(argv: list[str] | None = None) -> int:
             return approve_cli(a)
         elif a.cmd == "run":
             return run_cli(a)
-        elif a.cmd in ("runs", "settle"):
+        elif a.cmd in ("runs", "settle", "status"):
             return runs_module().main(a, sys.modules[__name__])
+        elif a.cmd == "overlap":
+            return overlap_cli(a)
         elif a.cmd == "kpis":
             return al_kpis_module().main(a, sys.modules[__name__])
         elif a.cmd == "hosts":
