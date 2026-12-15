@@ -254,6 +254,14 @@ class EnvStack:
         return {**os.environ, **self.env}
 
     @property
+    def writable_dirs(self) -> tuple[Path, ...]:
+        """Only this run's outputs, never a shared layer directory or git metadata."""
+        if self.read_only:
+            return ()
+        return tuple(Path(self.layer.layer_dir) / name / self.state.adw_id
+                     for name in ("specs", "agents", "artefacts"))
+
+    @property
     def run_name(self) -> str:
         """Name of the run's container and pod; sidecars are `<run_name>-<service id>`."""
         return f"al-{self.layer.name}-{self.state.adw_id}"
@@ -263,6 +271,7 @@ class EnvStack:
             self._validate_podman(self.podman_option)
         if self.worktree_option:
             self._setup_worktree(self.worktree_option)
+            (Path(self.layer.layer_dir) / "specs" / self.state.adw_id).mkdir(parents=True, exist_ok=True)
         elif self.host_option:
             self.cwd = self.layer.app_root
         if self.podman_option:

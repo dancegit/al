@@ -34,7 +34,7 @@ def template_variables(layer: Any, state: Any) -> dict[str, str]:
     return {
         "adw_id": state.adw_id,
         "layer_dir": str(layer.layer_dir),
-        "specs_dir": str(Path(layer.layer_dir) / "specs"),
+        "specs_dir": str(Path(layer.layer_dir) / "specs" / state.adw_id),
         "worktree": str(work_dir(layer, state)),
         "artefacts_dir": str(storage.artefacts_root(layer) / state.adw_id),
         "branch": state.branch,
@@ -471,7 +471,8 @@ def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.C
     raise AssertionError("unreachable")
 
 
-def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[str]:
+def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path,
+               writable_dirs: tuple[Path, ...] = ()) -> list[str]:
     """`codex exec`: it has no flag for reasoning effort, so effort goes through its config
     override `-c model_reasoning_effort=…`; it has no budget cap and reports no cost."""
     argv = ["codex", "exec"]
@@ -479,12 +480,23 @@ def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path) -> list[
         argv += ["--model", choice.model]
     if choice.effort and choice.effort != "default":
         argv += ["-c", f"model_reasoning_effort={choice.effort}"]
-    return argv + ["--sandbox", str(agent["sandbox"]), "--cd", str(cwd), "-"]
+    argv += ["--sandbox", str(agent["sandbox"]), "--cd", str(cwd)]
+    if agent["sandbox"] == "workspace-write":
+        for directory in writable_dirs:
+            if not directory.resolve().is_relative_to(cwd.resolve()):
+                argv += ["--add-dir", str(directory)]
+    return argv + ["-"]
 
 
 def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
                step: str, raw_path: Path) -> str:
-    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, codex_argv(agent, choice, cwd))), cwd=cwd,
+    writable_dirs = ()
+    if agent["sandbox"] == "workspace-write" and not getattr(env_stack, "read_only", False):
+        writable_dirs = getattr(env_stack, "writable_dirs", ())
+        for directory in writable_dirs:
+            directory.mkdir(parents=True, exist_ok=True)
+    argv = codex_argv(agent, choice, cwd, writable_dirs)
+    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
                         env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
                         raw_path=raw_path)
 
@@ -732,7 +744,7 @@ def _synthesise(layer: Any, state: Any, step: str, command: dict[str, Any]) -> s
     output = command.get("output")
     template = command.get("template")
     if output == "path":
-        plan = Path(layer.layer_dir) / "specs" / f"plan-{state.adw_id}-{step}.md"
+        plan = Path(layer.layer_dir) / "specs" / state.adw_id / f"plan-{state.adw_id}-{step}.md"
         plan.parent.mkdir(parents=True, exist_ok=True)
         plan.write_text(f"# Plan ({step})\n\nMock plan for adw {state.adw_id}.\n\n## Task\n\n{state.prompt}\n",
                         encoding="utf-8")

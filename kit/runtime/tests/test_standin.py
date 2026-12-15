@@ -39,6 +39,43 @@ def no_settings_of_the_person(tmp_path, monkeypatch):
 
 # ------------------------------------------------------------------------------------ helpers
 
+def test_read_stack_process_env_and_attributes(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", "/test/path")
+    stack = standin._ReadStack(tmp_path)
+    stack.env.update(PATH="/exported/path", ADW_PORT_0="9000")
+    exported = stack.process_env()
+    assert isinstance(exported, dict) and exported["PATH"] == "/exported/path"
+    assert exported["ADW_PORT_0"] == "9000" and os.environ["PATH"] == "/test/path"
+    assert "PATH" in standin._ReadStack().process_env()
+    assert standin._ReadStack().env == {}
+    assert stack.cwd == tmp_path and stack.read_only and stack.sandbox is None
+    assert not stack.agent_inside and stack.writable_dirs == ()
+    assert stack.wrap_agent(["codex", "exec"]) == ["codex", "exec"]
+
+
+@pytest.mark.parametrize("kind", ["codex", "custom"])
+def test_standin_process_runners_have_a_complete_stack(make_layer, tmp_path, monkeypatch, spawned, kind):
+    from adw_modules import agents
+
+    layer_dir = stopped_run(make_layer, tmp_path, stand_in=declared("suggest"))
+    layer = ir.load(layer_dir)
+    agent = {**layer.ir["agents"][0], "kind": kind, "sandbox": "read-only", "command": "decide-test",
+             "modelBase": "test-model", "modelHeavy": "test-model"}
+    set_ir(layer_dir, agents=[agent])
+    seen = []
+
+    def process(argv, **kwargs):
+        assert isinstance(kwargs["env"], dict) and "PATH" in kwargs["env"]
+        assert "--add-dir" not in argv
+        seen.append(argv)
+        return json.loads((DATA / "resume.json").read_text())["output"]
+
+    monkeypatch.setattr(agents, "_run_process", process)
+    result = standin.consider(ir.load(layer_dir), item_for(), force_suggest=True)
+    assert result["status"] == "suggested", result
+    assert seen and seen[0][0] == ("codex" if kind == "codex" else "bash")
+    assert spawned == []
+
 def declared(kind: str = "auto", **fields) -> dict:
     """The IR of a (stand-in KIND …) clause with the vocabulary's defaults."""
     return {"id": kind, "kind": kind, "status": "stable", "modelSet": "heavy", "may": ["resume"], "never": [],

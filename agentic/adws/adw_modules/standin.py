@@ -248,10 +248,17 @@ class ApplyError(Exception):
 
 class _ReadStack:
     """The environment of the stand-in's own call: on this machine, read only, no sandbox."""
-    env: dict[str, str] = {}
     read_only = True
     sandbox = None
     agent_inside = False
+    writable_dirs: tuple[Path, ...] = ()
+
+    def __init__(self, cwd: Path | None = None) -> None:
+        self.cwd = cwd if cwd is not None else Path.cwd()
+        self.env: dict[str, str] = {}
+
+    def process_env(self) -> dict[str, str]:
+        return {**os.environ, **self.env}
 
     @staticmethod
     def wrap_agent(argv: list[str]) -> list[str]:
@@ -1078,12 +1085,12 @@ def _consider(layer: Any, item: dict[str, Any], force_suggest: bool, via: str) -
         state.overrides = call_overrides(layer, state, scope_["model_set"])
         if job is not None:
             output = agents.run_prompt(layer, state, decide.STEP, decide.COMMAND, prompt, scope_["model_set"],
-                                       _ReadStack(), tier_from="stand-in",
+                                       _ReadStack(cwd), tier_from="stand-in",
                                        directory=Path(layer.layer_dir) / JOBS_DIR / str(job["id"]) / decide.STEP)
         else:
             with events.recording(layer.layer_dir, state.adw_id):
                 output = agents.run_prompt(layer, state, decide.STEP, decide.COMMAND, prompt, scope_["model_set"],
-                                           _ReadStack(), tier_from="stand-in")
+                                           _ReadStack(cwd), tier_from="stand-in")
         found = decide.validate(json.loads(output), names, allowed=offered)
     except (StepFailed, LayerError, ValueError, OSError) as exc:
         failure = (str(exc.reason) if isinstance(exc, StepFailed) else f"{type(exc).__name__}: {exc}")[:500]
