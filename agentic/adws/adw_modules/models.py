@@ -60,7 +60,7 @@ ENV_MAX_COST = "AL_MAX_COST"
 TIER_FROM = ("override", "request", "step", "command")
 SETTINGS_FILE = Path("agents") / "settings" / "models.json"   # the layer's local model setting, never committed
 KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.4",
-                "gpt-5.4-mini")
+                "gpt-5.4-mini", "gpt-6-astra")
 # mirrors the defaults of racket/al/private/vocab.rkt; tests/tools/test_generated_references.py holds them equal
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}

@@ -106,7 +106,7 @@ HOME_HOST = "home"                       # the machine the layer is on, in a pla
 # mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
 SETTINGS_FILE = "agents/settings/models.json"   # the layer's local model setting, never committed
 KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.4",
-                "gpt-5.4-mini")
+                "gpt-5.4-mini", "gpt-6-astra")
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 # mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
