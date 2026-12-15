@@ -71,6 +71,7 @@ def test_plan_output_and_codex_roots_are_per_run(make_layer, monkeypatch, podman
         if podman:
             assert actual[:3] == ["podman", "exec", "-i"]
         plan.write_text("# Plan\n")
+        Path(actual[actual.index("--output-last-message") + 1]).write_text(str(plan))
         seen.append(actual)
         return str(plan)
 
@@ -90,7 +91,7 @@ def test_other_codex_sandboxes_get_no_extra_roots(tmp_path, sandbox):
 
 def test_codex_without_external_outputs_keeps_argv(tmp_path):
     expected = ["codex", "exec", "--model", "gpt-6-astra", "-c", "model_reasoning_effort=high",
-                "--sandbox", "workspace-write", "--cd", str(tmp_path), "-"]
+                "--sandbox", "workspace-write", "--cd", str(tmp_path), "--json", "-"]
     assert agents.codex_argv(CODEX, CHOICE, tmp_path) == expected
     assert agents.codex_argv(CODEX, CHOICE, tmp_path, (tmp_path / "outputs",)) == expected
 

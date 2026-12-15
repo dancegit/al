@@ -472,7 +472,7 @@ def _run_claude(layer: Any, agent: dict[str, Any], prompt: str, choice: models.C
 
 
 def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path,
-               writable_dirs: tuple[Path, ...] = ()) -> list[str]:
+               writable_dirs: tuple[Path, ...] = (), answer_file: Path | None = None) -> list[str]:
     """`codex exec`: it has no flag for reasoning effort, so effort goes through its config
     override `-c model_reasoning_effort=…`; it has no budget cap and reports no cost."""
     argv = ["codex", "exec"]
@@ -485,7 +485,11 @@ def codex_argv(agent: dict[str, Any], choice: models.Choice, cwd: Path,
         for directory in writable_dirs:
             if not directory.resolve().is_relative_to(cwd.resolve()):
                 argv += ["--add-dir", str(directory)]
-    return argv + ["-"]
+    # --json streams one JSON event per line to stdout (the run's raw.jsonl); the final answer
+    # goes to a file, never into the stream, so the step's output is exactly the agent's answer.
+    if answer_file is not None:
+        argv += ["--output-last-message", str(answer_file)]
+    return argv + ["--json", "-"]
 
 
 def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,
@@ -495,10 +499,19 @@ def _run_codex(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: P
         writable_dirs = getattr(env_stack, "writable_dirs", ())
         for directory in writable_dirs:
             directory.mkdir(parents=True, exist_ok=True)
-    argv = codex_argv(agent, choice, cwd, writable_dirs)
-    return _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
-                        env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
-                        raw_path=raw_path)
+    answer_file = raw_path.with_name("codex-last-message")
+    answer_file.parent.mkdir(parents=True, exist_ok=True)
+    answer_file.unlink(missing_ok=True)
+    argv = codex_argv(agent, choice, cwd, writable_dirs, answer_file)
+    _run_process(env_stack.wrap_agent(agent_argv(env_stack, argv)), cwd=cwd,
+                 env=env_stack.process_env(), stdin_text=prompt, timeout=int(agent["timeout"]), step=step,
+                 raw_path=raw_path)
+    try:
+        return answer_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        raise StepFailed(step, "codex wrote no final answer (the stream is in raw.jsonl)")
+    finally:
+        answer_file.unlink(missing_ok=True)
 
 
 def _run_custom(agent: dict[str, Any], prompt: str, choice: models.Choice, cwd: Path, env_stack: Any,

@@ -68,7 +68,10 @@ def test_standin_process_runners_have_a_complete_stack(make_layer, tmp_path, mon
         assert isinstance(kwargs["env"], dict) and "PATH" in kwargs["env"]
         assert "--add-dir" not in argv
         seen.append(argv)
-        return json.loads((DATA / "resume.json").read_text())["output"]
+        fake = json.loads((DATA / "resume.json").read_text())["output"]
+        if kind == "codex" and "--output-last-message" in argv:
+            Path(argv[argv.index("--output-last-message") + 1]).write_text(fake)
+        return fake if kind != "codex" else ""
 
     monkeypatch.setattr(agents, "_run_process", process)
     result = standin.consider(ir.load(layer_dir), item_for(), force_suggest=True)
