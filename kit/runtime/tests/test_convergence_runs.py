@@ -77,6 +77,22 @@ def test_cause2_unprovable_stops_at_prove_before_build(make_layer, app_repo):
     assert "proof:     stopped at prove: unprovable (operator)" in (layer / "agents" / RUN / "run.log").read_text()
 
 
+def test_a_malformed_proof_cell_goes_back_to_the_planner_not_the_layer_author(make_layer, app_repo):
+    layer = cf.converge_layer(make_layer)
+    cf.plan_with(layer, [cf.C1, ("C2", "the browser proof", "`unit`", ".al-proof/** (from existing browser tests)",
+                                 "none")])
+    cf.build_writes(layer)
+    cf.reviewers(layer)
+    code, state = _run(layer)
+    assert code == 1
+    stopped = _stopped(state)
+    assert (stopped["at"], stopped["outcome"], stopped["party"]) == ("prove", "unprovable", "agent")
+    assert "build" not in cf.agent_steps(state)
+    # decide.eligible refuses only a layer-author or operator stop; this one goes back to the planner
+    assert "party: layer author" not in _reason(state)
+    assert "needs-declaration" not in stopped["reason"]
+
+
 def test_cause3_needs_person_stops_after_plan_with_one_question(make_layer, app_repo):
     layer, _ = cf.decision_for_a_person(make_layer, app_repo)
     code, state = _run(layer, "--decider", "auto")
