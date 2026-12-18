@@ -89,6 +89,24 @@ def test_invalid_rows_are_kept_with_why():
     assert "invalid" not in good
 
 
+def test_prose_in_a_writes_cell_is_malformed_with_row_and_cell():
+    text = cf.table([("C1", "a", "`unit`", "proof:**/* (any the browser tests write)", "none"),
+                     ("C2", "b", "`unit`", ".al-proof/** (from existing browser tests)", "none"),
+                     ("C3", "c", "`unit`", "proof:market/x.png", "none"),
+                     ("C4", "d", "`unit`", "proof:**/*.png (2)", "none"),
+                     ("C5", "e", "`unit`", "-", "none")])
+    rows = proofplan.parse(text)["rows"]
+    for row, prose in zip(rows[:2], ("proof:**/* (any the browser tests write)",
+                                     ".al-proof/** (from existing browser tests)")):
+        assert row["invalid"].startswith("Writes '")
+        assert prose in row["invalid"] and proofplan.GLOB_RULE in row["invalid"]
+        assert row["writes"] == [] and row["proof"] == []
+    assert rows[2]["proof"] == [{"glob": "market/x.png", "count": 1}]
+    assert rows[3]["proof"] == [{"glob": "**/*.png", "count": 2}]
+    assert rows[4]["writes"] == [] and rows[4]["proof"] == []
+    assert all("invalid" not in row for row in rows[2:])
+
+
 # ---------------------------------------------------------------- what proves a row
 
 def test_command_resolved_by_check_name_cmd_name_and_run_string(make_layer):
@@ -328,6 +346,26 @@ def test_check_stops_with_the_table_and_the_first_party(make_layer, app_repo, tm
     stopped = state.proof_plan["stopped"]
     assert (stopped["at"], stopped["party"], stopped["approvals"]) == ("prove", "layer author", ["vocabulary"])
     assert [row["state"] for row in state.proof_plan["rows"]] == ["planned", "planned"]
+
+
+def test_check_sends_a_malformed_writes_cell_back_to_the_planner(make_layer, app_repo, tmp_path):
+    layer = _layer(make_layer)
+    plan = tmp_path / "plan.md"
+    plan.write_text(cf.table([("C1", "a", "`unit`", ".al-proof/** (from existing browser tests)", "none"),
+                              ("C2", "b", "`unit`", "proof:**/* (any the browser tests write)", "none")]))
+    state = ADWState(adw_id=RUN, adw=cf.ADW, plan=str(plan), worktree=str(app_repo))
+    with pytest.raises(StepFailed) as stop:
+        proofplan.check(layer, state, layer.adw(cf.ADW), _stack(app_repo))
+    reason = stop.value.reason
+    lines = reason.splitlines()
+    assert lines[0] == "proof:unprovable: 2 criterion(s) cannot be proven here; party: agent"
+    assert lines[1].startswith("C1 | unprovable | malformed row: Writes")
+    assert lines[2].startswith("C2 | unprovable | malformed row: Writes")
+    assert "needs-declaration" not in reason
+    stopped = state.proof_plan["stopped"]
+    assert stopped["party"] == "agent"
+    assert proofplan.proof_globs(state) == []
+    assert proofplan.write_globs(state) == []
 
 
 # ---------------------------------------------------------------- the run-scoped proof
