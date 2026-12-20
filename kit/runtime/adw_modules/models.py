@@ -60,7 +60,7 @@ ENV_MAX_COST = "AL_MAX_COST"
 TIER_FROM = ("override", "request", "step", "command")
 SETTINGS_FILE = Path("agents") / "settings" / "models.json"   # the layer's local model setting, never committed
 KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.4",
-                "gpt-5.4-mini")
+                "gpt-5.4-mini", "gpt-6-astra")
 # mirrors the defaults of racket/al/private/vocab.rkt; tests/tools/test_generated_references.py holds them equal
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
@@ -758,10 +758,13 @@ def _on_chain(choice: Choice, over: Mapping[str, Any] | None, tier: str, fallbac
     return dataclasses.replace(choice, model=to, model_from=MODEL_FROM_FALLBACK), hop
 
 
-def next_in_chain(routed: Route, tier: str, reason: str, over: Mapping[str, Any] | None) -> dict[str, Any] | None:
+def next_in_chain(routed: Route, tier: str, reason: str, over: Mapping[str, Any] | None,
+                  remembered: Any = None) -> dict[str, Any] | None:
     """The pi counterpart of after_limit: the next model of the tier's chain after the one a refused
-    pi call ran on, or None (not pi, no chain, or the last model). The index only grows and a chain
-    has no duplicates, so a call walks its chain at most once."""
+    pi call ran on, or None (not pi, no chain, or the last model). A model whose remembered limit
+    (usage.remembered) has not passed is skipped, as `_on_chain` does on a fresh call; None when every
+    remaining model is held. The index only grows and a chain has no duplicates, so a call walks its
+    chain at most once."""
     if routed.kind != "pi":
         return None
     chain = chain_of(over, str((over or {}).get("tier") or tier))
@@ -769,9 +772,10 @@ def next_in_chain(routed: Route, tier: str, reason: str, over: Mapping[str, Any]
     if model not in chain:
         return None
     i = chain.index(model)
-    if i + 1 >= len(chain):
-        return None
-    return {"from": model, "to": chain[i + 1], "reason": reason}
+    for candidate in chain[i + 1:]:
+        if remembered is None or remembered(candidate) is None:
+            return {"from": model, "to": candidate, "reason": reason}
+    return None
 
 
 def after_limit(layer: Any, routed: Route, reason: str, over: Mapping[str, Any] | None = None) -> dict[str, Any] | None:

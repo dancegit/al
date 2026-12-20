@@ -16,7 +16,7 @@ A failed result carries `refusal` when pi or its provider refused the call rathe
 `reason` is a fixed code (limit:rate, limit:quota, provider:auth, provider:overloaded, provider:unreachable,
 provider:local-server), classified from pi's assistant `errorMessage`, or from stderr when pi exits non-zero
 without an answer; `until` is the provider's reset time (ISO-8601 UTC) for a limit:* code when the text
-names one (Retry-After, X-RateLimit-Reset), else null. It never holds provider text. agents.run_prompt reads
+names one (Retry-After seconds or HTTP date, X-RateLimit-Reset), else null. It never holds provider text. agents.run_prompt reads
 it and retries the call on the next model of the tier's chain (models.next_in_chain).
 
 Usage (the prompt is read from --prompt-file, else from stdin):
@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import email.utils
 import json
 import os
 import re
@@ -66,8 +67,10 @@ REFUSAL_WORDS = (
                                         r"connection (?:error|refused)|network error|getaddrinfo|socket hang up",
                                         re.I)),
 )
-RETRY_AFTER = re.compile(r"retry[-_ ]after\W{0,3}(\d{1,6})\b", re.I)
-RATELIMIT_RESET = re.compile(r"x-ratelimit-reset\W{0,3}(\d{10,13})\b", re.I)
+RETRY_AFTER = re.compile(r"retry[-_ ]after[^\w-]{0,3}(-?\d{1,6})\b", re.I)
+RETRY_AFTER_DATE = re.compile(r"retry[-_ ]after[^\w-]{0,3}([a-z]{3},\s*\d{1,2}\s+[a-z]{3}\s+\d{4}\s+\d{1,2}:\d{2}:\d{2}\s*GMT)",
+                              re.I)
+RATELIMIT_RESET = re.compile(r"x-ratelimit-reset[^\w-]{0,3}(-?\d{10,13})\b", re.I)
 
 
 def _status_code(status: int) -> str:
@@ -95,19 +98,38 @@ def refusal(text: str) -> str:
 
 
 def reset_until(text: str, now: float | None = None) -> str | None:
-    """The provider's reset time named in an error text (Retry-After seconds, or X-RateLimit-Reset epoch
-    seconds or milliseconds) as ISO-8601 UTC, or None."""
+    """The provider's reset time named in an error text as ISO-8601 UTC, or None. Read, in this order,
+    from Retry-After seconds (from `now`), Retry-After as an HTTP date, and X-RateLimit-Reset epoch
+    time: a value of 10^11 or more is epoch milliseconds, else epoch seconds (10^11 seconds is past
+    the year 5000). A negative, malformed or unrepresentable value gives None; it never raises."""
     text = text or ""
     after = RETRY_AFTER.search(text)
     if after:
-        at = (time.time() if now is None else now) + int(after.group(1))
+        seconds = int(after.group(1))
+        if seconds < 0:
+            return None
+        at: float = (time.time() if now is None else now) + seconds
     else:
+        dated = RETRY_AFTER_DATE.search(text)
+        if dated:
+            try:
+                when = email.utils.parsedate_to_datetime(dated.group(1))
+                if when.tzinfo is None:
+                    when = when.replace(tzinfo=dt.timezone.utc)
+                return when.astimezone(dt.timezone.utc).isoformat()
+            except (TypeError, ValueError, IndexError, OverflowError):
+                pass  # a malformed date: as if absent
         reset = RATELIMIT_RESET.search(text)
         if not reset:
             return None
-        digits = reset.group(1)
-        at = int(digits) / 1000 if len(digits) == 13 else int(digits)
-    return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+        value = int(reset.group(1))
+        if value < 0:
+            return None
+        at = value / 1000 if value >= 10**11 else value
+    try:
+        return dt.datetime.fromtimestamp(at, dt.timezone.utc).isoformat()
+    except (OverflowError, ValueError, OSError):
+        return None
 
 
 def _tool_name(name: str) -> str:

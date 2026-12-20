@@ -174,7 +174,7 @@ def test_start_slash_plan_chore_is_a_single_command_run_with_its_plan_as_a_docum
     detail = wait_api_status(running, "notes", run_id)
     state = wait_state(layers["notes"], run_id)
     assert state["adw"] == "command:plan-chore" and state["prompt"] == "tidy the readme" and state["ship"] == {}
-    plan = f"specs/plan-{run_id}-plan-chore.md"
+    plan = f"specs/{run_id}/plan-{run_id}-plan-chore.md"
     assert state["plan"].endswith(plan)
     documents = {d["path"]: d for d in detail["documents"]}
     assert documents[plan]["kind"] == "plan"

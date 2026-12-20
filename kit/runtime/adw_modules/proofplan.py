@@ -9,7 +9,8 @@ A plan (plan-chore, plan-bug, plan-feature) ends its How it is proven with one t
 
 `parse` reads it: Proven by is the command (its first backticked span) and the test ids (the other
 spans); Writes are globs relative to the worktree with `(count)`, and `proof:GLOB` for files of this
-run only, under `.al-proof/` (PROOF_DIR); Needs are tokens (NEED_FORMS) or `none`. Proven by may be a declared
+run only, under `.al-proof/` (PROOF_DIR); a glob holds only path characters and glob syntax (GLOB_RULE),
+and anything else makes the row malformed (party agent); Needs are tokens (NEED_FORMS) or `none`. Proven by may be a declared
 check by name, its cmd verbatim, its cmd narrowed to some tests (`narrowed`), or its cmd's `#:targeted`
 form with `{tests}` filled by declared test files (`narrowed_form`).
 
@@ -49,6 +50,9 @@ _NEED = re.compile(r"^(?:tool:[A-Za-z0-9._+-]+|engine:(?:podman|docker)|network|
                    r"secret:[A-Za-z_][A-Za-z0-9_]*|host:[A-Za-z0-9._-]+|approval:\S+)$")
 _ID = re.compile(r"^C\d+$")
 _COUNT = re.compile(r"\s*\((\d+)\)\s*$")
+_GLOB = re.compile(r"^[A-Za-z0-9_.*?/\[\]-]+$")
+GLOB_RULE = ("a path glob of letters, digits and _ . - / * ? [ ] with an optional numeric (N) count, "
+             "as GLOB or proof:GLOB, or -")
 _SPAN = re.compile(r"`([^`]+)`")
 _ROW_TEMPLATE = "| C1 | <checkable result> | `<validation command>` `<test id>` | <globs (count), proof:GLOB, or -> | <none, or need tokens> |"
 _SELECT_FLAGS = re.compile(r"^-(?:q+|v+|x|r[A-Za-z]+)$")
@@ -84,25 +88,30 @@ def _empty(text: str) -> bool:
     return text.strip().strip("`").strip().lower() in ("", "-", "none", "—")
 
 
-def _globs(cell: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def _globs(cell: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[str]]:
+    """(writes, proof, malformed): an item that is not GLOB_RULE goes only into malformed, as written."""
     writes: list[dict[str, Any]] = []
     proof: list[dict[str, Any]] = []
+    malformed: list[str] = []
     if _empty(cell):
-        return writes, proof
+        return writes, proof, malformed
     for item in cell.split(","):
         item = item.strip()
         if _empty(item):
             continue
+        original = item
         count = 1
         match = _COUNT.search(item)
         if match:
             count, item = int(match.group(1)), item[:match.start()].strip()
         item = item.strip("`").strip()
-        if item.startswith("proof:"):
-            proof.append({"glob": item[len("proof:"):].strip().lstrip("/"), "count": count})
-        elif item:
-            writes.append({"glob": item, "count": count})
-    return writes, proof
+        is_proof = item.startswith("proof:")
+        glob = item[len("proof:"):].strip().lstrip("/") if is_proof else item
+        if not _GLOB.fullmatch(glob):
+            malformed.append(original)
+            continue
+        (proof if is_proof else writes).append({"glob": glob, "count": count})
+    return writes, proof, malformed
 
 
 def _needs(cell: str) -> list[str]:
@@ -115,7 +124,7 @@ def _row(cells: list[str]) -> dict[str, Any]:
     cells = (cells + [""] * 5)[:5]
     ident, criterion, proven, writes_cell, needs_cell = cells
     spans = _SPAN.findall(proven)
-    writes, proof = _globs(writes_cell)
+    writes, proof, malformed = _globs(writes_cell)
     row: dict[str, Any] = {"id": ident.strip(), "criterion": criterion.strip(),
                            "command": spans[0].strip() if spans else "", "tests": [s.strip() for s in spans[1:]],
                            "writes": writes, "proof": proof, "needs": _needs(needs_cell)}
@@ -126,6 +135,8 @@ def _row(cells: list[str]) -> dict[str, Any]:
         why.append("the criterion is empty")
     if not row["command"]:
         why.append("Proven by names no command in backticks")
+    if malformed:
+        why.append(f"Writes {', '.join(repr(m) for m in malformed)} is not {GLOB_RULE}")
     unknown = [need for need in row["needs"] if not _NEED.fullmatch(need)]
     for need in row["needs"]:
         if need.startswith("approval:") and need not in unknown:
@@ -587,7 +598,8 @@ def evaluate(layer: Any, state: Any, adw: dict[str, Any], stack: Any, row: dict[
     """{outcome, why, fix, party, approvals, question} of one row (see the module docstring)."""
     if row.get("invalid"):
         return {"outcome": "unprovable", "why": f"malformed row: {row['invalid']}",
-                "fix": f"write the row as {_ROW_TEMPLATE}; needs: {', '.join(NEED_FORMS)}, or none",
+                "fix": f"write the row as {_ROW_TEMPLATE}; writes: {GLOB_RULE} (a full-suite row writes -); "
+                       f"needs: {', '.join(NEED_FORMS)}, or none",
                 "party": "agent", "approvals": [], "question": ""}
     check, cmd = resolve_command(layer, adw, str(row.get("command") or ""))
     if cmd is None:

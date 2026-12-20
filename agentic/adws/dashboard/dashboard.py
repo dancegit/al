@@ -106,7 +106,7 @@ HOME_HOST = "home"                       # the machine the layer is on, in a pla
 # mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
 SETTINGS_FILE = "agents/settings/models.json"   # the layer's local model setting, never committed
 KNOWN_MODELS = ("claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-5.4",
-                "gpt-5.4-mini")
+                "gpt-5.4-mini", "gpt-6-astra")
 BUILTIN_TIERS = {"claude-code": {"base": "claude-opus-5-5", "heavy": "claude-opus-5-5"},
                  "codex": {"base": "gpt-5.4-mini", "heavy": "gpt-5.4"}}
 # mirror of kit/runtime/adw_modules/models.py; tests/tools/test_al_models.py holds them equal
@@ -983,8 +983,10 @@ class Transcript:
     Claude Code stream-json events: system/init, assistant (text | thinking | tool_use blocks),
     user (tool_result blocks, sometimes a plain string), result, system/task_started,
     system/task_notification, system/thinking_tokens, system/ui_invalidate, rate_limit_event,
-    anything else is kept as a generic row. Mock agents write one JSON object without `type`;
-    codex and custom CLIs write plain text, shown as text."""
+    anything else is kept as a generic row. Mock agents write one JSON object without `type`.
+    Codex (`codex exec --json`) writes one JSON event per line (`thread.started`, `turn.*`, `item.*`);
+    its reasoning text is never shown, only counted. A raw.jsonl with no events (an older codex run,
+    which wrote nothing) renders as an empty state."""
 
     def __init__(self, short: Shortener | None = None) -> None:
         self.short = short or Shortener()
@@ -1059,6 +1061,8 @@ class Transcript:
             if files:
                 text += "\nfiles written: " + ", ".join(files)
             return [{**base, "id": f"{n}", "k": "mock", "title": title, "text": text}]
+        if kind in {"thread.started", "turn.started", "turn.completed", "item.started", "item.completed"}:
+            return self._codex(obj, base, agg, short)
         if agg.kind in {"empty", "plain"}:
             agg.kind = "claude"
         if kind == "system":
@@ -1170,6 +1174,48 @@ class Transcript:
             return rows
         return [{**base, "id": f"{n}", "k": "meta", "title": f"event {kind}",
                  "text": clip(short(json.dumps(obj, ensure_ascii=False)), 600)}]
+
+    def _codex(self, obj: dict[str, Any], base: dict[str, Any], agg: Any, short: Shortener) -> list[dict[str, Any]]:
+        """One Codex `--json` event. Progress and tool calls are shown; reasoning text is counted,
+        never rendered, and an event of an unknown shape becomes a one-line note, not a dump."""
+        n = base["n"]
+        agg.kind = "codex"
+        kind = obj.get("type")
+        if kind == "thread.started":
+            agg.action = "starting"
+            return [{**base, "id": f"{n}", "k": "init", "title": "codex session started"}]
+        if kind == "turn.started":
+            agg.action = "thinking"
+            return []
+        if kind == "turn.completed":
+            agg.final = True
+            agg.action = "finished"
+            usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+            agg.tokens = _usage(usage)
+            return [{**base, "id": f"{n}", "k": "final", "title": "codex finished", "tokens": dict(agg.tokens)}]
+        item = obj.get("item") if isinstance(obj.get("item"), dict) else {}
+        item_type = str(item.get("type") or "")
+        if item_type == "reasoning":
+            agg.thinking_tokens += len(str(item.get("text") or ""))
+            agg.action = "thinking"
+            return []
+        if item_type in {"command_execution", "mcp_tool_call", "file_change"}:
+            agg.tools += 1
+            command = str(item.get("command") or item.get("name") or item_type)
+            agg.action = f"using {clip(command, 60)}"
+            row = {**base, "id": f"{n}", "k": "tool", "title": clip(short(command), 200)}
+            if kind == "item.completed":
+                output = str(item.get("aggregated_output") or "")
+                row["text"] = clip(short(output), PREVIEW_CHARS)
+                if item.get("exit_code") not in {None, 0}:
+                    row["err"] = True
+                    agg.errors += 1
+            return [row]
+        if item_type in {"agent_message", "text"}:
+            text = short(str(item.get("text") or ""))
+            agg.action = "writing: " + clip(text.strip().splitlines()[0] if text.strip() else "", 60)
+            return [{**base, "id": f"{n}", "k": "text", "text": text}]
+        return [{**base, "id": f"{n}", "k": "meta", "title": f"codex {item_type or kind}"}]
 
 
 def transcript_rows(path: Path, short: Shortener | None = None) -> tuple[list[dict[str, Any]], TranscriptAgg]:

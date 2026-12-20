@@ -86,7 +86,7 @@ def _layer(make_layer, *, forge=None, ship_step=True, sandboxed=False, failing="
     layer = make_layer(ir)
     mock = layer / "mock" / "demo"
     mock.mkdir(parents=True, exist_ok=True)
-    (mock / "plan.json").write_text(json.dumps({"layer_files": {"specs/plan-pay-band.md": PLAN},
+    (mock / "plan.json").write_text(json.dumps({"layer_files": {f"specs/{ADW_ID}/plan-pay-band.md": PLAN},
                                                 "output": "${specs_dir}/plan-pay-band.md"}))
     (mock / "test-resolve-1.json").write_text(json.dumps({"output": RESOLVE}))
     if failing == "agent":   # an agent step that fails: an invalid mock script raises StepFailed

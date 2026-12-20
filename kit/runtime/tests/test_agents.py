@@ -55,6 +55,7 @@ def test_synthesized_outputs_and_json_extraction(make_layer):
     layer, run_state, env = setup_run(make_layer)
     plan = run_agent(layer, run_state, "plan", "plan", [], "base", env)
     assert Path(plan).is_file() and Path(plan).name == "plan-a1b2c3d4-plan.md"
+    assert Path(plan).parent == layer.layer_dir / "specs" / run_state.adw_id
     classified = run_agent(layer, run_state, "classify", "classify", [], "base", env)
     assert json.loads(classified)["class"] == "chore"
     reviewed = run_agent(layer, run_state, "review", "review", [], "base", env)
