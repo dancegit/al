@@ -1938,9 +1938,10 @@ and test ids that prove it, what it writes, and what it needs.
 ```
 
 Right after the plan, the step `prove` (no agent) checks that every criterion can be proven where the
-run runs. `tool:chrome`, `tool:chromium` and `tool:google-chrome` are one browser family: whichever of
-`google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser` is installed meets them, and
-the row records which binary it found. When one cannot, the run stops **before the build** and names the party who can clear it:
+run runs. `tool:chrome`, `tool:chromium`, `tool:google-chrome` and `tool:playwright` are one browser
+family: whichever of `google-chrome`, `google-chrome-stable`, `chromium` or `chromium-browser` is
+installed meets them, and the row records which binary it found; a `playwright` command also meets
+`tool:playwright`. When one cannot, the run stops **before the build** and names the party who can clear it:
 the **layer author** (a declaration is missing, e.g. an image limit below the screenshots the plan
 writes; the stop prints the exact declaration to add), an **approver** (a decision only a person may
 take, such as new vocabulary), or a **person** (the operator: it cannot be proven here at all). A plan
