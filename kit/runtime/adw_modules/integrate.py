@@ -1612,6 +1612,10 @@ def after_run(layer: Any, state: Any, args: Any = None, spawn: Any = _spawn) -> 
             return
         if decide.mode_for(layer, getattr(args, "decider", None))[0] != "auto":
             return
+        if decide.read_setting(Path(layer.layer_dir))["paused"]:
+            print(f"[adw {state.adw_id}] decider: not integrated (the stand-in is paused); "
+                  "the run stays with a person", flush=True)
+            return
         plain = ir.load(Path(layer.layer_dir))
         eligible(plain, state.adw_id)
         new_id = state_module.new_adw_id()

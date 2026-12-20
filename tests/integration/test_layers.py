@@ -54,7 +54,7 @@ def test_plan_build_dry_run(layer, bed):
     assert state["status"] == "passed" and state["dry_run"] is True and state["adw"] == "plan-build"
     assert {s["status"] for s in state["steps"]} <= {"passed", "skipped"}, state["steps"]
     assert state["steps"][-1]["status"] == "passed" and state["steps"][-1]["kind"] == "run"
-    plans = sorted((lay.dir / "specs").glob("plan-*.md"))
+    plans = sorted((lay.dir / "specs").glob("*/plan-*.md"))
     assert plans, f"no plan under {lay.dir / 'specs'}"
     assert state["plan"] == str(plans[0]) and PROMPT in plans[0].read_text()
 

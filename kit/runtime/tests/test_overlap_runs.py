@@ -159,11 +159,15 @@ def test_second_run_waits_for_the_first_then_builds_on_its_result(make_layer, ap
     def watch() -> None:
         try:
             _until(lambda: (_state(layer, SECOND).get("overlap") or {}).get("waiting"), "the second run waiting")
+            log_path = layer / "agents" / SECOND / "run.log"
+            # overlap.wait saves state.json before events.say appends the line to run.log
+            _until(lambda: log_path.exists() and f"waiting for {FIRST} (same area: storefront)" in log_path.read_text(),
+                   "the waiting line in run.log")
             state = _state(layer, SECOND)
             seen.update(waiting=state["overlap"]["waiting"], overlap_step=_step(state, "overlap").get("status"),
                         build=_step(state, "build").get("attempts", 0),
                         first_status=_state(layer, FIRST).get("status"), first_alive=first.poll() is None,
-                        log=(layer / "agents" / SECOND / "run.log").read_text())
+                        log=log_path.read_text())
         finally:
             go.write_text("go\n")
 

@@ -51,7 +51,9 @@ def run_state(layer: Path, run: str = "abc12345") -> Path:
 
 # ------------------------------------------------------------------------------------------ take
 
-def test_snapshot_of_a_git_layer_is_a_commit(sibling):
+def test_snapshot_of_a_git_layer_is_a_commit(sibling, monkeypatch):
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):   # an agent run exports adw; the identity under test is the one set here
+        monkeypatch.delenv(name, raising=False)
     run_state(sibling)
     record = json.loads(al("snapshot", sibling, "--note", "before cleanup", "--json").stdout)
     assert record["kind"] == "git" and al_snapshot.ID_RX.match(record["id"])
