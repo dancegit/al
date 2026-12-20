@@ -298,6 +298,36 @@ def test_a_chrome_need_without_any_browser_needs_declaration(make_layer, monkeyp
     assert "found" not in result
 
 
+def test_a_playwright_need_is_met_by_a_browser(make_layer, monkeypatch):
+    layer = _layer(make_layer)
+    host = _stack(Path("."))
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: name == "chromium")
+    result = _evaluate(layer, _row(needs=["tool:playwright"]), stack=host)
+    assert proofplan.proven(result["outcome"]), result
+    assert result["found"] == {"tool:playwright": "chromium"}
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: name == "playwright")
+    command = _evaluate(layer, _row(needs=["tool:playwright"]), stack=host)
+    assert proofplan.proven(command["outcome"]), command
+    assert command["found"] == {"tool:playwright": "playwright"}
+
+
+def test_a_playwright_need_without_browser_or_command_is_unprovable(make_layer, monkeypatch):
+    layer = _layer(make_layer)
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: False)
+    result = _evaluate(layer, _row(needs=["tool:playwright"]), stack=_stack(Path(".")))
+    assert (result["outcome"], result["party"]) == ("unprovable", "operator")
+    assert result["why"] == "playwright is not installed on this machine"
+    assert result["fix"] == "install playwright on this machine, or run the check #:in a podman environment that has it"
+    assert "found" not in result
+
+
+def test_an_unrelated_missing_tool_stays_unprovable(make_layer, monkeypatch):
+    layer = _layer(make_layer)
+    monkeypatch.setattr(proofplan, "which", lambda stack, name: name == "chromium")
+    result = _evaluate(layer, _row(needs=["tool:ffmpeg"]), stack=_stack(Path(".")))
+    assert (result["outcome"], result["party"]) == ("unprovable", "operator")
+    assert result["why"] == "ffmpeg is not installed on this machine"
+
 def test_needs_person_unapproved_and_pre_approved_passes(make_layer):
     layer = _layer(make_layer)
     state = ADWState(adw_id=RUN, adw=cf.ADW)

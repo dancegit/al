@@ -434,14 +434,15 @@ def which(stack: Any, name: str) -> bool:
 
 
 # A need for any of BROWSER_NEEDS is one browser family: the first of BROWSERS on the stack satisfies it
-# (Debian ships the browser as chromium, which every dashboard browser test runs on)
+# (Debian ships the browser as chromium, which every dashboard browser test runs on); playwright, usually a
+# library the test imports rather than a command, is met by a browser too, or by a playwright command
 BROWSERS = ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser")
-BROWSER_NEEDS = {"chrome", "chromium", "google-chrome"}
+BROWSER_NEEDS = {"chrome", "chromium", "google-chrome", "playwright"}
 
 
 def found_tool(stack: Any, name: str) -> str | None:
     """The binary that satisfies the need tool:`name` where `stack` runs codebase commands, or None."""
-    candidates = BROWSERS if name in BROWSER_NEEDS else (name,)
+    candidates = (*BROWSERS, name) if name == "playwright" else BROWSERS if name in BROWSER_NEEDS else (name,)
     return next((candidate for candidate in candidates if which(stack, candidate)), None)
 
 
