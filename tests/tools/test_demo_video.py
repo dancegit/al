@@ -1347,7 +1347,9 @@ def test_every_al_command_the_testbed_story_shows_is_accepted():
         assert cp.returncode == 0, (argv, cp.stdout, cp.stderr)
 
 
-def test_testbed_site_copies_with_a_neutral_identity(tmp_path):
+def test_testbed_site_copies_with_a_neutral_identity(tmp_path, monkeypatch):
+    for name in ("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL"):   # an agent run exports adw; the identity under test is the one set here
+        monkeypatch.delenv(name, raising=False)
     source, sha = _fake_flask(tmp_path)
     work = tmp_path / "work"
     work.mkdir()

@@ -257,3 +257,33 @@ def test_automatic_switch_acts_only_while_the_stand_in_is_auto(layer):
     assert model.assign_auto_done.pop(key) == model.summaries[key]["fingerprint"]
     assert taken(model) == order
     assert [(verb, item) for _, verb, item in look(300) if verb == "give"] == [("give", {"run": order[0]})]
+
+
+def test_automatic_switch_holds_while_the_stand_in_is_paused(layer):
+    path = layer / d.DECIDER_FILE                                  # stand_in(), paused: `al decider LAYER --pause`
+    path.write_text(json.dumps({"version": 1, "mode": "auto", "paused": True}))
+    d.write_assign_auto(layer, True)
+    model = model_for(layer)
+    order = oldest_first(model)
+
+    def look(at: float) -> list[tuple]:
+        """One look of the loop; what it queued (the queue is emptied before and after)."""
+        model.standin_queue.queue.clear()
+        model.standin_pending.clear()
+        model.standin_tick = 0
+        model.tick_standin(model.started + at)
+        queued = list(model.standin_queue.queue)
+        model.standin_queue.queue.clear()
+        model.standin_pending.clear()
+        return queued
+
+    assert taken(model) == []
+    view = view_of(model)
+    assert (view["on"], view["loop"]) == (True, "off: the stand-in is paused")
+    queued = look(50)
+    assert [verb for _, verb, _ in queued if verb == "give"] == [], queued
+    assert d.read_assign_auto(layer) is True, "the switch's own setting is not touched"
+    # unpaused: the switch gives as before
+    stand_in(layer, "auto")
+    assert view_of(model)["loop"] == "on"
+    assert [(verb, item) for _, verb, item in look(100) if verb == "give"] == [("give", {"run": order[0]})]
