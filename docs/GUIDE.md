@@ -448,8 +448,16 @@ hash covers the generated `env/Containerfile`, the files it copies and the base 
 or a `#:setup` line, run `al gen`, and the next run builds the new image by itself; with no change
 nothing is built. Every run also checks its container before its first step (the *preflight*) and stops
 at once, with a table of what is missing, instead of an hour later inside a step. `al sandbox` does the
-same on demand. For a small layer named `notes` (a podman option `box`, a `test` command that needs
-pytest):
+same on demand.
+
+Every generated image sets `HOME=/tmp/home` and `ANDROID_USER_HOME=/tmp/home/.android`. Under podman's
+keep-id the JVM's `user.home` is the worktree, so without the second one Gradle and the Android plugin
+write `debug.keystore`, `analytics.settings` and a cache into `<worktree>/.android/`. A value from the
+toolchain's `#:env`, a dev container's `containerEnv` or the base image wins over this default. As a
+second line of defence a top-level `.android/` is never committed: like `.al-proof/` it gets its own `*`
+`.gitignore` before the commit step, and like copyFiles it is unstaged from every commit the runtime makes.
+
+For a small layer named `notes` (a podman option `box`, a `test` command that needs pytest):
 
 ```text
 $ al sandbox notes.al status
@@ -2154,6 +2162,7 @@ FROM docker.io/library/debian:stable-slim
 RUN apt-get update && apt-get install -y --no-install-recommends git python3-pytest podman fuse-overlayfs && rm -rf /var/lib/apt/lists/*
 COPY al-engine/ /etc/containers/
 ENV HOME=/tmp/home
+ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}
 RUN mkdir -p /tmp/home && chmod 1777 /tmp/home
 WORKDIR /work
 ```

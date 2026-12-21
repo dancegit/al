@@ -45,6 +45,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /
 RUN echo hi
 """ + "\n".join(f"RUN {_TOOL.AGENT_CLI_INSTALL[kind]}" for kind in ("claude-code", "pi")) + """
 ENV HOME=/tmp/home
+ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}
 RUN mkdir -p /tmp/home && chmod 1777 /tmp/home
 WORKDIR /work
 """
