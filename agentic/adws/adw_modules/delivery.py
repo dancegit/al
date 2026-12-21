@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from . import events, gitsafe, slots
+from .discipline import TOOL_STATE_DIRS
 from .errors import LayerError, StepFailed, StepWaiting
 
 CYCLE_FILE = "agents/cycle.json"
@@ -448,7 +449,7 @@ def _never_commit(layer: Any, state: Any) -> list[str]:
         option = layer.option("environments", option_id)
         if option["kind"] == "worktree":
             files += list(option.get("copyFiles", []))
-    return files
+    return [*files, *TOOL_STATE_DIRS]
 
 
 def _review_step(adw: Mapping[str, Any]) -> dict[str, Any] | None:

@@ -10,7 +10,8 @@ undone (HEAD reset with the changes kept, stray layer entries moved into the run
 directory) and the rest is left for a person. A ref another session moves in its own worktree, or
 creates at a commit another checkout made or that existed before the step, is recorded under `not_judged`, never as a violation.
 Around a step that may commit (the `commit` template, or a command with #:may-commit #t),
-`clean_after_commit` restores what the commit left uncommitted under the layer directory and
+`ignore_tool_state` first gives a top-level tool state directory (`.android/`) its own `*`
+`.gitignore` so it is never staged, and afterwards `clean_after_commit` restores what the commit left uncommitted under the layer directory and
 protected paths, so the worktree equals the commit.
 
 Standard library only. The protected modules are used, never changed: `gitsafe.run` /
@@ -19,6 +20,7 @@ Standard library only. The protected modules are used, never changed: `gitsafe.r
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import shutil
 import subprocess
@@ -33,6 +35,9 @@ from .errors import LayerError, StepFailed
 GIT_TIMEOUT = 120
 _HEX8 = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?![0-9a-fA-F])")
 _PLACEHOLDER = re.compile(r"\{[^}]*\}")
+# The per-user state tools write when their home is the worktree (the JVM's user.home under podman's
+# keep-id: Gradle and the Android plugin write debug.keystore and analytics.settings): never committed.
+TOOL_STATE_DIRS = (".android",)
 
 
 # ---------------------------------------------------------------- what a step is
@@ -439,11 +444,42 @@ def _record(before: Snapshot, after: Snapshot, violations: list[dict[str, str]],
             "restored": restored, "not_restored": not_restored, "not_judged": not_judged}
 
 
+def _write_ignore(directory: int) -> None:
+    """`*` into `.gitignore` under an open directory, never through a symlink."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+    try:
+        fd = os.open(".gitignore", flags, 0o644, dir_fd=directory)
+    except OSError:
+        os.unlink(".gitignore", dir_fd=directory)   # a symlink (or another entry) is replaced, never followed
+        fd = os.open(".gitignore", flags | os.O_EXCL, 0o644, dir_fd=directory)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write("*\n")
+
+
+def ignore_tool_state(work: Path) -> list[str]:
+    """Give each top-level TOOL_STATE_DIRS directory of the worktree its own `*` `.gitignore`, as
+    `.al-proof/` has; returns the names written. The worktree is untrusted: a symlinked directory or
+    `.gitignore` is never followed, and nothing raises."""
+    written: list[str] = []
+    for name in TOOL_STATE_DIRS:
+        with contextlib.suppress(OSError):
+            directory = os.open(Path(work) / name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                _write_ignore(directory)
+            finally:
+                os.close(directory)
+            written.append(name)
+    return written
+
+
 @contextlib.contextmanager
 def watched(layer: Any, state: Any, step: dict[str, Any], env_stack: Any) -> Iterator[None]:
     """Check a `run` step: a step that may commit is cleaned up after; every other one is compared."""
     name = str(step.get("name"))
     if may_commit(layer, str(step.get("command") or "")):
+        from .agents import work_dir
+
+        ignore_tool_state(Path(work_dir(layer, state)))
         yield
         clean_after_commit(layer, state, name, env_stack)
         return

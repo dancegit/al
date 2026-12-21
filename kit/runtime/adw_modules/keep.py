@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from . import artefacts, events, gitsafe
-from .discipline import _porcelain_z, scratch_dir
+from .discipline import TOOL_STATE_DIRS, _porcelain_z, scratch_dir
 from .errors import LayerError, StepFailed
 
 MAX_FILE_BYTES = 1_000_000      # a larger file stays on the branch only, listed as too large
@@ -75,7 +75,7 @@ def _under(path: str, prefix: str) -> bool:
 
 
 def _never_kept(layer: Any, state: Any, adw: dict[str, Any]) -> tuple[list[str], str]:
-    """(copyFiles of the adw's worktree environment, the in-repo layer directory or "")."""
+    """(copyFiles of the adw's worktree environment and TOOL_STATE_DIRS, the in-repo layer directory or "")."""
     never_commit: list[str] = []
     for option_id in adw.get("environment", []):
         option = layer.option("environments", option_id)
@@ -86,7 +86,7 @@ def _never_kept(layer: Any, state: Any, adw: dict[str, Any]) -> tuple[list[str],
         changes_layer = bool(layer.changes_layer(state.adw))
     except (LayerError, AttributeError):
         changes_layer = False
-    return never_commit, (in_repo if in_repo and not changes_layer else "")
+    return [*never_commit, *TOOL_STATE_DIRS], (in_repo if in_repo and not changes_layer else "")
 
 
 def _leftovers(env_stack: Any, state: Any, never_commit: list[str], in_repo: str) -> tuple[list[str], list[str]]:

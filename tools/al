@@ -1823,7 +1823,9 @@ if __name__ == "__main__":
                     lines += self.agent_cli_lines(e["id"], kinds=SANDBOX_CLIS) + self.switch_cli_lines(e["id"])
                 if engine is not None:
                     lines.append("COPY al-engine/ /etc/containers/")
-                lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work", ""]
+                # Under keep-id the JVM's user.home is the worktree; the Android tools' default yields to a value already set.
+                lines += ["ENV HOME=/tmp/home", "ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}",
+                          "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work", ""]
                 self.write("env/Containerfile", "\n".join(lines))
                 if engine is not None:
                     self.write("env/al-engine/containers.conf", engine.CONTAINERS_CONF)
@@ -2027,10 +2029,12 @@ if __name__ == "__main__":
         lines += [f"RUN {s}" for s in e["setup"]]
         agent_lines = (self.agent_cli_lines(e["id"]) + self.switch_cli_lines(e["id"])) if e["agentInside"] else []
         lines += agent_lines
-        lines += ["ENV HOME=/tmp/home", "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work",
+        # Under keep-id the JVM's user.home is the worktree; the Android tools' default yields to a value already set.
+        lines += ["ENV HOME=/tmp/home", "ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}",
+                  "RUN mkdir -p /tmp/home && chmod 1777 /tmp/home", "WORKDIR /work",
                   "ENTRYPOINT []", "CMD []", ""]
         self.write("env/Containerfile", "\n".join(lines))
-        added = (["the run user's home (/tmp/home)"] + (["a headless Chromium"] if e["browser"] else [])
+        added = (["the run user's home (/tmp/home)", "ANDROID_USER_HOME (/tmp/home/.android unless set)"] + (["a headless Chromium"] if e["browser"] else [])
                  + ([f"packages {' '.join(e['packages'])}"] if e["packages"] else [])
                  + ([f"{len(e['setup'])} #:setup line(s)"] if e["setup"] else []) + (["the agent CLI"] if agent_lines else []))
         if publish:

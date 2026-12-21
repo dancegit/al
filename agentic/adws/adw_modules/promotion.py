@@ -62,6 +62,7 @@ from types import SimpleNamespace
 from typing import Any, Iterable, Mapping
 
 from . import affected, delivery, events, gitsafe, ir, reviewvideo, slots, state as state_module, storage
+from .discipline import TOOL_STATE_DIRS
 from .errors import LayerError, StepFailed, StepWaiting
 
 STEPS = ("open", "checks", "review-video", "pack", "request", "approval", "version", "merge", "tag", "deploy",
@@ -1088,7 +1089,7 @@ def _never_commit(run: _Run) -> list[str]:
             option = run.layer.option("environments", option_id)
             if option.get("kind") == "worktree":
                 files += list(option.get("copyFiles", []))
-    return files
+    return [*files, *TOOL_STATE_DIRS]
 
 
 def _commit(run: _Run, message: str) -> str:
