@@ -79,7 +79,7 @@ def test_thin_containerfile(tmp_path):
     thin = (layer / "env/Containerfile").read_text()
     body = [line for line in thin.splitlines() if not line.startswith("#")]
     assert body[0] == "FROM localhost/al-tarn-base:latest"
-    for line in ("USER root", "ENV HOME=/tmp/home", "ENTRYPOINT []", "CMD []"):
+    for line in ("USER root", "ENV HOME=/tmp/home", "ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}", "ENTRYPOINT []", "CMD []"):
         assert line in body
     assert not set(env_fixtures.TARN_CONTAINERFILE.splitlines()) & set(body)
     assert json.loads((layer / "env/source.json").read_text()) == {
@@ -176,6 +176,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends git curl && rm 
 RUN echo one
 """ + _pi_run() + """
 ENV HOME=/tmp/home
+ENV ANDROID_USER_HOME=${ANDROID_USER_HOME:-/tmp/home/.android}
 RUN mkdir -p /tmp/home && chmod 1777 /tmp/home
 WORKDIR /work
 """

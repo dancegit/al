@@ -201,6 +201,19 @@ def test_copy_files_are_never_kept(make_layer, app_repo):
     assert (_kept(layer) / "notes.md").is_file()
 
 
+def test_android_user_state_is_not_kept(make_layer, app_repo):
+    """The Android tools' per-user state (.android/, with a debug signing key) is never kept."""
+    layer = _layer(make_layer)
+    _mock(layer, {"files": {"report.md": REPORT, ".android/debug.keystore": "not a real key\n"}})
+    assert main("pb", layer, ["Report", "--adw-id", ID]) == 0
+    state = _state(layer)
+    tracked = _git(app_repo, "ls-tree", "-r", "--name-only", state["branch"]).stdout.split()
+    assert "report.md" in tracked
+    assert not any(path.startswith(".android/") for path in tracked), tracked
+    assert not (_kept(layer) / ".android").exists()
+    assert (_kept(layer) / "report.md").is_file()
+
+
 def test_symlink_in_worktree_is_not_followed(make_layer, app_repo, monkeypatch):
     layer = _layer(make_layer)
     _mock(layer, {"files": {"notes.md": "notes\n"}})

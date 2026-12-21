@@ -255,6 +255,43 @@ def test_the_commit_step_may_commit(make_layer, app_repo) -> None:
     assert "discipline" not in _record(layer, "commit")
 
 
+def test_the_commit_step_leaves_android_user_state_out(make_layer, app_repo) -> None:
+    """Gradle and the Android plugin write .android/ into the worktree when it is the JVM's user.home:
+    the commit step's `add -A` must not stage the signing key."""
+    steps = [{"name": "build", "kind": "run", "command": "build"}, {"name": "commit", "kind": "run", "command": "commit"}]
+    layer = make_layer(_ir(steps))
+    _script(layer, "build", {"files": {"feature.py": "FEATURE = True\n", ".android/debug.keystore": "not a real key\n"}})
+    _script(layer, "commit", {"commit": True})
+    assert main("demo", layer, ["Add a feature", "--adw-id", ADW_ID, "--keep-worktree"]) == 0
+    worktree = Path(_state(layer)["worktree"])
+    committed = _git(worktree, "show", "--name-only", "--format=", "HEAD").splitlines()
+    assert "feature.py" in committed
+    assert not any(path.startswith(".android/") for path in committed), committed
+    assert _git(worktree, "status", "--short") == ""
+
+
+def test_ignore_tool_state_never_follows_a_symlink(tmp_path) -> None:
+    work, outside = tmp_path / "work", tmp_path / "outside"
+    work.mkdir()
+    outside.mkdir()
+    (work / ".android").symlink_to(outside, target_is_directory=True)
+    assert discipline.ignore_tool_state(work) == []
+    assert not (outside / ".gitignore").exists()
+    # a .gitignore that is a symlink is replaced by a regular file; its target stays as it was
+    (work / ".android").unlink()
+    (work / ".android").mkdir()
+    target = outside / "precious.txt"
+    target.write_text("keep me\n")
+    (work / ".android" / ".gitignore").symlink_to(target)
+    assert discipline.ignore_tool_state(work) == [".android"]
+    ignore = work / ".android" / ".gitignore"
+    assert not ignore.is_symlink() and ignore.read_text() == "*\n"
+    assert target.read_text() == "keep me\n"
+    # and a worktree without the directory gets nothing
+    shutil.rmtree(work / ".android")
+    assert discipline.ignore_tool_state(work) == [] and not (work / ".android").exists()
+
+
 @pytest.fixture
 def in_repo(make_layer, app_repo):
     def factory(steps: list[dict], changes: str = "codebase") -> Path:

@@ -20,7 +20,7 @@ PLAN_FILE: ${plan}
 - Work only inside `${worktree}` (your current directory, branch `${branch}`). Commit on the branch you are on. Never switch branches, push, or touch the main checkout.
 - Read `git status --short` and `git diff` first. The message describes what the diff does, not what the plan hoped for.
 - Stage by path. Stage the files that belong to this change; do not use a blanket add.
-- Never stage: test outputs and artefacts (reports, screenshots, recordings, coverage), build output, caches, editor files, environment files, or anything that looks like a secret. If such a file is untracked and not ignored, leave it and name it in the report.
+- Never stage: test outputs and artefacts (reports, screenshots, recordings, coverage), build output, caches, editor files, environment files, the tools' per-user state such as a top-level `.android/`, or anything that looks like a secret. If such a file is untracked and not ignored, leave it and name it in the report.
 - If the diff touches a protected path, do not stage that path; commit the rest and report the path on a line starting `REQUIRES HUMAN`.
 - Write the message in the Message Format below.
 - One commit. Do not amend, rebase, squash or rewrite existing commits. Do not skip hooks.

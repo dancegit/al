@@ -169,7 +169,9 @@ in
 
   image = {
     packagesFor = collect imageFeature;
-    envFor = merge imageFeature;
+    # The Android tools' per-user state goes in the container's home, never the worktree (under keep-id the
+    # JVM's user.home is the worktree). The toolchain's #:env wins: imageEnv = features.image.envFor names // variables.
+    envFor = names: { ANDROID_USER_HOME = "/tmp/home/.android"; } // merge imageFeature names;
   };
 
   # What the runtime itself needs inside any image: a shell and the usual tools for `bash -c CMD`,
