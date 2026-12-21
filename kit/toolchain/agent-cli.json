@@ -25,21 +25,21 @@
   },
   "codex": {
     "nixpkgs": "codex",
-    "minVersion": "0.50.0",
+    "minVersion": "0.179.0",
     "binary": "codex",
     "env": {},
     "fallback": {
-      "version": "0.169.0",
+      "version": "0.179.0",
       "patchelf": false,
       "systems": {
         "x86_64-linux": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.169.0-linux-x64.tgz",
-          "hash": "sha512-o05NyAOCDygSPRo1yinzxvkRSdmsZyBD9E7mbpmjRanSfM8lypqWtQgEo4XfNkwhuCR2aFu8mlGOsQGFXVbVww==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-x64.tgz",
+          "hash": "sha512-4+3scHuHLyLkwveuIEifTvBeNJq+P66Y1S/e/b6DhJ07egobs0yjfLqDt4eLgrKHqGjjZOZGPC7D6ExlGWBMqA==",
           "path": "package/vendor/x86_64-unknown-linux-musl/bin/codex"
         },
         "aarch64-linux": {
-          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.169.0-linux-arm64.tgz",
-          "hash": "sha512-NZ/DaQUpcQmxmqee7Z9uC1rzw3GhSbooawcaTe1LN5Yk+WlinUKGdTXJgClRT/9ogQEEM9TWxYzvxPfj5G/xFg==",
+          "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-linux-arm64.tgz",
+          "hash": "sha512-lC8ru79BqsM45MgS5GD7oRYKucRp7KrKrSPkk9WMecOZPJ2M9HQc/RAHn7kujvevS5UDQG1d+eBAExAvL9jTzg==",
           "path": "package/vendor/aarch64-unknown-linux-musl/bin/codex"
         }
       }

@@ -211,6 +211,31 @@ def test_pi_npm_pins_agree() -> None:
     assert npm["depsHash"].startswith("sha256-")
 
 
+def test_codex_fallback_reaches_current_models() -> None:
+    """The model service refuses codex CLIs older than 0.179 for current models, so the toolchain's codex
+    pin is at least 0.179.0 and no older nixpkgs codex is preferred over it; each system has a registry
+    URL for that version, a sha512 integrity and the binary's path in the tarball."""
+    data = json.loads((KIT / "toolchain/agent-cli.json").read_text())
+    codex = data["codex"]
+    fallback = codex["fallback"]
+    version = fallback["version"]
+
+    def as_tuple(text: str) -> tuple[int, ...]:
+        return tuple(int(part) for part in text.split("."))
+
+    assert as_tuple(version) >= (0, 179, 0), version
+    assert as_tuple(codex["minVersion"]) >= as_tuple(version), (codex["minVersion"], version)
+    systems = fallback["systems"]
+    assert systems and {"x86_64-linux", "aarch64-linux"} <= set(systems), sorted(systems)
+    for system, pin in systems.items():
+        assert re.fullmatch(r"sha512-[A-Za-z0-9+/]{86}==", pin["hash"]), (system, pin["hash"])
+        path = pin["path"]
+        assert isinstance(path, str) and path.startswith("package/") and path.endswith("/bin/codex"), (system, path)
+        url = pin["url"]
+        assert url.startswith("https://registry.npmjs.org/@openai/codex/-/codex-"), (system, url)
+        assert f"-{version}-" in url, (system, url)
+
+
 def test_the_image_browser_is_the_dev_shm_safe_wrapper() -> None:
     """Nothing in the image execs chromium directly: its only chromium is the wrapper that adds
     --no-sandbox and --disable-dev-shm-usage, and the browser variables point at it."""
