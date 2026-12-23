@@ -349,7 +349,10 @@ def test_two_integrations_run_one_after_the_other(make_layer, app_repo):
         runs = integration_runs(layer)
         states = [state_of(layer, run_id) for run_id in runs]
         done = len(runs) == 2 and all(s["status"] != "running" and s.get("integration", {}).get("result") for s in states)
-        return states if done else None
+        # The result is recorded while the run still holds the lock; integrate.unlock follows it.
+        unlocked = done and all(any(e["type"] == "integrate.unlock" for e in events_of(layer, s["adw_id"]))
+                                for s in states)
+        return states if unlocked else None
 
     states = _wait(ended)
     logs = {s["adw_id"]: (layer / "agents" / s["adw_id"] / "launch.log").read_text() for s in states}
