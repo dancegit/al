@@ -25,7 +25,7 @@ uv run agentic/adws/dispatch.py --source tasklist:<line>                        
 
 ## Models and spending
 
-- Agent `claude-code` (claude-code): `base` = `claude-opus-5-5`, `heavy` = `claude-opus-5-5`.
+- Agent `claude-code` (claude-code): `base` = `claude-opus-5-6`, `heavy` = `claude-opus-5-6`.
 
 Every command and hop runs on a tier (its `#:model-set`); a run step may name its own. For one run,
 without changing `agentic.rkt`:

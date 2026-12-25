@@ -102,7 +102,7 @@
   ;; Up to ten runs at once, and ten agent calls so they do not queue on each other. Checks stay at
   ;; three at a time: they run this repository's test suites, which are the CPU-heavy part.
   (concurrency slots #:max-runs 10 #:max-agents 10 #:max-checks 3)
-  (agent claude-code #:model-base "claude-opus-5-5" #:model-heavy "claude-opus-5-5")
+  (agent claude-code #:model-base "claude-opus-5-6" #:model-heavy "claude-opus-5-6")
   (voice kokoro)
   ;; What the stand-in may do alone in this repository. land and promote stay out on purpose: it proposes
   ;; them and a person decides (a promotion is what moves main). The dashboard may narrow this per machine.
