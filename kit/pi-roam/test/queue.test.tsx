@@ -151,7 +151,14 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 		revision: "rev",
 		run: projectSummary({ layer: "demo", id: "f1b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
 	};
-	const settled: { as: string; by: string; note: string; who: string; keep_scratch?: boolean }[] = [];
+	const settled: {
+		as: string;
+		evidence_kind: string;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}[] = [];
 	page.render(
 		<Decision
 			row={row}
@@ -188,7 +195,14 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 	await page.user.click(page.screen.getByLabelText(/Keep the run's large scratch copies/));
 	await page.user.click(await page.screen.findByRole("button", { name: "Settle as landed by 1234567" }));
 	assert.deepEqual(settled, [
-		{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann", keep_scratch: true },
+		{
+			as: "landed",
+			evidence_kind: "landed",
+			by: "1234567",
+			note: "landed (merge) on main",
+			who: "Ann",
+			keep_scratch: true,
+		},
 	]);
 });
 

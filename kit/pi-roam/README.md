@@ -60,7 +60,7 @@ Write actions are off by default. To enable them, the operator can add any of th
 - **Review** (Editor, people only): covers the decisions in **Needs you** on this dashboard: approve & resume
   or approve & ship, answer a stand-in suggestion, **Settle** a finished run (read-only evidence first; the
   dashboard releases the run's worktree and large scratch copies; the form offers a keep-scratch option and a
-  successful evidence lookup before confirming), **Give to an agent** (a preview plan and
+  successful evidence lookup bound to the run and kind before confirming, rechecked by the server), **Give to an agent** (a preview plan and
   its confirmation nonce; a person approves one item only a person may decide), **Resolve with an agent**,
   approve a waiting integration, approve a proof-plan stop that waits for an approver, and ask the stand-in
   about a failed, died, handed-over or waiting run without a suggestion (it only proposes; nothing changes).
@@ -70,10 +70,11 @@ Write actions are off by default. To enable them, the operator can add any of th
   assign, integrate and approve-stop writes also carry the dashboard's own token or preview nonce. The
   suggestion API has no atomic version check; avoid concurrent decisions. `allow_no_commits` is never sent.
   If details are abbreviated, inspect the full change in the dashboard before deciding. Refresh after an
-  action. Bulk actions are limited to a previewed **Give all** plan and bulk stand-in requests; there is no
-  bulk approval or undo settlement.
-- A settlement made by the stand-in shows **Undo settlement** in the run list after a fresh snapshot check;
-  settlements made by a person or the dashboard do not. The run detail dialog closes on Escape.
+  action. Bulk actions are limited to a previewed **Give all** plan (its run list and plans are revalidated before
+  starting) and bulk stand-in requests; there is no bulk approval.
+- A settlement made by the stand-in shows **Undo settlement** in the run list; the server checks the fresh
+  snapshot, that it is still a stand-in settlement and that the displayed settlement revision matches before
+  writing. Settlements made by a person or the dashboard are not undone here. The run detail dialog closes on Escape.
 - The **Layers** tab shows each layer's counts and controls. With **Review**, a person can set a layer's
   stand-in mode (`off`, `suggest`, `auto`), pause or resume it, and turn **Automatic assign** on or off.
   Each write checks the layer's displayed revision against a fresh snapshot and layer availability/writability.

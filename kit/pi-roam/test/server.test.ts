@@ -642,6 +642,7 @@ describe("the dashboard kind on the server", () => {
 				run: "b1b2c3d4",
 				revision: row.revision,
 				as: "abandoned" as const,
+				evidence_kind: "landed" as const,
 				who: "Ann",
 				note: "duplicate",
 			};
@@ -658,6 +659,13 @@ describe("the dashboard kind on the server", () => {
 				note: "duplicate",
 			});
 
+			fake.replies["/api/settle/evidence"] = () => ({ status: 200, body: {} });
+			await assert.rejects(ref.settle!(args, ctx), /incomplete dashboard response/);
+			delete fake.replies["/api/settle/evidence"];
+			await assert.rejects(
+				ref.settle!({ ...args, evidence_kind: undefined as unknown as "landed" }, ctx),
+				/landed or replaced|Invalid|expected|evidence_kind: missing/i,
+			);
 			await assert.rejects(ref.settle!({ ...args, who: "   " }, ctx), /Missing your name/);
 
 			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, reason: "changed" }] };
@@ -1026,6 +1034,16 @@ describe("the dashboard kind on the server", () => {
 				why: "",
 			});
 
+			const original = fake.assignBulk.flask;
+			fake.assignBulk.flask = { ...original, plans: [] };
+			await assert.rejects(
+				ref.assignBulkStart!(
+					{ layer: "flask", revision: preview.revision, confirm: "n-bulk", runs: preview.runs },
+					ctx,
+				),
+				/plans changed/,
+			);
+			fake.assignBulk.flask = original;
 			const started = await ref.assignBulkStart!(
 				{ layer: "flask", revision: preview.revision, confirm: "n-bulk", runs: preview.runs },
 				ctx,
@@ -1047,7 +1065,7 @@ describe("the dashboard kind on the server", () => {
 			});
 			await assert.rejects(
 				ref.assignBulkStart!({ layer: "flask", revision: "stale", confirm: "n-bulk", runs: preview.runs }, ctx),
-				/Needs you runs changed/,
+				/plans changed/,
 			);
 
 			const asked = await ref.askStandinBulk!({ layer: "flask" }, ctx);
@@ -1091,7 +1109,14 @@ describe("the dashboard kind on the server", () => {
 					},
 				],
 			};
-			const undone = await ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx);
+			const listed = await ref.runs!({ bucket: "settled" }, ctx);
+			const revision = listed.runs[0].settlement_revision;
+			assert.match(revision, /^[0-9a-f]{64}$/);
+			await assert.rejects(
+				ref.undoSettle!({ layer: "flask", run: "b1b2c3d4", revision: "stale" }, ctx),
+				/settlement changed/,
+			);
+			const undone = await ref.undoSettle!({ layer: "flask", run: "b1b2c3d4", revision }, ctx);
 			assert.equal(undone.status, "undone");
 			assert.deepEqual(fake.last("/api/settle", "POST")?.body, {
 				layer: "flask",
@@ -1110,9 +1135,13 @@ describe("the dashboard kind on the server", () => {
 					},
 				],
 			};
-			await assert.rejects(ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx), /Only a stand-in settlement/);
+			const other = (await ref.runs!({ bucket: "settled" }, ctx)).runs[0].settlement_revision;
+			await assert.rejects(
+				ref.undoSettle!({ layer: "flask", run: "b1b2c3d4", revision: other }, ctx),
+				/Only a stand-in settlement/,
+			);
 			fake.snapshot = snapshotFixture();
-			await assert.rejects(ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx), /not settled/);
+			await assert.rejects(ref.undoSettle!({ layer: "flask", run: "b1b2c3d4", revision }, ctx), /not settled/);
 			assert.equal(fake.requests.filter((entry) => entry.path === "/api/settle").length, 1);
 		});
 	});

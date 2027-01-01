@@ -198,6 +198,7 @@ export function projectSummary(raw: Raw): Static<typeof RunSummary> {
 		pr_url: text(pr.url),
 		settlement: hasSettlement ? text(rawObject(raw.settlement).as) : null,
 		settlement_via: hasSettlement ? text(rawObject(raw.settlement).via) : "",
+		settlement_revision: "",
 		approval: projectApproval(raw.approval),
 		suggestion: projectSuggestion(rawObject(raw.suggestion)),
 	};

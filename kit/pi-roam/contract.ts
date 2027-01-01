@@ -162,6 +162,7 @@ export const RunSummary = obj({
 	pr_url: str(),
 	settlement: MaybeStr,
 	settlement_via: str(),
+	settlement_revision: str(),
 	approval: union([RunApproval, nul()]),
 	suggestion: union([
 		obj({
@@ -524,6 +525,7 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				run: RunId,
 				revision: str(),
 				as: SettleAs,
+				evidence_kind: SettleEvidenceKind,
 				by: opt(str({ max: 300 })),
 				note: opt(Note),
 				who: Who,
@@ -552,7 +554,7 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 		/** Turns a layer's Automatic assign switch on or off (`POST /api/assign {action: "auto"}`). */
 		assignAuto: method(obj({ layer: LayerKey, revision: str(), on: bool() }), AssignAutoOut),
 		/** Takes back a stand-in's settlement (`POST /api/settle {undo: true}`). */
-		undoSettle: method(obj({ layer: LayerKey, run: RunId }), UndoSettleOut),
+		undoSettle: method(obj({ layer: LayerKey, run: RunId, revision: str() }), UndoSettleOut),
 		/** What giving a run to an agent would do (`GET /api/assign/preview`). */
 		assignPreview: method(obj({ layer: LayerKey, run: RunId }), AssignPreviewOut),
 		/** Starts the assign plan a preview showed (`POST /api/assign {action: "start"}`). */

@@ -123,8 +123,14 @@ function layersView(snapshot: Raw, cfg: Settings) {
 	};
 }
 
-/** The revision of the Needs you runs a bulk preview showed for a layer. */
-function bulkRevision(layerKey: string, snapshot: Raw, runs: string[], url: string): string {
+/** The revision of the Needs you runs and plan a bulk preview showed for a layer. */
+function bulkRevision(
+	layerKey: string,
+	snapshot: Raw,
+	runs: string[],
+	url: string,
+	preview: { plans: readonly unknown[]; startable: number; start: { enabled: boolean; why: string } },
+): string {
 	const rows = new Map(
 		rawArray(snapshot.runs)
 			.map(rawObject)
@@ -136,8 +142,52 @@ function bulkRevision(layerKey: string, snapshot: Raw, runs: string[], url: stri
 		return row ? [id, reviewRow(row, url).revision] : [id, ""];
 	});
 	return createHash("sha256")
-		.update(JSON.stringify([url, layerKey, parts]))
+		.update(JSON.stringify([url, layerKey, parts, preview.plans, preview.startable, preview.start]))
 		.digest("hex");
+}
+
+/** The revision of one run's displayed settlement record. */
+function settlementRevision(layer: string, run: string, settlement: Raw, url: string): string {
+	return createHash("sha256")
+		.update(JSON.stringify([url, layer, run, settlement]))
+		.digest("hex");
+}
+
+/** The runs of a snapshot, each settled run attached to the revision of the settlement the dashboard shows. */
+function runsView(
+	snapshot: Raw,
+	filter: Parameters<typeof projectRuns>[1],
+	cfg: Settings,
+): ReturnType<typeof projectRuns> {
+	const out = projectRuns(snapshot, filter);
+	const raw = new Map(
+		rawArray(snapshot.runs)
+			.map(rawObject)
+			.map((row) => [`${text(row.layer)}/${text(row.id)}`, row]),
+	);
+	return {
+		runs: out.runs.map((run) => {
+			const settlement = rawObject(raw.get(`${run.layer}/${run.id}`)?.settlement);
+			return {
+				...run,
+				settlement_revision:
+					run.settlement === null ? "" : settlementRevision(run.layer, run.id, settlement, cfg.url),
+			};
+		}),
+	};
+}
+
+/** A validated settlement evidence view, bound to the run and kind that were asked for. */
+function evidenceResult(raw: Raw, layer: string, run: string, kind: string) {
+	if (
+		text(raw.layer) !== layer ||
+		text(raw.run) !== run ||
+		text(raw.kind) !== kind ||
+		typeof raw.found !== "boolean" ||
+		!Array.isArray(raw.evidence)
+	)
+		throw new Error("al layers: incomplete dashboard response; check the evidence before retrying");
+	return projectSettleEvidence(raw);
 }
 
 /** A fresh snapshot layer whose setting controls still match the revision a person saw. */
@@ -219,7 +269,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 				}
 				return {
 					layers: (_, ctx) => call(ctx, async (client, cfg) => layersView(await client.snapshot(), cfg)),
-					runs: (args, ctx) => call(ctx, async (client) => projectRuns(await client.snapshot(), args)),
+					runs: (args, ctx) => call(ctx, async (client, cfg) => runsView(await client.snapshot(), args, cfg)),
 					run: (args, ctx) =>
 						call(ctx, async (client) => projectRunDetail(await client.run(args.layer, args.run))),
 					start: (args, ctx) =>
@@ -318,11 +368,24 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 					evidence: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
 							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
-							return projectSettleEvidence(await client.settleEvidence(args.layer, args.run, args.kind));
+							return evidenceResult(
+								rawObject(await client.settleEvidence(args.layer, args.run, args.kind)),
+								args.layer,
+								args.run,
+								args.kind,
+							);
 						}),
 					settle: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
 							await current(client, cfg, args);
+							if (args.evidence_kind !== "landed" && args.evidence_kind !== "replaced")
+								throw invalid("args", "Check landed or replaced evidence before settling");
+							evidenceResult(
+								rawObject(await client.settleEvidence(args.layer, args.run, args.evidence_kind)),
+								args.layer,
+								args.run,
+								args.evidence_kind,
+							);
 							const who = args.who.trim();
 							if (!who) throw invalid("args", "Missing your name");
 							const body: Raw = {
@@ -428,6 +491,8 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							if (Object.keys(settlement).length === 0) throw invalid("args", "This run is not settled");
 							if (text(settlement.via) !== "stand-in")
 								throw invalid("args", "Only a stand-in settlement can be undone here");
+							if (settlementRevision(args.layer, args.run, settlement, cfg.url) !== args.revision)
+								throw invalid("args", "The settlement changed. Refresh and review it again.");
 							return projectUndoSettle(await client.undoSettle(args.layer, args.run));
 						}),
 					assignBulkPreview: (args, ctx) =>
@@ -441,7 +506,10 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							if (rawObject(layer.assign_auto).available !== true)
 								throw invalid("args", "Giving runs to an agent is not generated for this layer");
 							const preview = projectAssignBulkPreview(await client.assignBulkPreview(args.layer));
-							return { ...preview, revision: bulkRevision(args.layer, snapshot, preview.runs, cfg.url) };
+							return {
+								...preview,
+								revision: bulkRevision(args.layer, snapshot, preview.runs, cfg.url, preview),
+							};
 						}),
 					assignBulkStart: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
@@ -455,8 +523,11 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 								throw invalid("args", "Giving runs to an agent is not generated for this layer");
 							if (args.runs.length === 0 || args.runs.length > 200)
 								throw invalid("args", "A bulk start names 1 to 200 runs from the preview");
-							if (bulkRevision(args.layer, snapshot, args.runs, cfg.url) !== args.revision)
+							const fresh = projectAssignBulkPreview(await client.assignBulkPreview(args.layer));
+							if (JSON.stringify(fresh.runs) !== JSON.stringify(args.runs))
 								throw invalid("args", "The layer's Needs you runs changed. Refresh and preview again.");
+							if (bulkRevision(args.layer, snapshot, fresh.runs, cfg.url, fresh) !== args.revision)
+								throw invalid("args", "The layer's plans changed. Refresh and preview again.");
 							return projectAssignBulkStart(
 								await client.assign({
 									layer: args.layer,

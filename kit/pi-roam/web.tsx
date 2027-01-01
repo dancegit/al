@@ -51,6 +51,7 @@ type BulkAssignPlan = Static<typeof AssignBulkPreviewOut>;
 type IntegratePlan = Static<typeof IntegratePreviewOut>;
 type Detail = Static<typeof RunDetail>;
 type SettleKind = Static<typeof SettleAs>;
+type EvidenceKind = "landed" | "replaced";
 
 const ANSWERS = ["go", "alter", "reject", "explain"] as const;
 const ANSWER_LABEL: Record<(typeof ANSWERS)[number], string> = {
@@ -77,7 +78,14 @@ const ASK_STATUSES = ["failed", "died", "handed-over", "waiting"];
 export type DecisionActions = {
 	restart?: () => Promise<boolean>;
 	evidence?: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
-	settle?: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	settle?: (input: {
+		as: SettleKind;
+		evidence_kind: EvidenceKind;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}) => Promise<boolean>;
 	assignPreview?: () => Promise<AssignPlan>;
 	assignStart?: (input: { confirm: string; note: string; override: boolean }) => Promise<boolean>;
 	assignApprove?: (input: { confirm: string; item: string; who: string }) => Promise<AssignPlan>;
@@ -281,7 +289,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			const undo = review?.undoSettle;
 			if (!undo || !read) return;
 			setMessage("");
-			const res = await undo({ layer: run.layer, run: run.id }, ctx);
+			const res = await undo({ layer: run.layer, run: run.id, revision: run.settlement_revision }, ctx);
 			setMessage(`${run.layer} / ${run.id}: settlement ${res.status}`);
 			const rows = await read.runs({ limit: 60 }, ctx);
 			setRuns(rows.runs);
@@ -362,6 +370,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 		(row: Row) =>
 		async (input: {
 			as: SettleKind;
+			evidence_kind: EvidenceKind;
 			by: string;
 			note: string;
 			who: string;
@@ -378,6 +387,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 						run: row.run.id,
 						revision: row.revision,
 						as: input.as,
+						evidence_kind: input.evidence_kind,
 						who: input.who,
 						note: input.note,
 						...(by === "" ? {} : { by }),
@@ -645,7 +655,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			<ErrorLine text={action.error} />
 			{message !== "" && <output className={styles.message}>{message}</output>}
 
-			{tab === "needs" && review && layers && (
+			{tab === "needs" && reviewEnabled && layers && (
 				<div className={styles.bar} data-al-bulk="">
 					{layers
 						.filter((layer) => layer.needs_you > 0 && layer.assign_available)
@@ -698,7 +708,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			{tab === "layers" && (
 				<LayersPanel
 					layers={layers}
-					review={Boolean(review)}
+					review={reviewEnabled}
 					pending={action.pending}
 					onMode={(layer, mode) => void setStandinModeFor(layer, mode)}
 					onPause={(layer, paused) => void setStandinPauseFor(layer, paused)}
@@ -718,7 +728,9 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 								run={run}
 								onDetail={() => setDetail({ layer: run.layer, id: run.id })}
 								onUndo={
-									review?.undoSettle && run.settlement_via === "stand-in" ? () => void undoFor(run) : undefined
+									reviewEnabled && run.settlement_via === "stand-in" && run.settlement_revision !== ""
+										? () => void undoFor(run)
+										: undefined
 								}
 							/>
 						))
@@ -1339,9 +1351,10 @@ function SettlePanel({
 	onDone,
 }: {
 	run: Run;
-	evidence: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
+	evidence: (kind: EvidenceKind) => Promise<Evidence | undefined>;
 	settle: (input: {
 		as: SettleKind;
+		evidence_kind: EvidenceKind;
 		by: string;
 		note: string;
 		who: string;
@@ -1353,18 +1366,24 @@ function SettlePanel({
 }) {
 	const uid = useId();
 	const [found, setFound] = useState<Evidence>();
+	const [evidenceKind, setEvidenceKind] = useState<EvidenceKind>();
 	const [as, setAs] = useState<SettleKind>("abandoned");
 	const [by, setBy] = useState("");
 	const [note, setNote] = useState("");
 	const [who, setWho] = useState(defaultWho);
 	const [keepScratch, setKeepScratch] = useState(false);
 	const [working, setWorking] = useState(false);
-	const check = async (kind: "landed" | "replaced") => {
+	const check = async (kind: EvidenceKind) => {
 		setWorking(true);
 		try {
 			const result = await evidence(kind);
-			if (!result) return;
+			if (!result || result.layer !== run.layer || result.run !== run.id || result.kind !== kind) {
+				setFound(undefined);
+				setEvidenceKind(undefined);
+				return;
+			}
 			setFound(result);
+			setEvidenceKind(kind);
 			if (result.no_commits) {
 				setAs("abandoned");
 			} else if (result.found) {
@@ -1377,11 +1396,12 @@ function SettlePanel({
 		}
 	};
 	const submit = async () => {
-		if (who.trim() === "") return;
+		if (who.trim() === "" || evidenceKind === undefined) return;
 		setWorking(true);
 		try {
 			const ok = await settle({
 				as,
+				evidence_kind: evidenceKind,
 				by,
 				note,
 				who: who.trim(),
@@ -1486,7 +1506,7 @@ function SettlePanel({
 				<Button
 					hierarchy="primary"
 					semantic="positive"
-					disabled={locked || who.trim() === "" || byRequired || found === undefined}
+					disabled={locked || who.trim() === "" || byRequired || found === undefined || evidenceKind === undefined}
 					onClick={() => void submit()}
 				>
 					{settleLabel}
@@ -1517,12 +1537,17 @@ export function BulkAssignPanel({
 	const [problem, setProblem] = useState("");
 	const [working, setWorking] = useState(false);
 	const started = useRef(false);
-	useEffect(() => {
-		if (started.current) return;
-		started.current = true;
+	const load = () => {
+		setProblem("");
 		preview()
 			.then((next) => setPlan(next))
 			.catch((error) => setProblem(errorText(error)));
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: load once per layer on open
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		load();
 	}, [preview]);
 	const locked = working || busy;
 	const go = async () => {
@@ -1545,6 +1570,16 @@ export function BulkAssignPanel({
 				) : (
 					<Text className={styles.muted}>Loading the plans…</Text>
 				)}
+				<Stack direction="row" gap="xSmall" wrap="wrap">
+					{problem !== "" && (
+						<Button hierarchy="secondary" density="compact" onClick={load}>
+							Retry
+						</Button>
+					)}
+					<Button hierarchy="tertiary" density="compact" onClick={onDone}>
+						Close
+					</Button>
+				</Stack>
 			</div>
 		);
 	}
