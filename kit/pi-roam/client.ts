@@ -225,6 +225,11 @@ export class DashboardClient {
 		return this.#request("GET", `/api/assign/preview?${query}`);
 	}
 
+	/** `GET /api/assign/bulk?layer=K`: every Needs you run of a layer and the bulk assign plan. */
+	assignBulkPreview(layer: string): Promise<JsonObject> {
+		return this.#request("GET", `/api/assign/bulk?layer=${encodeURIComponent(layer)}`);
+	}
+
 	/** `POST /api/assign`: gives a run to an agent, approves one decision of its plan, or switches Automatic. */
 	assign(body: JsonObject): Promise<JsonObject> {
 		return this.#request("POST", "/api/assign", body);

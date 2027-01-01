@@ -8,6 +8,8 @@ import type {
 	ApprovalShip,
 	ApproveOut,
 	AssignAutoOut,
+	AssignBulkPreviewOut,
+	AssignBulkStartOut,
 	AssignPreviewOut,
 	AssignStartOut,
 	IntegratePreviewOut,
@@ -468,6 +470,49 @@ export function projectAssignPreview(raw: Raw): Static<typeof AssignPreviewOut> 
 		start: { enabled: start.enabled === true, why: text(start.why) },
 		tiers: strings(raw.tiers),
 		nonce: text(raw.nonce),
+	};
+}
+
+/** `GET /api/assign/bulk` as the `assignBulkPreview` method answers (the server adds `revision`). */
+export function projectAssignBulkPreview(raw: Raw): Static<typeof AssignBulkPreviewOut> {
+	const start = rawObject(raw.start);
+	return {
+		layer: text(raw.layer),
+		plans: rawArray(raw.plans).map((entry) => {
+			const item = rawObject(entry);
+			return {
+				run: text(item.run),
+				title: text(item.title),
+				kind: text(item.kind),
+				summary: text(item.summary),
+				skip: text(item.skip),
+				why: text(item.why),
+			};
+		}),
+		startable: intOf(raw.startable),
+		start: { enabled: start.enabled === true, why: text(start.why) },
+		runs: strings(raw.runs),
+		nonce: text(raw.nonce),
+		revision: "",
+	};
+}
+
+/** `POST /api/assign {action: "bulk"}` as the `assignBulkStart` method answers. */
+export function projectAssignBulkStart(raw: Raw): Static<typeof AssignBulkStartOut> {
+	return {
+		status: text(raw.status),
+		results: rawArray(raw.results).map((entry) => {
+			const item = rawObject(entry);
+			return {
+				run: text(item.run),
+				kind: text(item.kind),
+				status: text(item.status),
+				run_id: text(item.run_id),
+				why: text(item.why),
+				url: text(item.url),
+			};
+		}),
+		started: intOf(raw.started),
 	};
 }
 

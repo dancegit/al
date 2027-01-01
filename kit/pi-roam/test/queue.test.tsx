@@ -5,6 +5,7 @@ import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { fireEvent } from "@testing-library/dom";
 import { DashboardKind, DashboardView, type LayerSummary, type QueueOut } from "../contract.ts";
 import {
+	projectAssignBulkPreview,
 	projectAssignPreview,
 	projectIntegratePreview,
 	projectLayer,
@@ -12,7 +13,7 @@ import {
 	projectSettleEvidence,
 	projectSummary,
 } from "../project.ts";
-import { Decision, LayersPanel, RunDetailDialog } from "../web.tsx";
+import { BulkAssignPanel, Decision, LayersPanel, RunDetailDialog } from "../web.tsx";
 
 type Row = Static<typeof QueueOut>["runs"][number];
 type Layer = Static<typeof LayerSummary>;
@@ -189,6 +190,47 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 	assert.deepEqual(settled, [
 		{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann", keep_scratch: true },
 	]);
+});
+
+it("previews a bulk assign and starts it with the previewed nonce, runs and revision", async () => {
+	const page = await componentPage();
+	const sent: { revision: string; confirm: string; runs: string[] }[] = [];
+	page.render(
+		<BulkAssignPanel
+			layer="demo"
+			busy={false}
+			preview={async () => ({
+				...projectAssignBulkPreview({
+					layer: "demo",
+					plans: [
+						{ run: "b1b2c3d4", title: "Fix it", kind: "resume", summary: "resume from tests", skip: "", why: "" },
+						{
+							run: "c1b2c3d4",
+							title: "Settle it",
+							kind: "person",
+							summary: "a person decides",
+							skip: "person",
+							why: "settle",
+						},
+					],
+					startable: 1,
+					start: { enabled: true, why: "" },
+					runs: ["b1b2c3d4", "c1b2c3d4"],
+					nonce: "n-bulk",
+				}),
+				revision: "rev-bulk",
+			})}
+			start={async (input) => {
+				sent.push(input);
+				return true;
+			}}
+			onDone={() => {}}
+		/>,
+	);
+	await page.screen.findByText(/1 startable/);
+	await page.screen.findByText(/skipped: person — settle/);
+	await page.user.click(await page.screen.findByRole("button", { name: "Give 1 run to agents" }));
+	assert.deepEqual(sent, [{ revision: "rev-bulk", confirm: "n-bulk", runs: ["b1b2c3d4", "c1b2c3d4"] }]);
 });
 
 it("gives a run to an agent only with its plan, an override when limited and a confirmation", async () => {

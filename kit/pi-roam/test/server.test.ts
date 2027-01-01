@@ -289,6 +289,9 @@ describe("the dashboard kind on the server", () => {
 			assert.equal(ref.standinMode, undefined);
 			assert.equal(ref.standinPause, undefined);
 			assert.equal(ref.assignAuto, undefined);
+			assert.equal(ref.assignBulkPreview, undefined);
+			assert.equal(ref.assignBulkStart, undefined);
+			assert.equal(ref.askStandinBulk, undefined);
 
 			const listed = await ref.layers!({}, ctx);
 			const { revision, ...layer } = listed.layers[0];
@@ -982,6 +985,92 @@ describe("the dashboard kind on the server", () => {
 			assert.equal(fake.requests.filter((entry) => entry.path === "/api/decider").length, 2);
 			assert.equal(
 				fake.requests.filter((entry) => entry.path === "/api/assign" && entry.body?.action === "auto").length,
+				1,
+			);
+		});
+	});
+
+	it("previews and starts a bulk assign on the previewed runs, and bulk-asks the stand-in", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			fake.assignBulk.flask = {
+				layer: "flask",
+				plans: [
+					{ run: "b1b2c3d4", title: "Fix the parser", kind: "resume", summary: "resume it", skip: "", why: "" },
+					{
+						run: "c1b2c3d4",
+						title: "Ship it",
+						kind: "person",
+						summary: "settle it",
+						skip: "person",
+						why: "a person",
+					},
+				],
+				startable: 1,
+				start: { enabled: true, why: "" },
+				runs: ["b1b2c3d4", "c1b2c3d4"],
+				nonce: "n-bulk",
+			};
+			const preview = await ref.assignBulkPreview!({ layer: "flask" }, ctx);
+			assert.equal(preview.nonce, "n-bulk");
+			assert.equal(preview.startable, 1);
+			assert.match(preview.revision, /^[0-9a-f]{64}$/);
+			assert.deepEqual(preview.runs, ["b1b2c3d4", "c1b2c3d4"]);
+			assert.deepEqual(preview.plans[0], {
+				run: "b1b2c3d4",
+				title: "Fix the parser",
+				kind: "resume",
+				summary: "resume it",
+				skip: "",
+				why: "",
+			});
+
+			const started = await ref.assignBulkStart!(
+				{ layer: "flask", revision: preview.revision, confirm: "n-bulk", runs: preview.runs },
+				ctx,
+			);
+			assert.equal(started.started, 1);
+			assert.deepEqual(started.results[0], {
+				run: "b1b2c3d4",
+				kind: "resume",
+				status: "started",
+				run_id: "bbbbbbbb",
+				why: "",
+				url: "#/run/flask/bbbbbbbb",
+			});
+			assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+				layer: "flask",
+				action: "bulk",
+				confirm: "n-bulk",
+				runs: ["b1b2c3d4", "c1b2c3d4"],
+			});
+			await assert.rejects(
+				ref.assignBulkStart!({ layer: "flask", revision: "stale", confirm: "n-bulk", runs: preview.runs }, ctx),
+				/Needs you runs changed/,
+			);
+
+			const asked = await ref.askStandinBulk!({ layer: "flask" }, ctx);
+			assert.equal(asked.queued, 1);
+			assert.deepEqual(fake.last("/api/standin", "POST")?.body, {
+				layer: "flask",
+				runs: ["b1b2c3d4", "c1b2c3d4"],
+			});
+			const base = snapshotFixture();
+			const rawLayer = (base.layers as Record<string, unknown>[])[0];
+			fake.snapshot = {
+				...base,
+				layers: [
+					{
+						...rawLayer,
+						assign_auto: { available: false, writable: false, on: false, loop: "off", why: "not generated" },
+						standin: { available: false, writable: false, why: "not generated" },
+					},
+				],
+			};
+			await assert.rejects(ref.assignBulkPreview!({ layer: "flask" }, ctx), /not generated for this layer/);
+			await assert.rejects(ref.askStandinBulk!({ layer: "flask" }, ctx), /not available.*not generated/);
+			assert.equal(
+				fake.requests.filter((entry) => entry.path === "/api/assign" && entry.body?.action === "bulk").length,
 				1,
 			);
 		});

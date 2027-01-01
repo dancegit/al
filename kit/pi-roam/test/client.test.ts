@@ -99,6 +99,24 @@ describe("the dashboard client", () => {
 		await client.assign({ layer: "flask", run: "b1b2c3d4", action: "start", confirm: "n-1" });
 		assert.equal(fake.last("/api/assign", "POST")?.body?.confirm, "n-1");
 
+		fake.assignBulk.flask = {
+			layer: "flask",
+			plans: [],
+			startable: 0,
+			start: { enabled: true, why: "" },
+			runs: [],
+		};
+		const bulk = await client.assignBulkPreview("flask");
+		assert.equal(bulk.layer, "flask");
+		assert.deepEqual(fake.last("/api/assign/bulk")?.query, { layer: "flask" });
+		await client.assign({ layer: "flask", action: "bulk", confirm: "n-bulk", runs: ["b1b2c3d4"] });
+		assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+			layer: "flask",
+			action: "bulk",
+			confirm: "n-bulk",
+			runs: ["b1b2c3d4"],
+		});
+
 		fake.integratePreview["flask/c1b2c3d4"] = { eligible: true, nonce: "i-1" };
 		const preview = await client.integratePreview("flask", "c1b2c3d4");
 		assert.equal(preview.eligible, true);

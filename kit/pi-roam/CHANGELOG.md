@@ -13,3 +13,5 @@
   zero-queued requests honestly, and validate endpoint-specific POST answers.
 - Layers tab with per-layer counts, stand-in mode/pause controls (review tick, revision-bound) and the Automatic
   assign switch; the layer projection includes stand-in loop and Automatic assign state.
+- Bulk Give all to agents with per-run plans, a single preview nonce and revision-bound run list; ask the stand-in
+  about all eligible runs of a layer.

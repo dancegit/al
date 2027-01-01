@@ -362,6 +362,44 @@ export const AssignPreviewOut = obj({
 /** What `POST /api/standin {layer, run}` answers: the suggestion was queued. */
 export const StandinAskOut = obj({ queued: int() });
 
+/** One run's plan in a bulk Give all to agents preview. */
+export const AssignBulkPlan = obj({
+	run: str(),
+	title: str(),
+	kind: str(),
+	summary: str(),
+	skip: str(),
+	why: str(),
+});
+
+/** What `GET /api/assign/bulk` answers plus the revision it was previewed at. */
+export const AssignBulkPreviewOut = obj({
+	layer: str(),
+	plans: arr(AssignBulkPlan),
+	startable: int(),
+	start: StartState,
+	runs: arr(str()),
+	nonce: str(),
+	revision: str(),
+});
+
+/** One run's outcome of a bulk Give all to agents start. */
+export const AssignBulkResult = obj({
+	run: str(),
+	kind: str(),
+	status: str(),
+	run_id: str(),
+	why: str(),
+	url: str(),
+});
+
+/** What `POST /api/assign {action: "bulk"}` answers. */
+export const AssignBulkStartOut = obj({
+	status: str(),
+	results: arr(AssignBulkResult),
+	started: int(),
+});
+
 /** A stand-in mode a layer's local setting allows. */
 export const StandinMode = oneOf("off", "suggest", "auto");
 export type StandinMode = "off" | "suggest" | "auto";
@@ -489,6 +527,20 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 			}),
 			SettleOut,
 		),
+		/** Every Needs you run of a layer and the plan of giving them all to agents (`GET /api/assign/bulk`). */
+		assignBulkPreview: method(obj({ layer: LayerKey }), AssignBulkPreviewOut),
+		/** Starts the bulk plan a preview showed (`POST /api/assign {action: "bulk"}`), on its revision. */
+		assignBulkStart: method(
+			obj({
+				layer: LayerKey,
+				revision: str(),
+				confirm: str({ min: 1, max: 200 }),
+				runs: arr(str()),
+			}),
+			AssignBulkStartOut,
+		),
+		/** Asks the stand-in about every eligible Needs you run of a layer (`POST /api/standin {runs}`). */
+		askStandinBulk: method(obj({ layer: LayerKey }), StandinAskOut),
 		/** Sets a layer's stand-in mode (`POST /api/decider`), only on the layer revision shown. */
 		standinMode: method(obj({ layer: LayerKey, revision: str(), mode: StandinMode }), StandinControlOut),
 		/** Pauses or resumes a layer's stand-in (`POST /api/decider`), only on the layer revision shown. */
@@ -563,6 +615,9 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				"standinMode",
 				"standinPause",
 				"assignAuto",
+				"assignBulkPreview",
+				"assignBulkStart",
+				"askStandinBulk",
 				"assignPreview",
 				"assignStart",
 				"assignApprove",

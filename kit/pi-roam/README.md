@@ -70,7 +70,8 @@ Write actions are off by default. To enable them, the operator can add any of th
   assign, integrate and approve-stop writes also carry the dashboard's own token or preview nonce. The
   suggestion API has no atomic version check; avoid concurrent decisions. `allow_no_commits` is never sent.
   If details are abbreviated, inspect the full change in the dashboard before deciding. Refresh after an
-  action. No bulk approval, bulk assign or undo settlement.
+  action. Bulk actions are limited to a previewed **Give all** plan and bulk stand-in requests; there is no
+  bulk approval or undo settlement.
 - The **Layers** tab shows each layer's counts and controls. With **Review**, a person can set a layer's
   stand-in mode (`off`, `suggest`, `auto`), pause or resume it, and turn **Automatic assign** on or off.
   Each write checks the layer's displayed revision against a fresh snapshot and layer availability/writability.

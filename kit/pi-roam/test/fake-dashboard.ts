@@ -47,6 +47,8 @@ export class FakeDashboard {
 	runDetail: Record<string, Record<string, unknown>> = {};
 	/** `GET /api/assign/preview?layer=K&run=ID`'s answers by `K/ID`. */
 	assignPreview: Record<string, Record<string, unknown>> = {};
+	/** `GET /api/assign/bulk?layer=K`'s answers by layer key. */
+	assignBulk: Record<string, Record<string, unknown>> = {};
 	/** `GET /api/integrate/preview?layer=K&run=ID`'s answers by `K/ID`. */
 	integratePreview: Record<string, Record<string, unknown>> = {};
 	/** `GET /api/settle/evidence?layer=K&run=ID&kind=X`'s answers by `K/ID/kind`. */
@@ -173,6 +175,19 @@ export class FakeDashboard {
 				return answer === undefined
 					? { status: 404, body: { error: "no such run" } }
 					: { status: 200, body: answer };
+			}
+			if (request.path === "/api/assign/bulk") {
+				const layer = request.query.layer ?? "";
+				return {
+					status: 200,
+					body: this.assignBulk[layer] ?? {
+						layer,
+						plans: [],
+						startable: 0,
+						start: { enabled: true, why: "" },
+						runs: [],
+					},
+				};
 			}
 			if (request.path === "/api/assign/preview") {
 				const key = `${request.query.layer ?? ""}/${request.query.run ?? ""}`;
@@ -302,6 +317,25 @@ export class FakeDashboard {
 					return answer === undefined
 						? { status: 404, body: { error: "no such run" } }
 						: { status: 200, body: answer };
+				}
+				if (body.action === "bulk") {
+					return {
+						status: 202,
+						body: {
+							status: "started",
+							results: [
+								{
+									run: "b1b2c3d4",
+									kind: "resume",
+									status: "started",
+									run_id: "bbbbbbbb",
+									why: "",
+									url: "#/run/flask/bbbbbbbb",
+								},
+							],
+							started: 1,
+						},
+					};
 				}
 				if (body.action === "auto") {
 					return {

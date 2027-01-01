@@ -6,7 +6,7 @@ import { Button, Card, Heading, InlineCode, Input, Stack, Text, TextArea } from 
 import { type Context, defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction, useMe } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
-import type { AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
+import type { AssignBulkPreviewOut, AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
 import {
 	DashboardKind,
 	DashboardView,
@@ -47,6 +47,7 @@ type Tool = "restart" | "settle" | "assign" | "integrate" | "approveIntegrate";
 
 type Evidence = Static<typeof SettleEvidenceOut>;
 type AssignPlan = Static<typeof AssignPreviewOut>;
+type BulkAssignPlan = Static<typeof AssignBulkPreviewOut>;
 type IntegratePlan = Static<typeof IntegratePreviewOut>;
 type Detail = Static<typeof RunDetail>;
 type SettleKind = Static<typeof SettleAs>;
@@ -120,6 +121,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 	const [layers, setLayers] = useState<Layer[]>();
 	const [message, setMessage] = useState("");
 	const [detail, setDetail] = useState<{ layer: string; id: string; revision?: string }>();
+	const [bulkLayer, setBulkLayer] = useState<string>();
 	const started = useRef(false);
 
 	const refreshNeeds = async (ctx: Context) => {
@@ -225,6 +227,54 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			const r = await read.layers({}, ctx);
 			setLayers(r.layers);
 		});
+
+	const askStandinBulkFor = (layer: string) =>
+		action.run(async (ctx) => {
+			const ask = review?.askStandinBulk;
+			if (!ask) return;
+			setMessage("");
+			const res = await ask({ layer }, ctx);
+			setMessage(
+				res.queued > 0
+					? `Stand-in asked about ${layer}: ${res.queued} queued`
+					: `Nothing new was queued for ${layer}; the runs may already be waiting for the stand-in`,
+			);
+			await refreshNeeds(ctx);
+		});
+
+	const bulkPreviewFor = (layer: string) => async (): Promise<BulkAssignPlan> => {
+		const preview = review?.assignBulkPreview;
+		if (!preview) throw new Error("Human review is not enabled");
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			return await preview({ layer }, ctx);
+		});
+		if (result.kind === "done") return result.value;
+		throw new Error(result.kind === "failed" ? result.error : "busy");
+	};
+
+	const bulkStartFor =
+		(layer: string) =>
+		async (input: { revision: string; confirm: string; runs: string[] }): Promise<boolean> => {
+			const start = review?.assignBulkStart;
+			if (!start) return false;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await start(
+					{
+						layer,
+						revision: input.revision,
+						confirm: input.confirm,
+						runs: input.runs,
+					},
+					ctx,
+				);
+				setMessage(`${layer}: ${res.started} of ${res.results.length} runs started`);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
 
 	const startWork = (input: { layer: string; workflow: string; prompt: string; key: string; klass?: Klass }) =>
 		action.run(async (ctx) => {
@@ -584,6 +634,46 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			<ErrorLine text={action.error} />
 			{message !== "" && <output className={styles.message}>{message}</output>}
 
+			{tab === "needs" && review && layers && (
+				<div className={styles.bar} data-al-bulk="">
+					{layers
+						.filter((layer) => layer.needs_you > 0 && layer.assign_available)
+						.map((layer) => (
+							<Button
+								key={`assign-${layer.key}`}
+								hierarchy="secondary"
+								density="compact"
+								disabled={action.pending}
+								onClick={() => setBulkLayer(layer.key)}
+							>
+								Give all {layer.needs_you} in {layer.key} to agents
+							</Button>
+						))}
+					{layers
+						.filter((layer) => layer.needs_you > 0 && layer.standin_available && layer.standin_writable)
+						.map((layer) => (
+							<Button
+								key={`ask-${layer.key}`}
+								hierarchy="tertiary"
+								density="compact"
+								disabled={action.pending}
+								onClick={() => void askStandinBulkFor(layer.key)}
+							>
+								Ask stand-in about all in {layer.key}
+							</Button>
+						))}
+				</div>
+			)}
+			{tab === "needs" && bulkLayer !== undefined && (
+				<BulkAssignPanel
+					key={bulkLayer}
+					layer={bulkLayer}
+					preview={bulkPreviewFor(bulkLayer)}
+					start={bulkStartFor(bulkLayer)}
+					busy={action.pending}
+					onDone={() => setBulkLayer(undefined)}
+				/>
+			)}
 			{tab === "needs" && (
 				<NeedsList
 					queue={queue}
@@ -1381,6 +1471,85 @@ function SettlePanel({
 					onClick={() => void submit()}
 				>
 					{settleLabel}
+				</Button>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</Stack>
+		</div>
+	);
+}
+
+/** Every Needs you run of one layer: each bulk plan, then one confirmation to give the startable ones to agents. */
+export function BulkAssignPanel({
+	layer,
+	preview,
+	start,
+	busy,
+	onDone,
+}: {
+	layer: string;
+	preview: () => Promise<BulkAssignPlan>;
+	start: (input: { revision: string; confirm: string; runs: string[] }) => Promise<boolean>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const [plan, setPlan] = useState<BulkAssignPlan>();
+	const [problem, setProblem] = useState("");
+	const [working, setWorking] = useState(false);
+	const started = useRef(false);
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		preview()
+			.then((next) => setPlan(next))
+			.catch((error) => setProblem(errorText(error)));
+	}, [preview]);
+	const locked = working || busy;
+	const go = async () => {
+		if (!plan || plan.nonce === "" || plan.revision === "") return;
+		setWorking(true);
+		setProblem("");
+		try {
+			const ok = await start({ revision: plan.revision, confirm: plan.nonce, runs: plan.runs });
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+	if (plan === undefined) {
+		return (
+			<div className={styles.confirm} data-al-bulk-assign={layer}>
+				<Text className={styles.confirmTitle}>Give all in {layer} to agents</Text>
+				{problem !== "" ? (
+					<Text className={styles.error}>{problem}</Text>
+				) : (
+					<Text className={styles.muted}>Loading the plans…</Text>
+				)}
+			</div>
+		);
+	}
+	const canStart = plan.start.enabled && plan.nonce !== "" && plan.revision !== "" && plan.startable > 0 && !locked;
+	return (
+		<div className={styles.confirm} data-al-bulk-assign={layer}>
+			<Text className={styles.confirmTitle}>Give all in {layer} to agents</Text>
+			<Text className={styles.muted}>
+				{plan.plans.length} runs under Needs you · {plan.startable} startable
+				{plan.start.enabled ? "" : ` · starting off${plan.start.why ? `: ${plan.start.why}` : ""}`}
+			</Text>
+			{problem !== "" && <Text className={styles.error}>{problem}</Text>}
+			<ol className={styles.steps}>
+				{plan.plans.map((item) => (
+					<li key={item.run}>
+						<InlineCode>{item.run}</InlineCode> · {ASSIGN_KINDS[item.kind] ?? item.kind}
+						{item.summary !== "" ? ` — ${item.summary}` : ""}
+						{item.skip !== "" ? ` · skipped: ${item.skip}${item.why !== "" ? ` — ${item.why}` : ""}` : ""}
+					</li>
+				))}
+			</ol>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button hierarchy="primary" disabled={!canStart} onClick={() => void go()}>
+					Give {plan.startable} {plan.startable === 1 ? "run" : "runs"} to agents
 				</Button>
 				<Button hierarchy="tertiary" onClick={onDone}>
 					Close
