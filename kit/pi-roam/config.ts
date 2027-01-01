@@ -7,6 +7,7 @@ import { rawArray, rawObject, text } from "./project.ts";
 
 export type Settings = DashboardClientConfig & {
 	readonly review?: boolean;
+	readonly agentReview?: boolean;
 	readonly launch?: readonly { layer: string; workflow: string }[];
 	readonly restart?: readonly { layer: string; workflow: string }[];
 };
@@ -23,7 +24,9 @@ export async function settings(id: string, dir = join(homedir(), ".config", "al"
 		const cfg = rawObject(JSON.parse(await readFile(join(dir, `${id}.json`), "utf8")));
 		if (
 			!text(cfg.url) ||
-			Object.keys(cfg).some((k) => !["url", "passwordFile", "tokenFile", "review", "launch", "restart"].includes(k))
+			Object.keys(cfg).some(
+				(k) => !["url", "passwordFile", "tokenFile", "review", "agentReview", "launch", "restart"].includes(k),
+			)
 		)
 			throw new Error();
 		for (const key of ["passwordFile", "tokenFile"]) if (key in cfg && !text(cfg[key])) throw new Error();
@@ -32,6 +35,7 @@ export async function settings(id: string, dir = join(homedir(), ".config", "al"
 			passwordFile: text(cfg.passwordFile),
 			token: cfg.tokenFile ? await readPassword(text(cfg.tokenFile)) : undefined,
 			review: cfg.review === true,
+			agentReview: cfg.agentReview === true,
 			launch: pairs(cfg.launch),
 			restart: pairs(cfg.restart),
 		};

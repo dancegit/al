@@ -242,12 +242,29 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						throw failure(error);
 					}
 				}
+				function canReview(ctx: Ctx<PiRoamPrincipal>, cfg: Settings): boolean {
+					return ctx.principal?.kind === "person" ? cfg.review === true : cfg.agentReview === true;
+				}
+				function requireReview(ctx: Ctx<PiRoamPrincipal>, cfg: Settings): void {
+					if (canReview(ctx, cfg)) return;
+					throw invalid(
+						"args",
+						ctx.principal?.kind === "person"
+							? "Human review is disabled by the dashboard operator"
+							: "Agent stand-in review is disabled by the dashboard operator",
+					);
+				}
+				function requireAgentReview(ctx: Ctx<PiRoamPrincipal>, cfg: Settings): void {
+					if (ctx.principal?.kind === "person" || cfg.agentReview === true) return;
+					throw invalid("args", "Agent stand-in review is disabled by the dashboard operator");
+				}
 				async function current(
 					client: DashboardClient,
 					cfg: Settings,
 					args: { layer: string; run: string; revision: string },
+					ctx: Ctx<PiRoamPrincipal>,
 				) {
-					if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+					requireReview(ctx, cfg);
 					const rows = rawArray((await client.snapshot()).runs).map(rawObject);
 					const row = rows.find((r) => r.id === args.run && r.layer === args.layer && r.bucket === "needs-you");
 					if (!row || reviewRow(row, cfg.url).revision !== args.revision)
@@ -258,8 +275,9 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 					client: DashboardClient,
 					cfg: Settings,
 					args: { layer: string; run: string; revision: string },
+					ctx: Ctx<PiRoamPrincipal>,
 				) {
-					if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+					requireReview(ctx, cfg);
 					const snapshot = await client.snapshot();
 					const rows = rawArray(snapshot.runs).map(rawObject);
 					const row = rows.find((r) => r.id === args.run && r.layer === args.layer && r.bucket === "needs-you");
@@ -298,6 +316,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					restart: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
+							requireAgentReview(ctx, cfg);
 							const rows = rawArray((await client.snapshot()).runs).map(rawObject);
 							const row = rows.find((r) => r.id === args.run && r.layer === args.layer);
 							if (!row) throw invalid("args", "Unknown run in this dashboard");
@@ -329,7 +348,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					approveStop: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							await current(client, cfg, args);
+							await current(client, cfg, args, ctx);
 							const detail = projectRunDetail(await client.run(args.layer, args.run));
 							const stop = detail.proof_stop;
 							if (
@@ -345,7 +364,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					askStandin: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const { snapshot, row } = await currentWithSnapshot(client, cfg, args);
+							const { snapshot, row } = await currentWithSnapshot(client, cfg, args, ctx);
 							const status = text(row.status);
 							if (!["failed", "died", "handed-over", "waiting"].includes(status))
 								throw invalid("args", "The stand-in is asked about a failed, died, handed-over or waiting run");
@@ -367,7 +386,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					evidence: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							return evidenceResult(
 								rawObject(await client.settleEvidence(args.layer, args.run, args.kind)),
 								args.layer,
@@ -377,7 +396,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					settle: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							await current(client, cfg, args);
+							await current(client, cfg, args, ctx);
 							if (args.evidence_kind !== "landed" && args.evidence_kind !== "replaced")
 								throw invalid("args", "Check landed or replaced evidence before settling");
 							evidenceResult(
@@ -446,7 +465,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					askStandinBulk: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							const snapshot = await client.snapshot();
 							const layer = rawArray(snapshot.layers)
 								.map(rawObject)
@@ -481,7 +500,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					undoSettle: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							const snapshot = await client.snapshot();
 							const row = rawArray(snapshot.runs)
 								.map(rawObject)
@@ -497,7 +516,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					assignBulkPreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							const snapshot = await client.snapshot();
 							const layer = rawArray(snapshot.layers)
 								.map(rawObject)
@@ -513,7 +532,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					assignBulkStart: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							const snapshot = await client.snapshot();
 							const layer = rawArray(snapshot.layers)
 								.map(rawObject)
@@ -539,12 +558,12 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					assignPreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							return projectAssignPreview(await client.assignPreview(args.layer, args.run));
 						}),
 					assignStart: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const row = await current(client, cfg, args);
+							const row = await current(client, cfg, args, ctx);
 							if (rawObject(row.assign).script !== true)
 								throw invalid("args", "Giving runs to an agent is not generated for this layer");
 							const body: Raw = {
@@ -560,7 +579,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					assignApprove: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							await current(client, cfg, args);
+							await current(client, cfg, args, ctx);
 							const who = args.who.trim();
 							if (!who) throw invalid("args", "Missing your name");
 							return projectAssignPreview(
@@ -576,12 +595,12 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					integratePreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							requireReview(ctx, cfg);
 							return projectIntegratePreview(await client.integratePreview(args.layer, args.run));
 						}),
 					integrateStart: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							await current(client, cfg, args);
+							await current(client, cfg, args, ctx);
 							const body: Raw = {
 								layer: args.layer,
 								run: args.run,
@@ -593,7 +612,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					integrateApprove: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							await current(client, cfg, args);
+							await current(client, cfg, args, ctx);
 							const who = args.who.trim();
 							if (!who) throw invalid("args", "Missing your name");
 							return projectIntegrateStart(
@@ -610,11 +629,11 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							const rows = rawArray((await client.snapshot()).runs)
 								.map(rawObject)
 								.filter((row) => row.bucket === "needs-you");
-							return { enabled: cfg.review === true, runs: rows.map((row) => reviewRow(row, cfg.url)) };
+							return { enabled: canReview(ctx, cfg), runs: rows.map((row) => reviewRow(row, cfg.url)) };
 						}),
 					answer: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const row = await current(client, cfg, args);
+							const row = await current(client, cfg, args, ctx);
 							if (!text(rawObject(row.suggestion).action))
 								throw invalid("args", "No suggestion waits for a decision");
 							return projectAnswer(
@@ -628,7 +647,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					approve: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const row = await current(client, cfg, args);
+							const row = await current(client, cfg, args, ctx);
 							const approval = rawObject(row.approval);
 							const token = text(approval.token);
 							if (!token || !text(approval.kind) || !args.who.trim())
