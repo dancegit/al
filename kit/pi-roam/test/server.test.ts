@@ -173,6 +173,7 @@ function snapshotFixture(): Record<string, unknown> {
 				needs_you: 2,
 				waiting_approval: 2,
 				start: { enabled: true, why: "" },
+				standin: { available: true, writable: true, mode: "suggest", paused: false, why: "" },
 				// Fields a newer dashboard may carry are not part of the projection.
 				models: { base: "claude" },
 			},
@@ -270,6 +271,7 @@ describe("the dashboard kind on the server", () => {
 			assert.equal(ref.assignPreview, undefined);
 			assert.equal(ref.integratePreview, undefined);
 			assert.equal(ref.approveStop, undefined);
+			assert.equal(ref.askStandin, undefined);
 
 			assert.deepEqual(await ref.layers!({}, ctx), {
 				layers: [
@@ -281,6 +283,11 @@ describe("the dashboard kind on the server", () => {
 						adws: ["zte", "fix"],
 						launch_allowed: ["zte", "fix"],
 						restart_allowed: ["fix"],
+						standin_available: true,
+						standin_writable: true,
+						standin_mode: "suggest",
+						standin_paused: false,
+						standin_why: "",
 						runs: 3,
 						running: 1,
 						needs_you: 2,
@@ -842,6 +849,35 @@ describe("the dashboard kind on the server", () => {
 				/does not wait for an approver/,
 			);
 			assert.equal(fake.requests.filter((entry) => entry.path === "/api/approve").length, 1);
+		});
+	});
+
+	it("asks the stand-in about a waiting run on the revision the queue showed", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const [{ revision }] = (await ref.queue!({}, ctx)).runs;
+			const answer = await ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision }, ctx);
+			assert.equal(answer.queued, 1);
+			assert.deepEqual(fake.last("/api/standin", "POST")?.body, { layer: "flask", run: "b1b2c3d4" });
+
+			// A run with a suggestion, a running run and a changed revision are refused before any write.
+			fake.snapshot = {
+				...snapshotFixture(),
+				runs: [{ ...WAITING_APPROVAL, suggestion: { action: "retry", summary: "Fix it" } }],
+			};
+			const [{ revision: withSuggestion }] = (await ref.queue!({}, ctx)).runs;
+			await assert.rejects(
+				ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision: withSuggestion }, ctx),
+				/already has a suggestion/,
+			);
+			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, status: "landed" }] };
+			const [{ revision: landed }] = (await ref.queue!({}, ctx)).runs;
+			await assert.rejects(
+				ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision: landed }, ctx),
+				/failed, died, handed-over or waiting/,
+			);
+			await assert.rejects(ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision }, ctx), /decision changed/);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/standin").length, 1);
 		});
 	});
 

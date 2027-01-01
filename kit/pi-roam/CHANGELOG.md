@@ -7,3 +7,4 @@
 - Start again for failed or died runs behind the operator's `restart` allowlist; Settle with read-only evidence
   first; Give to an agent (preview plan, item approval, override); Resolve with an agent; Approve and ship a
   waiting integration; approve a proof-plan stop; and a run detail dialog with steps, outcome and review.
+- Ask the stand-in about a run without a suggestion; person name fields start with `useMe()`'s name.

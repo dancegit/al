@@ -4,7 +4,7 @@
 // open and polls every 30 seconds while visible.
 import { Button, Card, Heading, InlineCode, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
 import { type Context, defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
-import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction } from "@earendil-works/pi-roam/v1/web";
+import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction, useMe } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
 import type { AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
 import {
@@ -69,6 +69,7 @@ const ASSIGN_KINDS: Record<string, string> = {
 	"start-again": "start again",
 	none: "nothing to give",
 };
+const ASK_STATUSES = ["failed", "died", "handed-over", "waiting"];
 
 /** What the card's tools can do; a property is present only when the tick, the operator's config and the run allow it. */
 export type DecisionActions = {
@@ -81,6 +82,7 @@ export type DecisionActions = {
 	integratePreview?: () => Promise<IntegratePlan>;
 	integrateStart?: (input: { confirm: string; modelSet: string }) => Promise<boolean>;
 	integrateApprove?: (who: string) => Promise<boolean>;
+	askStandin?: () => Promise<number | undefined>;
 	detail?: () => void;
 };
 
@@ -109,6 +111,8 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 	const read = held.can.read;
 	const launch = held.can.act;
 	const review = held.can.review;
+	const me = useMe();
+	const myName = me?.kind === "person" ? me.name : "";
 	const [tab, setTab] = useState<Tab>("needs");
 	const [queue, setQueue] = useState<Queue>();
 	const [runs, setRuns] = useState<Run[]>();
@@ -223,6 +227,21 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			return true;
 		});
 		return result.kind === "done" && result.value === true;
+	};
+
+	const askStandinFor = (row: Row) => async (): Promise<number | undefined> => {
+		const ask = review?.askStandin;
+		if (!ask) return undefined;
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			const res = await ask({ layer: row.run.layer, run: row.run.id, revision: row.revision }, ctx);
+			setMessage(
+				`Stand-in asked about ${row.run.layer} / ${row.run.id}: ${res.queued} queued — its suggestion will appear here`,
+			);
+			await refreshNeeds(ctx);
+			return res.queued;
+		});
+		return result.kind === "done" ? result.value : undefined;
 	};
 
 	const evidenceFor =
@@ -440,6 +459,15 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			if (run.integrates !== "" && run.status === "waiting" && run.waiting_step === "approve") {
 				actions.integrateApprove = integrateApproveFor(row);
 			}
+			if (
+				run.bucket === "needs-you" &&
+				ASK_STATUSES.includes(run.status) &&
+				run.suggestion === null &&
+				layer?.standin_available === true &&
+				layer.standin_writable === true
+			) {
+				actions.askStandin = askStandinFor(row);
+			}
 		}
 		return actions;
 	};
@@ -506,6 +534,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					pending={action.pending}
 					onChoose={decide}
 					actionsFor={actionsFor}
+					defaultWho={myName}
 				/>
 			)}
 			{tab !== "needs" && (
@@ -556,12 +585,14 @@ function NeedsList({
 	pending,
 	onChoose,
 	actionsFor,
+	defaultWho,
 }: {
 	queue: Queue | undefined;
 	review: boolean;
 	pending: boolean;
 	onChoose: (row: Row, choice: Choice, who: string, note: string) => void;
 	actionsFor: (row: Row) => DecisionActions;
+	defaultWho?: string;
 }) {
 	if (queue === undefined) return <Text className={styles.empty}>{pending ? "Loading…" : ""}</Text>;
 	const writable = review && queue.enabled;
@@ -585,6 +616,7 @@ function NeedsList({
 					busy={pending}
 					onChoose={(choice, who, note) => onChoose(row, choice, who, note)}
 					actions={actionsFor(row)}
+					defaultWho={defaultWho}
 				/>
 			))}
 		</div>
@@ -719,23 +751,26 @@ export function Decision({
 	onChoose,
 	actions,
 	busy = false,
+	defaultWho = "",
 }: {
 	row: Row;
 	writable: boolean;
 	onChoose: (choice: Choice, who: string, note: string) => void;
 	actions?: DecisionActions;
 	busy?: boolean;
+	defaultWho?: string;
 }) {
 	const { run } = row;
 	const { approval, suggestion } = run;
 	const uid = useId();
 	const [choice, setChoice] = useState<Choice>();
-	const [who, setWho] = useState("");
+	const [who, setWho] = useState(defaultWho);
 	const [note, setNote] = useState("");
 	const [tool, setTool] = useState<Tool>();
+	const [asked, setAsked] = useState(false);
 	const reset = () => {
 		setChoice(undefined);
-		setWho("");
+		setWho(defaultWho);
 		setNote("");
 	};
 	const confirm = () => {
@@ -751,7 +786,8 @@ export function Decision({
 			actions?.settle ||
 			actions?.assignPreview ||
 			actions?.integratePreview ||
-			actions?.integrateApprove,
+			actions?.integrateApprove ||
+			actions?.askStandin,
 	);
 
 	return (
@@ -929,6 +965,20 @@ export function Decision({
 								{tool === "settle" ? "Close settle" : "Settle"}
 							</Button>
 						)}
+						{actions.askStandin && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy || asked}
+								onClick={() => {
+									void actions.askStandin?.().then((queued) => {
+										if (queued !== undefined) setAsked(true);
+									});
+								}}
+							>
+								{asked ? "Stand-in asked" : "Ask the stand-in"}
+							</Button>
+						)}
 					</Stack>
 
 					{tool === "restart" && actions.restart && (
@@ -965,6 +1015,7 @@ export function Decision({
 							evidence={actions.evidence}
 							settle={actions.settle}
 							busy={busy}
+							defaultWho={defaultWho}
 							onDone={() => setTool(undefined)}
 						/>
 					)}
@@ -975,6 +1026,7 @@ export function Decision({
 							start={actions.assignStart}
 							approve={actions.assignApprove}
 							busy={busy}
+							defaultWho={defaultWho}
 							onDone={() => setTool(undefined)}
 						/>
 					)}
@@ -993,6 +1045,7 @@ export function Decision({
 							run={run}
 							approve={actions.integrateApprove}
 							busy={busy}
+							defaultWho={defaultWho}
 							onDone={() => setTool(undefined)}
 						/>
 					)}
@@ -1008,12 +1061,14 @@ function SettlePanel({
 	evidence,
 	settle,
 	busy,
+	defaultWho = "",
 	onDone,
 }: {
 	run: Run;
 	evidence: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
 	settle: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
 	busy: boolean;
+	defaultWho?: string;
 	onDone: () => void;
 }) {
 	const uid = useId();
@@ -1021,7 +1076,7 @@ function SettlePanel({
 	const [as, setAs] = useState<SettleKind>("abandoned");
 	const [by, setBy] = useState("");
 	const [note, setNote] = useState("");
-	const [who, setWho] = useState("");
+	const [who, setWho] = useState(defaultWho);
 	const [working, setWorking] = useState(false);
 	const check = async (kind: "landed" | "replaced") => {
 		setWorking(true);
@@ -1156,12 +1211,14 @@ function AssignPanel({
 	start,
 	approve,
 	busy,
+	defaultWho = "",
 	onDone,
 }: {
 	preview: () => Promise<AssignPlan>;
 	start: (input: { confirm: string; note: string; override: boolean }) => Promise<boolean>;
 	approve: (input: { confirm: string; item: string; who: string }) => Promise<AssignPlan>;
 	busy: boolean;
+	defaultWho?: string;
 	onDone: () => void;
 }) {
 	const uid = useId();
@@ -1169,7 +1226,7 @@ function AssignPanel({
 	const [problem, setProblem] = useState("");
 	const [note, setNote] = useState("");
 	const [override, setOverride] = useState(false);
-	const [who, setWho] = useState("");
+	const [who, setWho] = useState(defaultWho);
 	const [working, setWorking] = useState(false);
 	const started = useRef(false);
 	useEffect(() => {
@@ -1485,15 +1542,17 @@ function ApproveIntegratePanel({
 	run,
 	approve,
 	busy,
+	defaultWho = "",
 	onDone,
 }: {
 	run: Run;
 	approve: (who: string) => Promise<boolean>;
 	busy: boolean;
+	defaultWho?: string;
 	onDone: () => void;
 }) {
 	const uid = useId();
-	const [who, setWho] = useState("");
+	const [who, setWho] = useState(defaultWho);
 	const [working, setWorking] = useState(false);
 	const locked = working || busy;
 	const go = async () => {

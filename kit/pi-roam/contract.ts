@@ -68,6 +68,11 @@ export const LayerSummary = obj({
 	adws: arr(str()),
 	launch_allowed: arr(str()),
 	restart_allowed: arr(str()),
+	standin_available: bool(),
+	standin_writable: bool(),
+	standin_mode: str(),
+	standin_paused: bool(),
+	standin_why: str(),
 	runs: int(),
 	running: int(),
 	needs_you: int(),
@@ -347,6 +352,9 @@ export const AssignPreviewOut = obj({
 	nonce: str(),
 });
 
+/** What `POST /api/standin {layer, run}` answers: the suggestion was queued. */
+export const StandinAskOut = obj({ queued: int() });
+
 /** What `POST /api/assign` answers for action start. */
 export const AssignStartOut = obj({
 	status: str(),
@@ -432,6 +440,8 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 		approve: method(obj({ layer: LayerKey, run: RunId, revision: str(), who: Who, note: opt(Note) }), ApproveOut),
 		/** Approves the proof-plan stop that waits for an approver (`POST /api/approve`). */
 		approveStop: method(obj({ layer: LayerKey, run: RunId, revision: str() }), ApproveOut),
+		/** Asks the stand-in about a failed, died, handed-over or waiting run (`POST /api/standin`). */
+		askStandin: method(obj({ layer: LayerKey, run: RunId, revision: str() }), StandinAskOut),
 		/** Read-only settlement evidence (`GET /api/settle/evidence`). */
 		evidence: method(obj({ layer: LayerKey, run: RunId, kind: SettleEvidenceKind }), SettleEvidenceOut),
 		/** Settles a finished run (`POST /api/settle`), only on the revision the queue showed. */
@@ -510,6 +520,7 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				"answer",
 				"approve",
 				"approveStop",
+				"askStandin",
 				"evidence",
 				"settle",
 				"assignPreview",
