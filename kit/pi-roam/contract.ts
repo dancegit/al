@@ -38,6 +38,12 @@ export const WorkflowClass = oneOf("chore", "bug", "feature", "patch");
 /** A person's answer to the stand-in's suggestion. */
 export const DecisionAnswer = oneOf("go", "alter", "reject", "explain");
 
+/** A person's settlement of a finished run: what it came to. */
+export const SettleAs = oneOf("landed", "superseded", "abandoned", "shipped");
+
+/** What the settlement evidence looks at: whether the work landed, or what replaced it. */
+export const SettleEvidenceKind = oneOf("landed", "replaced");
+
 /** A name of the person approving or settling (1 to 80 printable characters on one line). */
 export const Who = str({ min: 1, max: 80 });
 
@@ -61,6 +67,7 @@ export const LayerSummary = obj({
 	description: str(),
 	adws: arr(str()),
 	launch_allowed: arr(str()),
+	restart_allowed: arr(str()),
 	runs: int(),
 	running: int(),
 	needs_you: int(),
@@ -126,6 +133,14 @@ export const RunSummary = obj({
 	branch: str(),
 	target_branch: str(),
 	commit: str(),
+	replaces: str(),
+	replaced_by: str(),
+	superseded_by: str(),
+	integrates: str(),
+	assignable: bool(),
+	batch: bool(),
+	integrate_offered: bool(),
+	integrate_why: str(),
 	current_step: str(),
 	current_action: str(),
 	waiting_step: str(),
@@ -184,12 +199,23 @@ export const RunReview = obj({
 	rounds: int(),
 });
 
-/** A run with its steps, outcome and review (`GET /api/run`). */
+/** A proof plan stop a person or a tool can clear (the `stopped` block of the run's proof plan). */
+export const RunProofStop = obj({
+	at: str(),
+	outcome: str(),
+	party: str(),
+	reason: str(),
+	question: str(),
+	approvals: arr(str()),
+});
+
+/** A run with its steps, outcome, review and proof-plan stop (`GET /api/run`). */
 export const RunDetail = obj({
 	summary: RunSummary,
 	steps: arr(RunStep),
 	outcome: RunOutcome,
 	review: RunReview,
+	proof_stop: union([RunProofStop, nul()]),
 });
 
 /** Answers `layers`: every watched layer. */
@@ -211,8 +237,155 @@ export const StartOut = obj({
 /** What `POST /api/decision` answers. */
 export const AnswerOut = obj({ status: str(), message: str() });
 
-/** What `POST /api/approve-resume` or `POST /api/approve-ship` answers. */
+/** What `POST /api/approve-resume`, `POST /api/approve-ship` or `POST /api/approve` answers. */
 export const ApproveOut = obj({ status: str(), message: str(), run_id: str(), url: str() });
+
+/** Whether a dashboard may start this layer's assign or integration scripts, and why not. */
+export const StartState = obj({ enabled: bool(), why: str() });
+
+/** Read-only evidence for settling a run as landed or replaced (`GET /api/settle/evidence`). */
+export const SettleEvidenceOut = obj({
+	layer: str(),
+	run: str(),
+	kind: str(),
+	found: bool(),
+	as: str(),
+	by: str(),
+	note: str(),
+	evidence: arr(str()),
+	why: str(),
+	no_commits: bool(),
+	offer: arr(str()),
+});
+
+/** What `POST /api/settle` answers: the record written. */
+export const SettleOut = obj({
+	status: str(),
+	as: str(),
+	by: str(),
+	note: str(),
+	who: str(),
+	at: str(),
+	worktree: str(),
+});
+
+/** Why a run stopped, as the assign preview says. */
+export const AssignStop = obj({ status: str(), step: str(), kind: str(), key: str(), why: str() });
+
+/** A decision of an assign plan that only a person may take. */
+export const AssignDecision = obj({
+	id: str(),
+	kind: str(),
+	text: str(),
+	path: str(),
+	approvable: bool(),
+	approved: union([obj({ by: str(), at: str() }), nul()]),
+});
+
+/** A blocker an assign plan would hand to the agent. */
+export const AssignBlocker = obj({ description: str(), resolution: str() });
+
+/** An earlier attempt to give a run to an agent. */
+export const AssignAttempt = obj({
+	after: str(),
+	at: str(),
+	by: str(),
+	kind: str(),
+	n: int(),
+	note: str(),
+	outcome: str(),
+	reason: str(),
+	run: str(),
+	who: str(),
+	why: str(),
+});
+
+/** The integration an assign plan would run, when its kind is integrate. */
+export const AssignIntegrate = obj({
+	eligible: bool(),
+	reason: str(),
+	why: str(),
+	branch: str(),
+	tip: str(),
+	target: str(),
+	target_head: str(),
+	clean: MaybeBool,
+	conflicts: union([arr(str()), nul()]),
+	generated: arr(str()),
+	approval: str(),
+	ahead: arr(str()),
+	steps: arr(str()),
+});
+
+/** What giving a run to an agent would do (`GET /api/assign/preview`); `nonce` confirms the plan. */
+export const AssignPreviewOut = obj({
+	run: str(),
+	asked: str(),
+	title: str(),
+	status: str(),
+	stop: AssignStop,
+	kind: str(),
+	summary: str(),
+	steps: arr(str()),
+	moved: bool(),
+	decisions: arr(AssignDecision),
+	blockers: arr(AssignBlocker),
+	found: arr(str()),
+	commands: arr(str()),
+	integrate: union([AssignIntegrate, nul()]),
+	source: str(),
+	from_step: str(),
+	tier: str(),
+	attempts: arr(AssignAttempt),
+	clicks: int(),
+	left: int(),
+	same_reason: bool(),
+	blocked: str(),
+	blocked_why: str(),
+	start: StartState,
+	tiers: arr(str()),
+	nonce: str(),
+});
+
+/** What `POST /api/assign` answers for action start. */
+export const AssignStartOut = obj({
+	status: str(),
+	kind: str(),
+	run: str(),
+	run_id: str(),
+	attempt: int(),
+	url: str(),
+});
+
+/** What `POST /api/integrate/preview` answers: what resolving the run with an agent would do. */
+export const IntegratePreviewOut = obj({
+	eligible: bool(),
+	reason: str(),
+	why: str(),
+	run: str(),
+	branch: str(),
+	tip: str(),
+	target: str(),
+	target_head: str(),
+	clean: MaybeBool,
+	conflicts: union([arr(str()), nul()]),
+	generated: arr(str()),
+	approval: str(),
+	ahead: arr(str()),
+	steps: arr(str()),
+	start: StartState,
+	tiers: arr(str()),
+	nonce: str(),
+});
+
+/** What `POST /api/integrate` answers for start or approve. */
+export const IntegrateStartOut = obj({
+	status: str(),
+	run_id: str(),
+	original: str(),
+	url: str(),
+	resumed: bool(),
+});
 
 export const QueueOut = obj({ enabled: bool(), runs: arr(obj({ run: RunSummary, revision: str() })) });
 export const RequestKey = str({ pattern: "^[A-Za-z0-9_-]{8,64}$" });
@@ -247,6 +420,8 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 			}),
 			StartOut,
 		),
+		/** Starts a failed or died run again from its own records (`POST /api/start {again}`). */
+		restart: method(obj({ layer: LayerKey, run: RunId, request_key: RequestKey }), StartOut),
 		queue: method(obj({}), QueueOut),
 		/** Answers a waiting suggestion of a run (`POST /api/decision`). */
 		answer: method(
@@ -255,6 +430,65 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 		),
 		/** Only people, on the exact revision the queue showed. */
 		approve: method(obj({ layer: LayerKey, run: RunId, revision: str(), who: Who, note: opt(Note) }), ApproveOut),
+		/** Approves the proof-plan stop that waits for an approver (`POST /api/approve`). */
+		approveStop: method(obj({ layer: LayerKey, run: RunId, revision: str() }), ApproveOut),
+		/** Read-only settlement evidence (`GET /api/settle/evidence`). */
+		evidence: method(obj({ layer: LayerKey, run: RunId, kind: SettleEvidenceKind }), SettleEvidenceOut),
+		/** Settles a finished run (`POST /api/settle`), only on the revision the queue showed. */
+		settle: method(
+			obj({
+				layer: LayerKey,
+				run: RunId,
+				revision: str(),
+				as: SettleAs,
+				by: opt(str({ max: 300 })),
+				note: opt(Note),
+				who: Who,
+				keep_scratch: opt(bool()),
+			}),
+			SettleOut,
+		),
+		/** What giving a run to an agent would do (`GET /api/assign/preview`). */
+		assignPreview: method(obj({ layer: LayerKey, run: RunId }), AssignPreviewOut),
+		/** Starts the assign plan a preview showed (`POST /api/assign {action: "start"}`). */
+		assignStart: method(
+			obj({
+				layer: LayerKey,
+				run: RunId,
+				revision: str(),
+				confirm: str({ min: 1, max: 200 }),
+				note: opt(Note),
+				override: opt(bool()),
+			}),
+			AssignStartOut,
+		),
+		/** Approves one item only a person may decide in an assign plan (`POST /api/assign {action: "approve"}`). */
+		assignApprove: method(
+			obj({
+				layer: LayerKey,
+				run: RunId,
+				revision: str(),
+				confirm: str({ min: 1, max: 200 }),
+				item: str({ min: 1, max: 200 }),
+				who: Who,
+			}),
+			AssignPreviewOut,
+		),
+		/** What resolving a handed-over run with an agent would do (`GET /api/integrate/preview`). */
+		integratePreview: method(obj({ layer: LayerKey, run: RunId }), IntegratePreviewOut),
+		/** Starts an integration a preview showed (`POST /api/integrate {action: "start"}`). */
+		integrateStart: method(
+			obj({
+				layer: LayerKey,
+				run: RunId,
+				revision: str(),
+				confirm: str({ min: 1, max: 200 }),
+				model_set: opt(str({ max: 80 })),
+			}),
+			IntegrateStartOut,
+		),
+		/** Approves a waiting integration (`POST /api/integrate {action: "approve"}`). */
+		integrateApprove: method(obj({ layer: LayerKey, run: RunId, revision: str(), who: Who }), IntegrateStartOut),
 	},
 	ticks: {
 		read: {
@@ -264,13 +498,27 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 		},
 		act: {
 			label: messages.message("tickAct"),
-			gives: ["read", "start"],
+			gives: ["read", "start", "restart"],
 			atLeast: editor,
 		},
 		review: {
 			label: messages.message("tickReview"),
 			for: "people",
-			gives: ["read", "queue", "answer", "approve"],
+			gives: [
+				"read",
+				"queue",
+				"answer",
+				"approve",
+				"approveStop",
+				"evidence",
+				"settle",
+				"assignPreview",
+				"assignStart",
+				"assignApprove",
+				"integratePreview",
+				"integrateStart",
+				"integrateApprove",
+			],
 			atLeast: editor,
 		},
 	},

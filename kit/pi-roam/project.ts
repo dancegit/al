@@ -7,15 +7,22 @@ import type {
 	AnswerOut,
 	ApprovalShip,
 	ApproveOut,
+	AssignPreviewOut,
+	AssignStartOut,
+	IntegratePreviewOut,
+	IntegrateStartOut,
 	LayerSummary,
 	LayersOut,
 	RunApproval,
 	RunDetail,
 	RunOutcome,
+	RunProofStop,
 	RunReview,
 	RunStep,
 	RunSummary,
 	RunsOut,
+	SettleEvidenceOut,
+	SettleOut,
 	StartOut,
 } from "./contract.ts";
 
@@ -59,7 +66,7 @@ function strings(value: unknown): string[] {
 
 /** One layer of the snapshot. */
 type LaunchList = readonly { layer: string; workflow: string }[];
-export function projectLayer(raw: Raw, launch: LaunchList = []): Static<typeof LayerSummary> {
+export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchList = []): Static<typeof LayerSummary> {
 	const start = rawObject(raw.start);
 	return {
 		key: text(raw.key),
@@ -68,6 +75,7 @@ export function projectLayer(raw: Raw, launch: LaunchList = []): Static<typeof L
 		description: text(raw.description),
 		adws: strings(raw.adws),
 		launch_allowed: launch.filter((l) => l.layer === raw.key).map((l) => l.workflow),
+		restart_allowed: restart.filter((l) => l.layer === raw.key).map((l) => l.workflow),
 		runs: intOf(raw.runs),
 		running: intOf(raw.running),
 		needs_you: intOf(raw.needs_you),
@@ -78,8 +86,12 @@ export function projectLayer(raw: Raw, launch: LaunchList = []): Static<typeof L
 }
 
 /** Every layer of a snapshot. */
-export function projectLayers(snapshot: Raw, launch: LaunchList = []): Static<typeof LayersOut> {
-	return { layers: rawArray(snapshot.layers).map((entry) => projectLayer(rawObject(entry), launch)) };
+export function projectLayers(
+	snapshot: Raw,
+	launch: LaunchList = [],
+	restart: LaunchList = [],
+): Static<typeof LayersOut> {
+	return { layers: rawArray(snapshot.layers).map((entry) => projectLayer(rawObject(entry), launch, restart)) };
 }
 
 /** A ship approval's view. */
@@ -128,6 +140,8 @@ export function projectSummary(raw: Raw): Static<typeof RunSummary> {
 	const current = rawObject(raw.current);
 	const pr = rawObject(raw.pr);
 	const waiting = rawObject(raw.waiting_step);
+	const assign = rawObject(raw.assign);
+	const integrate = rawObject(raw.integrate);
 	const hasSettlement =
 		typeof raw.settlement === "object" && raw.settlement !== null && !Array.isArray(raw.settlement);
 	return {
@@ -147,6 +161,14 @@ export function projectSummary(raw: Raw): Static<typeof RunSummary> {
 		branch: text(raw.branch),
 		target_branch: text(raw.target_branch),
 		commit: text(raw.commit),
+		replaces: text(raw.replaces),
+		replaced_by: text(raw.replaced_by),
+		superseded_by: text(raw.superseded_by),
+		integrates: text(raw.integrates),
+		assignable: assign.script === true,
+		batch: text(rawObject(raw.acts_on).kind) === "batch",
+		integrate_offered: integrate.offered === true,
+		integrate_why: text(integrate.why),
 		current_step: text(current.step),
 		current_action: text(current.action),
 		waiting_step: text(waiting.name),
@@ -219,6 +241,20 @@ function projectReview(detail: Raw): Static<typeof RunReview> {
 	};
 }
 
+/** The stopped block of a run's proof plan, or null when the plan did not stop. */
+function projectProofStop(detail: Raw): Static<typeof RunProofStop> | null {
+	const stopped = rawObject(rawObject(detail.proof_plan).stopped);
+	if (Object.keys(stopped).length === 0) return null;
+	return {
+		at: text(stopped.at),
+		outcome: text(stopped.outcome),
+		party: text(stopped.party),
+		reason: text(stopped.reason),
+		question: text(stopped.question),
+		approvals: strings(stopped.approvals),
+	};
+}
+
 /** `GET /api/run` as the `run` method answers. */
 export function projectRunDetail(detail: Raw): Static<typeof RunDetail> {
 	const summaryRaw = rawObject(detail.summary);
@@ -227,6 +263,7 @@ export function projectRunDetail(detail: Raw): Static<typeof RunDetail> {
 		steps: projectSteps(summaryRaw, detail.steps_detail),
 		outcome: projectOutcome(summaryRaw),
 		review: projectReview(detail),
+		proof_stop: projectProofStop(detail),
 	};
 }
 
@@ -254,6 +291,182 @@ export function projectApprove(raw: Raw): Static<typeof ApproveOut> {
 		message: text(raw.message),
 		run_id: text(raw.run_id),
 		url: text(raw.url),
+	};
+}
+
+/** `GET /api/settle/evidence` as the `evidence` method answers. */
+export function projectSettleEvidence(raw: Raw): Static<typeof SettleEvidenceOut> {
+	return {
+		layer: text(raw.layer),
+		run: text(raw.run),
+		kind: text(raw.kind),
+		found: raw.found === true,
+		as: text(raw.as),
+		by: text(raw.by),
+		note: text(raw.note),
+		evidence: strings(raw.evidence),
+		why: text(raw.why),
+		no_commits: raw.no_commits === true,
+		offer: strings(raw.offer),
+	};
+}
+
+/** `POST /api/settle` as the `settle` method answers. */
+export function projectSettle(raw: Raw): Static<typeof SettleOut> {
+	const record = rawObject(raw.record);
+	return {
+		status: text(raw.status),
+		as: text(record.as),
+		by: text(record.by),
+		note: text(record.note),
+		who: text(record.who),
+		at: text(record.at),
+		worktree: text(raw.worktree),
+	};
+}
+
+/** The integration block of an assign plan, or null. */
+function projectAssignIntegrate(raw: Raw): Static<typeof AssignPreviewOut>["integrate"] {
+	if (Object.keys(raw).length === 0) return null;
+	return {
+		eligible: raw.eligible === true,
+		reason: text(raw.reason),
+		why: text(raw.why),
+		branch: text(raw.branch),
+		tip: text(raw.tip),
+		target: text(raw.target),
+		target_head: text(raw.target_head),
+		clean: boolOrNull(raw.clean),
+		conflicts: Array.isArray(raw.conflicts) ? strings(raw.conflicts) : null,
+		generated: strings(raw.generated),
+		approval: text(raw.approval),
+		ahead: strings(raw.ahead),
+		steps: strings(raw.steps),
+	};
+}
+
+/** `GET /api/assign/preview` and the plan `POST /api/assign {action: "approve"}` answers. */
+export function projectAssignPreview(raw: Raw): Static<typeof AssignPreviewOut> {
+	const stop = rawObject(raw.stop);
+	const start = rawObject(raw.start);
+	const integrateValue = raw.integrate;
+	const integrate =
+		typeof integrateValue === "object" && integrateValue !== null && !Array.isArray(integrateValue)
+			? projectAssignIntegrate(integrateValue as Raw)
+			: null;
+	return {
+		run: text(raw.run),
+		asked: text(raw.asked),
+		title: text(raw.title),
+		status: text(raw.status),
+		stop: {
+			status: text(stop.status),
+			step: text(stop.step),
+			kind: text(stop.kind),
+			key: text(stop.key),
+			why: text(stop.why),
+		},
+		kind: text(raw.kind),
+		summary: text(raw.summary),
+		steps: strings(raw.steps),
+		moved: raw.moved === true,
+		decisions: rawArray(raw.decisions).map((entry) => {
+			const item = rawObject(entry);
+			const approvedValue = item.approved;
+			const approved =
+				typeof approvedValue === "object" && approvedValue !== null && !Array.isArray(approvedValue)
+					? (approvedValue as Raw)
+					: null;
+			return {
+				id: text(item.id),
+				kind: text(item.kind),
+				text: text(item.text),
+				path: text(item.path),
+				approvable: item.approvable === true,
+				approved: approved && text(approved.by) ? { by: text(approved.by), at: text(approved.at) } : null,
+			};
+		}),
+		blockers: rawArray(raw.blockers).map((entry) => {
+			const item = rawObject(entry);
+			return { description: text(item.description), resolution: text(item.resolution) };
+		}),
+		found: strings(raw.found),
+		commands: strings(raw.commands),
+		integrate,
+		source: text(raw.source),
+		from_step: text(raw.from_step),
+		tier: text(raw.tier),
+		attempts: rawArray(raw.attempts).map((entry) => {
+			const item = rawObject(entry);
+			return {
+				after: text(item.after),
+				at: text(item.at),
+				by: text(item.by),
+				kind: text(item.kind),
+				n: intOf(item.n),
+				note: text(item.note),
+				outcome: text(item.outcome),
+				reason: text(item.reason),
+				run: text(item.run),
+				who: text(item.who),
+				why: text(item.why),
+			};
+		}),
+		clicks: intOf(raw.clicks),
+		left: intOf(raw.left),
+		same_reason: raw.same_reason === true,
+		blocked: text(raw.blocked),
+		blocked_why: text(raw.blocked_why),
+		start: { enabled: start.enabled === true, why: text(start.why) },
+		tiers: strings(raw.tiers),
+		nonce: text(raw.nonce),
+	};
+}
+
+/** `POST /api/assign {action: "start"}` as the `assignStart` method answers. */
+export function projectAssignStart(raw: Raw): Static<typeof AssignStartOut> {
+	return {
+		status: text(raw.status),
+		kind: text(raw.kind),
+		run: text(raw.run),
+		run_id: text(raw.run_id),
+		attempt: intOf(raw.attempt),
+		url: text(raw.url),
+	};
+}
+
+/** `GET /api/integrate/preview` as the `integratePreview` method answers. */
+export function projectIntegratePreview(raw: Raw): Static<typeof IntegratePreviewOut> {
+	const start = rawObject(raw.start);
+	return {
+		eligible: raw.eligible === true,
+		reason: text(raw.reason),
+		why: text(raw.why),
+		run: text(raw.run),
+		branch: text(raw.branch),
+		tip: text(raw.tip),
+		target: text(raw.target),
+		target_head: text(raw.target_head),
+		clean: boolOrNull(raw.clean),
+		conflicts: Array.isArray(raw.conflicts) ? strings(raw.conflicts) : null,
+		generated: strings(raw.generated),
+		approval: text(raw.approval),
+		ahead: strings(raw.ahead),
+		steps: strings(raw.steps),
+		start: { enabled: start.enabled === true, why: text(start.why) },
+		tiers: strings(raw.tiers),
+		nonce: text(raw.nonce),
+	};
+}
+
+/** `POST /api/integrate` as the `integrateStart` and `integrateApprove` methods answer. */
+export function projectIntegrateStart(raw: Raw): Static<typeof IntegrateStartOut> {
+	return {
+		status: text(raw.status),
+		run_id: text(raw.run_id),
+		original: text(raw.original),
+		url: text(raw.url),
+		resumed: raw.resumed === true,
 	};
 }
 

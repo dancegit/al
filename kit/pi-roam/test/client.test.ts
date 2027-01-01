@@ -74,6 +74,46 @@ describe("the dashboard client", () => {
 		assert.equal(fake.loginAttempts, 0);
 	});
 
+	it("calls the settlement, assign and integrate endpoints with encoded queries", async () => {
+		const client = new DashboardClient({ url: fake.url }, memorySession());
+		fake.evidence["my layer/b1b2c3d4/landed"] = {
+			layer: "my layer",
+			run: "b1b2c3d4",
+			kind: "landed",
+			found: false,
+		};
+		const evidence = await client.settleEvidence("my layer", "b1b2c3d4", "landed");
+		assert.equal(evidence.found, false);
+		assert.deepEqual(fake.last("/api/settle/evidence")?.query, {
+			layer: "my layer",
+			run: "b1b2c3d4",
+			kind: "landed",
+		});
+		await client.settle({ layer: "flask", run: "b1b2c3d4", as: "abandoned", who: "Ann" });
+		assert.equal(fake.last("/api/settle", "POST")?.body?.as, "abandoned");
+
+		fake.assignPreview["flask/b1b2c3d4"] = { kind: "resume", nonce: "n-1" };
+		const plan = await client.assignPreview("flask", "b1b2c3d4");
+		assert.equal(plan.kind, "resume");
+		assert.deepEqual(fake.last("/api/assign/preview")?.query, { layer: "flask", run: "b1b2c3d4" });
+		await client.assign({ layer: "flask", run: "b1b2c3d4", action: "start", confirm: "n-1" });
+		assert.equal(fake.last("/api/assign", "POST")?.body?.confirm, "n-1");
+
+		fake.integratePreview["flask/c1b2c3d4"] = { eligible: true, nonce: "i-1" };
+		const preview = await client.integratePreview("flask", "c1b2c3d4");
+		assert.equal(preview.eligible, true);
+		assert.deepEqual(fake.last("/api/integrate/preview")?.query, { layer: "flask", run: "c1b2c3d4" });
+		await client.integrate({ layer: "flask", run: "c1b2c3d4", action: "approve", who: "Ann" });
+		assert.deepEqual(fake.last("/api/integrate", "POST")?.body, {
+			layer: "flask",
+			run: "c1b2c3d4",
+			action: "approve",
+			who: "Ann",
+		});
+		await client.approve({ layer: "flask", run: "b1b2c3d4", what: ["vocabulary"] });
+		assert.deepEqual(fake.last("/api/approve", "POST")?.body?.what, ["vocabulary"]);
+	});
+
 	it("logs in with the password file, keeps the cookie in memory and logs in again on 401", async () => {
 		fake.password = "fake-pw";
 		const password = await passwordFile("fake-pw\n");

@@ -193,6 +193,44 @@ export class DashboardClient {
 		return this.#request("POST", "/api/approve-ship", body);
 	}
 
+	/** `POST /api/approve`: the approvals of a run stopped for a decision only a person may take. */
+	approve(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/approve", body);
+	}
+
+	/** `GET /api/settle/evidence?layer=K&run=ID&kind=landed|replaced`: evidence for a settlement. */
+	settleEvidence(layer: string, run: string, kind: string): Promise<JsonObject> {
+		const query = `layer=${encodeURIComponent(layer)}&run=${encodeURIComponent(run)}&kind=${encodeURIComponent(kind)}`;
+		return this.#request("GET", `/api/settle/evidence?${query}`);
+	}
+
+	/** `POST /api/settle`: records a person's settlement of a finished run. */
+	settle(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/settle", body);
+	}
+
+	/** `GET /api/assign/preview?layer=K&run=ID`: what giving the run to an agent would do. */
+	assignPreview(layer: string, run: string): Promise<JsonObject> {
+		const query = `layer=${encodeURIComponent(layer)}&run=${encodeURIComponent(run)}`;
+		return this.#request("GET", `/api/assign/preview?${query}`);
+	}
+
+	/** `POST /api/assign`: gives a run to an agent, approves one decision of its plan, or switches Automatic. */
+	assign(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/assign", body);
+	}
+
+	/** `GET /api/integrate/preview?layer=K&run=ID`: what integrating the run would do. */
+	integratePreview(layer: string, run: string): Promise<JsonObject> {
+		const query = `layer=${encodeURIComponent(layer)}&run=${encodeURIComponent(run)}`;
+		return this.#request("GET", `/api/integrate/preview?${query}`);
+	}
+
+	/** `POST /api/integrate`: starts or approves an integration. */
+	integrate(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/integrate", body);
+	}
+
 	async #request(method: "GET" | "POST", path: string, body?: JsonObject, retried = false): Promise<JsonObject> {
 		const headers: Record<string, string> = { Accept: "application/json" };
 		if (this.#token !== undefined) headers.Authorization = `Bearer ${this.#token}`;

@@ -20,9 +20,15 @@ import { layersPlugin } from "./plugin.ts";
 import {
 	projectAnswer,
 	projectApprove,
+	projectAssignPreview,
+	projectAssignStart,
+	projectIntegratePreview,
+	projectIntegrateStart,
 	projectLayers,
 	projectRunDetail,
 	projectRuns,
+	projectSettle,
+	projectSettleEvidence,
 	projectStart,
 	projectSummary,
 	type Raw,
@@ -140,7 +146,8 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 					return row;
 				}
 				return {
-					layers: (_, ctx) => call(ctx, async (client, cfg) => projectLayers(await client.snapshot(), cfg.launch)),
+					layers: (_, ctx) =>
+						call(ctx, async (client, cfg) => projectLayers(await client.snapshot(), cfg.launch, cfg.restart)),
 					runs: (args, ctx) => call(ctx, async (client) => projectRuns(await client.snapshot(), args)),
 					run: (args, ctx) =>
 						call(ctx, async (client) => projectRunDetail(await client.run(args.layer, args.run))),
@@ -167,6 +174,143 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							};
 							if (args.class !== undefined) body.class = args.class;
 							return projectStart(await client.start(body));
+						}),
+					restart: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const rows = rawArray((await client.snapshot()).runs).map(rawObject);
+							const row = rows.find((r) => r.id === args.run && r.layer === args.layer);
+							if (!row) throw invalid("args", "Unknown run in this dashboard");
+							const workflow = text(row.adw);
+							if (!cfg.restart?.some((entry) => entry.layer === args.layer && entry.workflow === workflow))
+								throw invalid("args", "Starting this layer and workflow again is not enabled by the operator");
+							const status = text(row.status);
+							if (status !== "failed" && status !== "died")
+								throw invalid("args", "Only a failed or died run is started again");
+							if (text(row.replaced_by)) throw invalid("args", "This run was already started again");
+							if (text(row.integrates))
+								throw invalid("args", "An integration run is not started again: integrate the run it names");
+							if (text(rawObject(row.acts_on).kind) === "batch")
+								throw invalid("args", "A batch run is started with al batch, not started again");
+							const catalog = await client.startable(args.layer);
+							const start = rawObject(catalog.start);
+							if (start.enabled !== true || catalog.layer !== args.layer)
+								throw invalid(
+									"args",
+									`starting work in layer ${args.layer} is off: ${text(start.why) || "invalid start catalog"}`,
+								);
+							return projectStart(
+								await client.start({
+									layer: args.layer,
+									again: args.run,
+									request_key: args.request_key,
+								}),
+							);
+						}),
+					approveStop: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							await current(client, cfg, args);
+							const detail = projectRunDetail(await client.run(args.layer, args.run));
+							const stop = detail.proof_stop;
+							if (
+								!stop ||
+								stop.party !== "approver" ||
+								stop.approvals.length === 0 ||
+								detail.summary.status !== "failed"
+							)
+								throw invalid("args", "This run does not wait for an approver");
+							return projectApprove(
+								await client.approve({ layer: args.layer, run: args.run, what: stop.approvals }),
+							);
+						}),
+					evidence: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							return projectSettleEvidence(await client.settleEvidence(args.layer, args.run, args.kind));
+						}),
+					settle: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							await current(client, cfg, args);
+							const who = args.who.trim();
+							if (!who) throw invalid("args", "Missing your name");
+							const body: Raw = {
+								layer: args.layer,
+								run: args.run,
+								as: args.as,
+								who,
+								note: args.note ?? "",
+							};
+							const by = (args.by ?? "").trim();
+							if (by !== "") body.by = by;
+							if (args.keep_scratch === true) body.keep_scratch = true;
+							return projectSettle(await client.settle(body));
+						}),
+					assignPreview: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							return projectAssignPreview(await client.assignPreview(args.layer, args.run));
+						}),
+					assignStart: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const row = await current(client, cfg, args);
+							if (rawObject(row.assign).script !== true)
+								throw invalid("args", "Giving runs to an agent is not generated for this layer");
+							const body: Raw = {
+								layer: args.layer,
+								run: args.run,
+								action: "start",
+								confirm: args.confirm,
+							};
+							const note = (args.note ?? "").trim();
+							if (note !== "") body.note = note;
+							if (args.override === true) body.override = true;
+							return projectAssignStart(await client.assign(body));
+						}),
+					assignApprove: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							await current(client, cfg, args);
+							const who = args.who.trim();
+							if (!who) throw invalid("args", "Missing your name");
+							return projectAssignPreview(
+								await client.assign({
+									layer: args.layer,
+									run: args.run,
+									action: "approve",
+									confirm: args.confirm,
+									item: args.item,
+									who,
+								}),
+							);
+						}),
+					integratePreview: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							return projectIntegratePreview(await client.integratePreview(args.layer, args.run));
+						}),
+					integrateStart: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							await current(client, cfg, args);
+							const body: Raw = {
+								layer: args.layer,
+								run: args.run,
+								action: "start",
+								confirm: args.confirm,
+							};
+							if (args.model_set !== undefined && args.model_set !== "") body.model_set = args.model_set;
+							return projectIntegrateStart(await client.integrate(body));
+						}),
+					integrateApprove: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							await current(client, cfg, args);
+							const who = args.who.trim();
+							if (!who) throw invalid("args", "Missing your name");
+							return projectIntegrateStart(
+								await client.integrate({
+									layer: args.layer,
+									run: args.run,
+									action: "approve",
+									who,
+								}),
+							);
 						}),
 					queue: (_, ctx) =>
 						call(ctx, async (client, cfg) => {

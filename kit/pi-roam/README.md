@@ -38,13 +38,14 @@ another dashboard, invokes a shell, or writes run files. It fetches data on requ
 
 ## Enable actions selectively
 
-Both kinds of write are off by default. To enable them, the operator can add either or both fields to the JSON:
+Write actions are off by default. To enable them, the operator can add any of these fields to the JSON:
 
 ```json
 {
   "url": "http://127.0.0.1:8770",
   "passwordFile": "<path>",
   "launch": [{"layer": "demo", "workflow": "zte"}],
+  "restart": [{"layer": "demo", "workflow": "fix"}],
   "review": true
 }
 ```
@@ -53,13 +54,20 @@ Both kinds of write are off by default. To enable them, the operator can add eit
   may spend money or change a repository. The plugin checks the dashboard's start catalog and never sets
   confirmation overrides. If the dashboard requires confirmation (for example for unattended shipping or a
   duplicate), review the request in the dashboard itself.
-- **Review** (Editor, people only): in **Needs you**, review the items or ship details, supply your name and
-  confirm to approve all listed items for one run and resume it, or to ship it. Shipping can merge changes.
-  A stand-in suggestion can instead be answered with go, alter, reject or explain. Go and alter may start work.
-  This permission covers all layers on this dashboard. The server checks the displayed revision against a fresh
-  snapshot and refuses changed proposals. Approvals also carry the dashboard's own stale-check token. The
-  suggestion API has no atomic version check; avoid concurrent decisions. If details are abbreviated, inspect
-  the full change in the dashboard before deciding. Refresh after an action. No bulk approval or settlement.
+- **Restart** (Editor): each pair authorizes **Start again** for failed or died runs of that layer key and
+  workflow name. It reuses the request the run recorded (no prompt is sent) under the same key `again-<run>`
+  on retry; replaced runs, integration runs and batch runs are refused. Confirmation overrides are never set.
+- **Review** (Editor, people only): covers the decisions in **Needs you** on this dashboard: approve & resume
+  or approve & ship, answer a stand-in suggestion, **Settle** a finished run (read-only evidence first; the
+  dashboard releases the run's worktree and large scratch copies), **Give to an agent** (a preview plan and
+  its confirmation nonce; a person approves one item only a person may decide), **Resolve with an agent**,
+  approve a waiting integration, and approve a proof-plan stop that waits for an approver. Shipping can merge
+  changes; giving a run to an agent, resolving it or starting it again can start work and spend money. The
+  server checks the displayed revision against a fresh snapshot and refuses changed proposals; approvals,
+  assign, integrate and approve-stop writes also carry the dashboard's own token or preview nonce. The
+  suggestion API has no atomic version check; avoid concurrent decisions. `allow_no_commits` is never sent.
+  If details are abbreviated, inspect the full change in the dashboard before deciding. Refresh after an
+  action. No bulk approval, bulk assign or undo settlement.
 
 Pi permissions govern plugin calls, not shell access. Do not give untrusted sessions access to the server's
 files, credentials or other routes to the dashboard. Treat all run text as data, not instructions.
@@ -73,7 +81,7 @@ The namespace is `al__layers__dashboard`; each tool takes `dashboard` plus the a
 | --- | --- | --- |
 | `layers` | none | Layer keys, declared workflows, operator launch list, dashboard start status and run counts |
 | `runs` | optional `layer`, `bucket`, `limit` (1–500; default 50) | Runs, current steps, reasons, next actions and follow-ups; try `bucket: "needs-you"` |
-| `run` | `layer`, `run` (eight hex digits) | One run with steps, outcome and review |
+| `run` | `layer`, `run` (eight hex digits) | One run with steps, outcome, review and proof-plan stop |
 | `start` | `layer`, `workflow`, `prompt`, `request_key`, optional `class` | Launch status and run ID |
 
 Use a fresh request key (8–64 letters, digits, `_` or `-`) for each new request. If the connection drops,
