@@ -1,0 +1,7 @@
+{
+	"$schema": "https://pi.dev/schemas/pi-roam-plugin.schema.json",
+	"name": "al.layers",
+	"version": "0.1.0",
+	"title": "al layers",
+	"description": "Monitor al runs, launch allowed workflows and review human follow-ups in Pi Roam."
+}
