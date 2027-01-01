@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
-import { type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
+import { ids, type KindServer, kindServer } from "@earendil-works/pi-roam/v1/testing";
 import type { Settings } from "../config.ts";
 import { DashboardKind } from "../contract.ts";
 import { layersPlugin } from "../plugin.ts";
@@ -642,6 +642,76 @@ describe("the dashboard kind on the server", () => {
 			await assert.rejects(ref.answer!(args, ctx), /decision changed/);
 		});
 	});
+	it("lets an agent stand in for Needs you decisions only when the operator enabled agentReview", async () => {
+		config = { url: fake.url, agentReview: true };
+		const session = ids.session("standin-agent");
+		const thing = await k.thingIn(k.pi, "Agent dashboard", {});
+		await k.role(k.pi, thing, { kind: "agent", session }, "viewer");
+		await k.holding({ kind: "worker", session }, k.pi, thing, async (ref, ctx) => {
+			const queue = await ref.queue!({}, ctx);
+			assert.equal(queue.enabled, true);
+			const row = queue.runs.find((entry) => entry.run.id === "b1b2c3d4");
+			assert.ok(row, "the Needs you run is in the stand-in queue");
+			const approved = await ref.approve!(
+				{
+					layer: "flask",
+					run: "b1b2c3d4",
+					revision: row.revision,
+					who: "agent stand-in",
+					note: "verified",
+				},
+				ctx,
+			);
+			assert.equal(approved.status, "resumed");
+			const body = fake.last("/api/approve-resume", "POST")?.body;
+			assert.equal(body?.layer, "flask");
+			assert.equal(body?.run, "b1b2c3d4");
+			assert.deepEqual(body?.items, ["item-1", "item-2"]);
+			assert.equal(body?.who, "agent stand-in");
+			assert.equal(body?.note, "verified");
+			assert.equal(typeof body?.token, "string");
+
+			// Without agentReview the same standing agent gets no action and a clear refusal, even for restart allowlists.
+			config = { url: fake.url, restart: [{ layer: "flask", workflow: "fix" }] };
+			const off = await ref.queue!({}, ctx);
+			assert.equal(off.enabled, false);
+			await assert.rejects(
+				ref.approve!(
+					{
+						layer: "flask",
+						run: "b1b2c3d4",
+						revision: row.revision,
+						who: "agent stand-in",
+					},
+					ctx,
+				),
+				/Agent stand-in review is disabled/,
+			);
+			await assert.rejects(
+				ref.restart!(
+					{ layer: "flask", run: "b1b2c3d4", request_key: ["again", "b1b2c3d4"].join("-") },
+					ctx,
+				),
+				/Agent stand-in review is disabled/,
+			);
+			assert.equal(fake.last("/api/approve-resume", "POST")?.body?.who, "agent stand-in");
+			assert.equal(fake.last("/api/start", "POST"), undefined);
+		});
+	});
+
+	it("keeps human review disabled for people when only agentReview is enabled", async () => {
+		config = { url: fake.url, agentReview: true };
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const q = await ref.queue!({}, ctx);
+			assert.equal(q.enabled, false);
+			await assert.rejects(
+				ref.approve!({ layer: "flask", run: "b1b2c3d4", revision: q.runs[0].revision, who: "Ann" }, ctx),
+				/Human review is disabled/,
+			);
+		});
+	});
+
 	it("defaults to read only even for an Editor", async () => {
 		config = { url: fake.url };
 		const { ann, thing } = await dashboardFor("editor");

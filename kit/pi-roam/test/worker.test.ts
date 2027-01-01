@@ -1,4 +1,4 @@
-// The dashboard exposes no human decision tools to agents.
+// The dashboard exposes read tools, workflow start and operator-gated human stand-in tools to agents.
 // The plugin is built from a copy in a temporary folder whose `node_modules` links to this one: the build reads the
 // Pi Roam package as an install outside the plugin's root, as production does (this folder's own `node_modules` sits
 // inside it).
@@ -47,12 +47,35 @@ const declared = async () => {
 	return entry;
 };
 
-it("only exposes reads and workflow start to agents", async () => {
+it("exposes reads, workflow start and operator-gated human stand-in tools to agents", async () => {
 	const entry = await declared();
 	const tools = entry.tools({} as SessionObjects);
 	assert.deepEqual(
 		tools.map((t) => agentTool(DashboardKind.name, t.name)).sort(),
-		["layers", "run", "runs", "start"].map((v) => `al__layers__dashboard__${v}`),
+		[
+			"answer",
+			"approve",
+			"approveStop",
+			"askStandin",
+			"askStandinBulk",
+			"assignApprove",
+			"assignBulkPreview",
+			"assignBulkStart",
+			"assignPreview",
+			"assignStart",
+			"evidence",
+			"integrateApprove",
+			"integratePreview",
+			"integrateStart",
+			"layers",
+			"queue",
+			"restart",
+			"run",
+			"runs",
+			"settle",
+			"start",
+			"undoSettle",
+		].map((v) => `al__layers__dashboard__${v}`),
 	);
 	assert.equal(agentKind(DashboardKind.name), "al__layers__dashboard");
 	for (const tool of tools) {
@@ -61,7 +84,16 @@ it("only exposes reads and workflow start to agents", async () => {
 		assert.equal(typeof tool.structuredOutputSchema, "object", `${tool.name} has a structured output schema`);
 		assert.equal(typeof tool.parameters, "object", `${tool.name} has a parameter schema`);
 	}
-	// Only the read-only tools are safe to replay.
+	// Only the read-only and preview tools are safe to replay.
 	const safe = tools.filter((tool) => tool.replay === "safe").map(({ name }) => name);
-	assert.deepEqual(safe.sort(), ["layers", "run", "runs"]);
+	assert.deepEqual(safe.sort(), [
+		"assignBulkPreview",
+		"assignPreview",
+		"evidence",
+		"integratePreview",
+		"layers",
+		"queue",
+		"run",
+		"runs",
+	]);
 });
