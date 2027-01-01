@@ -293,6 +293,9 @@ export class FakeDashboard {
 				};
 			}
 			if (request.path === "/api/settle") {
+				if (body.undo === true) {
+					return { status: 200, body: { status: "undone", record: { as: "abandoned", via: "stand-in" } } };
+				}
 				return {
 					status: 200,
 					body: {

@@ -36,6 +36,7 @@ import {
 	projectStandinControl,
 	projectStart,
 	projectSummary,
+	projectUndoSettle,
 	type Raw,
 	rawArray,
 	rawObject,
@@ -414,6 +415,20 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 								);
 							if (ids.length > 200) throw invalid("args", "At most 200 runs can be asked at once");
 							return projectStandinAsk(await client.standin({ layer: args.layer, runs: ids }));
+						}),
+					undoSettle: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							const snapshot = await client.snapshot();
+							const row = rawArray(snapshot.runs)
+								.map(rawObject)
+								.find((entry) => text(entry.layer) === args.layer && text(entry.id) === args.run);
+							if (!row) throw invalid("args", "Unknown run in this dashboard");
+							const settlement = rawObject(row.settlement);
+							if (Object.keys(settlement).length === 0) throw invalid("args", "This run is not settled");
+							if (text(settlement.via) !== "stand-in")
+								throw invalid("args", "Only a stand-in settlement can be undone here");
+							return projectUndoSettle(await client.undoSettle(args.layer, args.run));
 						}),
 					assignBulkPreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {

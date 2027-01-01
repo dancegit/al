@@ -13,7 +13,7 @@ import {
 	projectSettleEvidence,
 	projectSummary,
 } from "../project.ts";
-import { BulkAssignPanel, Decision, LayersPanel, RunDetailDialog } from "../web.tsx";
+import { BulkAssignPanel, Decision, LayersPanel, RunCard, RunDetailDialog } from "../web.tsx";
 
 type Row = Static<typeof QueueOut>["runs"][number];
 type Layer = Static<typeof LayerSummary>;
@@ -507,6 +507,54 @@ it("changes a layer's stand-in mode, pause and Automatic assign", async () => {
 	await page.user.click(await page.screen.findByRole("button", { name: "Pause stand-in" }));
 	await page.user.click(await page.screen.findByRole("button", { name: "Turn Automatic on" }));
 	assert.deepEqual(changes, ["rev-1:mode:auto", "rev-1:pause:true", "rev-1:auto:true"]);
+});
+
+it("offers Undo only on a stand-in settlement in the run list", async () => {
+	const page = await componentPage();
+	let undone = 0;
+	const run = projectSummary({
+		layer: "demo",
+		id: "e1b2c3d4",
+		status: "settled",
+		bucket: "settled",
+		settlement: { as: "abandoned", via: "stand-in" },
+	});
+	page.render(
+		<RunCard
+			run={run}
+			onDetail={() => {}}
+			onUndo={() => {
+				undone += 1;
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Undo settlement" }));
+	assert.equal(undone, 1);
+});
+
+it("closes the run detail dialog on Escape", async () => {
+	const page = await componentPage();
+	let closed = 0;
+	page.render(
+		<RunDetailDialog
+			layer="demo"
+			runId="a1b2c3d4"
+			load={async () =>
+				projectRunDetail({
+					summary: { layer: "demo", id: "a1b2c3d4", status: "failed", bucket: "needs-you" },
+					steps_detail: {},
+					review: {},
+					proof_plan: {},
+				})
+			}
+			onClose={() => {
+				closed += 1;
+			}}
+		/>,
+	);
+	await page.screen.findByRole("dialog");
+	await page.user.keyboard("{Escape}");
+	assert.equal(closed, 1);
 });
 
 it("shows no decision buttons when read only", async () => {

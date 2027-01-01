@@ -209,6 +209,11 @@ export class DashboardClient {
 		return this.#request("POST", "/api/settle", body);
 	}
 
+	/** `POST /api/settle {undo: true}`: takes back the last settlement of a run. */
+	undoSettle(layer: string, run: string): Promise<JsonObject> {
+		return this.#request("POST", "/api/settle", { layer, run, undo: true });
+	}
+
 	/** `POST /api/standin`: asks the stand-in about a failed, died, handed-over or waiting run. */
 	standin(body: JsonObject): Promise<JsonObject> {
 		return this.#request("POST", "/api/standin", body);

@@ -276,6 +276,17 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			return result.kind === "done" && result.value === true;
 		};
 
+	const undoFor = (run: Run) =>
+		action.run(async (ctx) => {
+			const undo = review?.undoSettle;
+			if (!undo || !read) return;
+			setMessage("");
+			const res = await undo({ layer: run.layer, run: run.id }, ctx);
+			setMessage(`${run.layer} / ${run.id}: settlement ${res.status}`);
+			const rows = await read.runs({ limit: 60 }, ctx);
+			setRuns(rows.runs);
+		});
+
 	const startWork = (input: { layer: string; workflow: string; prompt: string; key: string; klass?: Klass }) =>
 		action.run(async (ctx) => {
 			if (!launch) return false;
@@ -706,6 +717,9 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 								key={`${run.layer}/${run.id}`}
 								run={run}
 								onDetail={() => setDetail({ layer: run.layer, id: run.id })}
+								onUndo={
+									review?.undoSettle && run.settlement_via === "stand-in" ? () => void undoFor(run) : undefined
+								}
 							/>
 						))
 					)}
@@ -912,7 +926,7 @@ function RunFacts({ run }: { run: Run }) {
 }
 
 /** A run in the Running or Recent list. */
-function RunCard({ run, onDetail }: { run: Run; onDetail?: () => void }) {
+export function RunCard({ run, onDetail, onUndo }: { run: Run; onDetail?: () => void; onUndo?: () => void }) {
 	const pr = safeUrl(run.pr_url);
 	return (
 		<Card className={styles.card}>
@@ -922,6 +936,11 @@ function RunCard({ run, onDetail }: { run: Run; onDetail?: () => void }) {
 				{onDetail && (
 					<Button hierarchy="tertiary" density="compact" onClick={onDetail}>
 						Details
+					</Button>
+				)}
+				{onUndo && (
+					<Button hierarchy="tertiary" density="compact" onClick={onUndo}>
+						Undo settlement
 					</Button>
 				)}
 			</div>
@@ -1973,6 +1992,18 @@ export function RunDetailDialog({
 			.then((next) => setDetail(next))
 			.finally(() => setLoading(false));
 	}, [load]);
+
+	const closeRef = useRef(onClose);
+	closeRef.current = onClose;
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			closeRef.current();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, []);
 
 	const approve = async () => {
 		if (!approveStop) return;

@@ -15,3 +15,5 @@
   assign switch; the layer projection includes stand-in loop and Automatic assign state.
 - Bulk Give all to agents with per-run plans, a single preview nonce and revision-bound run list; ask the stand-in
   about all eligible runs of a layer.
+- Undo settlement for stand-in settlements only (fresh snapshot check); Escape closes the run detail dialog; narrow
+  layout styles.

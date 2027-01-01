@@ -292,6 +292,7 @@ describe("the dashboard kind on the server", () => {
 			assert.equal(ref.assignBulkPreview, undefined);
 			assert.equal(ref.assignBulkStart, undefined);
 			assert.equal(ref.askStandinBulk, undefined);
+			assert.equal(ref.undoSettle, undefined);
 
 			const listed = await ref.layers!({}, ctx);
 			const { revision, ...layer } = listed.layers[0];
@@ -1073,6 +1074,46 @@ describe("the dashboard kind on the server", () => {
 				fake.requests.filter((entry) => entry.path === "/api/assign" && entry.body?.action === "bulk").length,
 				1,
 			);
+		});
+	});
+
+	it("undoes only a stand-in settlement from the fresh snapshot", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			fake.snapshot = {
+				...snapshotFixture(),
+				runs: [
+					{
+						...WAITING_APPROVAL,
+						status: "settled",
+						bucket: "settled",
+						settlement: { as: "abandoned", via: "stand-in" },
+					},
+				],
+			};
+			const undone = await ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx);
+			assert.equal(undone.status, "undone");
+			assert.deepEqual(fake.last("/api/settle", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				undo: true,
+			});
+
+			fake.snapshot = {
+				...snapshotFixture(),
+				runs: [
+					{
+						...WAITING_APPROVAL,
+						status: "settled",
+						bucket: "settled",
+						settlement: { as: "abandoned", via: "dashboard" },
+					},
+				],
+			};
+			await assert.rejects(ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx), /Only a stand-in settlement/);
+			fake.snapshot = snapshotFixture();
+			await assert.rejects(ref.undoSettle!({ layer: "flask", run: "b1b2c3d4" }, ctx), /not settled/);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/settle").length, 1);
 		});
 	});
 

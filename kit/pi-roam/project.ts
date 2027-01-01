@@ -29,6 +29,7 @@ import type {
 	StandinAskOut,
 	StandinControlOut,
 	StartOut,
+	UndoSettleOut,
 } from "./contract.ts";
 
 /** A JSON object as the dashboard answers it. */
@@ -196,6 +197,7 @@ export function projectSummary(raw: Raw): Static<typeof RunSummary> {
 		pr_number: numberOrNull(pr.number),
 		pr_url: text(pr.url),
 		settlement: hasSettlement ? text(rawObject(raw.settlement).as) : null,
+		settlement_via: hasSettlement ? text(rawObject(raw.settlement).via) : "",
 		approval: projectApproval(raw.approval),
 		suggestion: projectSuggestion(rawObject(raw.suggestion)),
 	};
@@ -328,6 +330,11 @@ export function projectSettleEvidence(raw: Raw): Static<typeof SettleEvidenceOut
 		no_commits: raw.no_commits === true,
 		offer: strings(raw.offer),
 	};
+}
+
+/** `POST /api/settle {undo: true}` as the `undoSettle` method answers. */
+export function projectUndoSettle(raw: Raw): Static<typeof UndoSettleOut> {
+	return { status: text(raw.status) };
 }
 
 /** `POST /api/standin` as the `askStandin` method answers. */

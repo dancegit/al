@@ -91,6 +91,9 @@ describe("the dashboard client", () => {
 		});
 		await client.settle({ layer: "flask", run: "b1b2c3d4", as: "abandoned", who: "Ann" });
 		assert.equal(fake.last("/api/settle", "POST")?.body?.as, "abandoned");
+		const undone = await client.undoSettle("flask", "b1b2c3d4");
+		assert.equal(undone.status, "undone");
+		assert.deepEqual(fake.last("/api/settle", "POST")?.body, { layer: "flask", run: "b1b2c3d4", undo: true });
 
 		fake.assignPreview["flask/b1b2c3d4"] = { kind: "resume", nonce: "n-1" };
 		const plan = await client.assignPreview("flask", "b1b2c3d4");
