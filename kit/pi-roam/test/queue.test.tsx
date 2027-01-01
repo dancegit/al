@@ -3,8 +3,14 @@ import { it } from "node:test";
 import type { Static } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { DashboardKind, DashboardView, type QueueOut } from "../contract.ts";
-import { projectSummary } from "../project.ts";
-import { Decision } from "../web.tsx";
+import {
+	projectAssignPreview,
+	projectIntegratePreview,
+	projectRunDetail,
+	projectSettleEvidence,
+	projectSummary,
+} from "../project.ts";
+import { Decision, RunDetailDialog } from "../web.tsx";
 
 type Row = Static<typeof QueueOut>["runs"][number];
 
@@ -104,6 +110,229 @@ it("requires change text for an alter answer to a suggestion", async () => {
 	await page.user.type(page.screen.getByLabelText("The change to make"), "Add a test");
 	await page.user.click(confirm);
 	assert.deepEqual(sent, [["alter", "", "Add a test"]]);
+});
+
+it("starts a failed run again only after confirmation", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "e1b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
+	};
+	const calls: string[] = [];
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				restart: async () => {
+					calls.push("restart");
+					return true;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Start again" }));
+	await page.screen.findByText(/The new run uses the request run e1b2c3d4 recorded/);
+	assert.equal(calls.length, 0);
+	await page.user.click(await page.screen.findByRole("button", { name: "Confirm start again" }));
+	assert.deepEqual(calls, ["restart"]);
+});
+
+it("shows settlement evidence first and settles with the prefilled proposal", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "f1b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
+	};
+	const settled: { as: string; by: string; note: string; who: string }[] = [];
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				evidence: async (kind) =>
+					projectSettleEvidence({
+						layer: "demo",
+						run: "f1b2c3d4",
+						kind,
+						found: true,
+						as: "landed",
+						by: "1234567",
+						note: "landed (merge) on main",
+						evidence: ["tip 1234567 is on main"],
+					}),
+				settle: async (input) => {
+					settled.push(input);
+					return true;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Settle" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Check if it has landed" }));
+	await page.screen.findByText(/Proposed: settle as landed by 1234567/);
+	await page.user.type(page.screen.getByLabelText("Your name"), "Ann");
+	await page.user.click(await page.screen.findByRole("button", { name: "Settle as landed by 1234567" }));
+	assert.deepEqual(settled, [{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann" }]);
+});
+
+it("gives a run to an agent only with its plan, an override when limited and a confirmation", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({
+			layer: "demo",
+			id: "a2b2c3d4",
+			adw: "fix",
+			status: "handed-over",
+			bucket: "needs-you",
+		}),
+	};
+	const plan = projectAssignPreview({
+		run: "a2b2c3d4",
+		title: "Fix it",
+		status: "handed-over",
+		stop: { status: "handed-over", why: "the review rejected it" },
+		kind: "blockers",
+		summary: "address 2 blockers and review once more",
+		steps: ["apply branch", "address the blockers with the review's patch round:"],
+		decisions: [{ id: "d1", kind: "decision", text: "Approve this item", approvable: true }],
+		clicks: 2,
+		left: 0,
+		blocked: "limit",
+		blocked_why: "given to an agent twice already",
+		start: { enabled: true },
+		nonce: "n-1",
+	});
+	const started: { confirm: string; note: string; override: boolean }[] = [];
+	const approved: { confirm: string; item: string; who: string }[] = [];
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				assignPreview: async () => plan,
+				assignStart: async (input) => {
+					started.push(input);
+					return true;
+				},
+				assignApprove: async (input) => {
+					approved.push(input);
+					return plan;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Give to an agent" }));
+	await page.screen.findByText("address 2 blockers and review once more");
+	const startButton = await page.screen.findByRole("button", { name: "Start" });
+	assert.ok(startButton.hasAttribute("disabled"));
+	await page.user.click(page.screen.getByRole("checkbox"));
+	assert.ok(!startButton.hasAttribute("disabled"));
+	await page.user.type(page.screen.getByLabelText("A sentence for the agent (optional)"), "please");
+	await page.user.click(startButton);
+	assert.deepEqual(started, [{ confirm: "n-1", note: "please", override: true }]);
+
+	// Reopen the plan and approve the item only a person may decide.
+	await page.user.click(await page.screen.findByRole("button", { name: "Give to an agent" }));
+	await page.screen.findByText("Approve this item");
+	await page.user.type(page.screen.getByLabelText("Your name (for the approval)"), "Ann");
+	const approveButton = await page.screen.findByRole("button", { name: "I approve this, continue" });
+	await page.user.click(approveButton);
+	assert.deepEqual(approved, [{ confirm: "n-1", item: "d1", who: "Ann" }]);
+});
+
+it("previews an integration and starts it with the preview's confirmation", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "b2b2c3d4", adw: "fix", status: "handed-over", bucket: "needs-you" }),
+	};
+	const started: { confirm: string; modelSet: string }[] = [];
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				integratePreview: async () =>
+					projectIntegratePreview({
+						eligible: true,
+						run: "b2b2c3d4",
+						branch: "agent/b2b2c3d4",
+						tip: "1234567",
+						target: "main",
+						target_head: "89abcde",
+						conflicts: ["a.py"],
+						steps: ["prepare", "resolve", "ship"],
+						start: { enabled: true },
+						tiers: ["base"],
+						nonce: "i-1",
+					}),
+				integrateStart: async (input) => {
+					started.push(input);
+					return true;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Resolve with an agent" }));
+	await page.screen.findByText(/Conflicted files: a\.py/);
+	await page.user.click(await page.screen.findByRole("button", { name: "Start the integration" }));
+	assert.deepEqual(started, [{ confirm: "i-1", modelSet: "" }]);
+});
+
+it("shows a run's detail and approves a proof-plan stop that waits for an approver", async () => {
+	const page = await componentPage();
+	const detail = projectRunDetail({
+		summary: {
+			layer: "demo",
+			id: "c2b2c3d4",
+			adw: "fix",
+			status: "failed",
+			bucket: "needs-you",
+			title: "Fix the parser",
+			reason: "the vocabulary change needs an approver",
+			failed_step: "prove",
+			steps: [{ name: "prove", kind: "check", status: "failed" }],
+		},
+		steps_detail: { prove: { status: "failed", detail: "needs approver" } },
+		review: { mode: "auto", success: false, summary: "Not yet.", rounds: [{}] },
+		proof_plan: {
+			table: "parsed",
+			rows: [],
+			stopped: { at: "prove", party: "approver", reason: "needs an approver", approvals: ["vocabulary"] },
+		},
+	});
+	let approved = 0;
+	page.render(
+		<RunDetailDialog
+			layer="demo"
+			runId="c2b2c3d4"
+			load={async () => detail}
+			approveStop={async () => {
+				approved += 1;
+				return "resumed — approvals recorded";
+			}}
+			onClose={() => {}}
+		/>,
+	);
+	await page.screen.findByText("Fix the parser");
+	await page.screen.findByText(/who can clear it: approver/);
+	await page.user.click(await page.screen.findByRole("button", { name: "Approve vocabulary" }));
+	await page.screen.findByText(/Approved: resumed — approvals recorded/);
+	assert.equal(approved, 1);
 });
 
 it("shows no decision buttons when read only", async () => {

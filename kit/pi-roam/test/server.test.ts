@@ -227,6 +227,7 @@ describe("the dashboard kind on the server", () => {
 				{ layer: "flask", workflow: "zte" },
 				{ layer: "flask", workflow: "fix" },
 			],
+			restart: [{ layer: "flask", workflow: "fix" }],
 			review: true,
 		};
 		fake.snapshot = snapshotFixture();
@@ -264,6 +265,11 @@ describe("the dashboard kind on the server", () => {
 			assert.notEqual(ref.run, undefined);
 			assert.equal(ref.start, undefined);
 			assert.equal(ref.answer, undefined);
+			assert.equal(ref.restart, undefined);
+			assert.equal(ref.settle, undefined);
+			assert.equal(ref.assignPreview, undefined);
+			assert.equal(ref.integratePreview, undefined);
+			assert.equal(ref.approveStop, undefined);
 
 			assert.deepEqual(await ref.layers!({}, ctx), {
 				layers: [
@@ -274,6 +280,7 @@ describe("the dashboard kind on the server", () => {
 						description: "A flask app",
 						adws: ["zte", "fix"],
 						launch_allowed: ["zte", "fix"],
+						restart_allowed: ["fix"],
 						runs: 3,
 						running: 1,
 						needs_you: 2,
@@ -530,6 +537,312 @@ describe("the dashboard kind on the server", () => {
 		} finally {
 			await rm(dir, { recursive: true, force: true });
 		}
+	});
+
+	it("starts a failed run again only when the operator allows that layer and workflow", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const started = await ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: "again-b1b2c3d4" }, ctx);
+			assert.deepEqual(started, {
+				status: "started",
+				run_id: "aaaaaaaa",
+				url: "#/run/flask/aaaaaaaa",
+				existing: false,
+				message: "",
+				queued: "",
+			});
+			const sent = fake.last("/api/start", "POST");
+			assert.deepEqual(sent?.body, { layer: "flask", again: "b1b2c3d4", request_key: "again-b1b2c3d4" });
+
+			// The workflow zte is not in the operator's restart allowlist.
+			fake.snapshot = { layers: [], runs: [{ ...WAITING_APPROVAL, id: "d1b2c3d4", adw: "zte" }] };
+			await assert.rejects(
+				ref.restart!({ layer: "flask", run: "d1b2c3d4", request_key: "again-d1b2c3d4" }, ctx),
+				/not enabled by the operator/,
+			);
+			// A running run, a replaced run, an integration run and a batch run are refused before any write.
+			fake.snapshot = { layers: [], runs: [{ ...WAITING_APPROVAL, status: "running" }] };
+			await assert.rejects(
+				ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: "again-b1b2c3d4" }, ctx),
+				/Only a failed or died run/,
+			);
+			fake.snapshot = {
+				layers: [],
+				runs: [{ ...WAITING_APPROVAL, replaced_by: "e1b2c3d4" }],
+			};
+			await assert.rejects(
+				ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: "again-b1b2c3d4" }, ctx),
+				/already started again/,
+			);
+			fake.snapshot = { layers: [], runs: [{ ...WAITING_APPROVAL, integrates: "a1b2c3d4" }] };
+			await assert.rejects(
+				ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: "again-b1b2c3d4" }, ctx),
+				/is not started again/,
+			);
+			fake.snapshot = { layers: [], runs: [{ ...WAITING_APPROVAL, acts_on: { kind: "batch" } }] };
+			await assert.rejects(
+				ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: "again-b1b2c3d4" }, ctx),
+				/batch run/,
+			);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/start").length, 1);
+		});
+	});
+
+	it("settles a run on the revision the queue showed, after reading evidence", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const evidence = await ref.evidence!({ layer: "flask", run: "b1b2c3d4", kind: "landed" }, ctx);
+			assert.equal(evidence.found, false);
+			assert.deepEqual(
+				{ layer: evidence.layer, run: evidence.run, kind: evidence.kind },
+				{ layer: "flask", run: "b1b2c3d4", kind: "landed" },
+			);
+			assert.deepEqual(fake.last("/api/settle/evidence")?.query, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				kind: "landed",
+			});
+
+			const [row] = (await ref.queue!({}, ctx)).runs;
+			const args = {
+				layer: "flask",
+				run: "b1b2c3d4",
+				revision: row.revision,
+				as: "abandoned" as const,
+				who: "Ann",
+				note: "duplicate",
+			};
+			const settled = await ref.settle!(args, ctx);
+			assert.deepEqual(
+				{ status: settled.status, as: settled.as, who: settled.who, note: settled.note },
+				{ status: "settled", as: "abandoned", who: "Ann", note: "duplicate" },
+			);
+			assert.deepEqual(fake.last("/api/settle", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				as: "abandoned",
+				who: "Ann",
+				note: "duplicate",
+			});
+
+			await assert.rejects(ref.settle!({ ...args, who: "   " }, ctx), /Missing your name/);
+
+			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, reason: "changed" }] };
+			await assert.rejects(ref.settle!(args, ctx), /decision changed/);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/settle").length, 1);
+		});
+	});
+
+	it("shows the assign plan and gives the run to an agent only with its confirmation", async () => {
+		fake.snapshot = {
+			...snapshotFixture(),
+			runs: [{ ...WAITING_APPROVAL, assign: { script: true, attempts: [], clicks: 0, left: 2 } }],
+		};
+		fake.assignPreview["flask/b1b2c3d4"] = {
+			run: "b1b2c3d4",
+			asked: "b1b2c3d4",
+			title: "Fix the parser",
+			status: "failed",
+			stop: { status: "failed", step: "tests", kind: "check", key: "step:tests", why: "tests: exit 1" },
+			kind: "resume",
+			summary: "resume from tests, unchanged",
+			steps: ["resume run b1b2c3d4 from step tests"],
+			moved: true,
+			decisions: [
+				{
+					id: "d1",
+					kind: "decision",
+					text: "Approve the plan",
+					path: "",
+					approvable: true,
+					approved: null,
+				},
+			],
+			blockers: [],
+			found: [],
+			commands: [],
+			integrate: null,
+			source: "b1b2c3d4",
+			from_step: "tests",
+			tier: "",
+			attempts: [],
+			clicks: 0,
+			left: 2,
+			same_reason: false,
+			blocked: "",
+			blocked_why: "",
+			start: { enabled: true, why: "" },
+			tiers: ["base"],
+			nonce: "n-1",
+		};
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const plan = await ref.assignPreview!({ layer: "flask", run: "b1b2c3d4" }, ctx);
+			assert.equal(plan.kind, "resume");
+			assert.equal(plan.nonce, "n-1");
+			assert.equal(plan.decisions[0]?.text, "Approve the plan");
+
+			const [{ revision }] = (await ref.queue!({}, ctx)).runs;
+			const started = await ref.assignStart!(
+				{
+					layer: "flask",
+					run: "b1b2c3d4",
+					revision,
+					confirm: "n-1",
+					note: "  please fix  ",
+					override: true,
+				},
+				ctx,
+			);
+			assert.equal(started.status, "started");
+			assert.equal(started.run_id, "bbbbbbbb");
+			assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				action: "start",
+				confirm: "n-1",
+				note: "please fix",
+				override: true,
+			});
+
+			await ref.assignStart!({ layer: "flask", run: "b1b2c3d4", revision, confirm: "n-2" }, ctx);
+			assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				action: "start",
+				confirm: "n-2",
+			});
+
+			const after = await ref.assignApprove!(
+				{ layer: "flask", run: "b1b2c3d4", revision, confirm: "n-3", item: "d1", who: "Ann" },
+				ctx,
+			);
+			assert.equal(after.nonce, "n-1");
+			assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				action: "approve",
+				confirm: "n-3",
+				item: "d1",
+				who: "Ann",
+			});
+
+			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, assign: { script: false } }] };
+			await assert.rejects(
+				ref.assignStart!({ layer: "flask", run: "b1b2c3d4", revision, confirm: "n-4" }, ctx),
+				/not generated/,
+			);
+			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, reason: "changed" }] };
+			await assert.rejects(
+				ref.assignApprove!(
+					{ layer: "flask", run: "b1b2c3d4", revision, confirm: "n-5", item: "d1", who: "Ann" },
+					ctx,
+				),
+				/decision changed/,
+			);
+		});
+	});
+
+	it("previews an integration and starts or approves it on the revision shown", async () => {
+		fake.integratePreview["flask/c1b2c3d4"] = {
+			eligible: true,
+			reason: "",
+			why: "",
+			run: "c1b2c3d4",
+			branch: "agent/c1b2c3d4",
+			tip: "1234567",
+			target: "main",
+			target_head: "89abcde",
+			clean: false,
+			conflicts: ["a.py"],
+			generated: [],
+			approval: "person",
+			ahead: [],
+			steps: ["prepare", "resolve", "ship"],
+			start: { enabled: true, why: "" },
+			tiers: ["base"],
+			nonce: "i-1",
+		};
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const preview = await ref.integratePreview!({ layer: "flask", run: "c1b2c3d4" }, ctx);
+			assert.equal(preview.eligible, true);
+			assert.equal(preview.nonce, "i-1");
+			assert.deepEqual(preview.conflicts, ["a.py"]);
+
+			const queue = await ref.queue!({}, ctx);
+			const revision = queue.runs.find((row) => row.run.id === "c1b2c3d4")?.revision ?? "";
+			const started = await ref.integrateStart!(
+				{ layer: "flask", run: "c1b2c3d4", revision, confirm: "i-1", model_set: "base" },
+				ctx,
+			);
+			assert.equal(started.status, "started");
+			assert.equal(started.run_id, "cccccccc");
+			assert.deepEqual(fake.last("/api/integrate", "POST")?.body, {
+				layer: "flask",
+				run: "c1b2c3d4",
+				action: "start",
+				confirm: "i-1",
+				model_set: "base",
+			});
+
+			const approved = await ref.integrateApprove!({ layer: "flask", run: "c1b2c3d4", revision, who: "Ann" }, ctx);
+			assert.equal(approved.resumed, false);
+			assert.deepEqual(fake.last("/api/integrate", "POST")?.body, {
+				layer: "flask",
+				run: "c1b2c3d4",
+				action: "approve",
+				who: "Ann",
+			});
+
+			fake.snapshot = { ...snapshotFixture(), runs: [{ ...SHIP_APPROVAL, reason: "changed" }] };
+			await assert.rejects(
+				ref.integrateStart!({ layer: "flask", run: "c1b2c3d4", revision, confirm: "i-2" }, ctx),
+				/decision changed/,
+			);
+		});
+	});
+
+	it("approves the proof-plan stop of a run that waits for an approver", async () => {
+		fake.runDetail["flask/b1b2c3d4"] = {
+			...runDetailFixture(),
+			proof_plan: {
+				table: "parsed",
+				rows: [],
+				stopped: {
+					at: "prove",
+					outcome: "needs-approver",
+					party: "approver",
+					reason: "the vocabulary change needs an approver",
+					question: "",
+					approvals: ["vocabulary"],
+				},
+			},
+		};
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const detail = await ref.run!({ layer: "flask", run: "b1b2c3d4" }, ctx);
+			assert.equal(detail.proof_stop?.party, "approver");
+			assert.deepEqual(detail.proof_stop?.approvals, ["vocabulary"]);
+			const [{ revision }] = (await ref.queue!({}, ctx)).runs;
+			const approved = await ref.approveStop!({ layer: "flask", run: "b1b2c3d4", revision }, ctx);
+			assert.equal(approved.status, "resumed");
+			assert.deepEqual(fake.last("/api/approve", "POST")?.body, {
+				layer: "flask",
+				run: "b1b2c3d4",
+				what: ["vocabulary"],
+			});
+
+			fake.runDetail["flask/b1b2c3d4"] = {
+				...runDetailFixture(),
+				proof_plan: { table: "parsed", rows: [], stopped: { at: "prove", party: "person", approvals: [] } },
+			};
+			await assert.rejects(
+				ref.approveStop!({ layer: "flask", run: "b1b2c3d4", revision }, ctx),
+				/does not wait for an approver/,
+			);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/approve").length, 1);
+		});
 	});
 
 	it("sends a configured token as a Bearer token", async () => {

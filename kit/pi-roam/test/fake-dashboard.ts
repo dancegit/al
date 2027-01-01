@@ -45,6 +45,12 @@ export class FakeDashboard {
 	startable: Record<string, Record<string, unknown>> = {};
 	/** `GET /api/run?layer=K&run=ID`'s answers by `K/ID`. */
 	runDetail: Record<string, Record<string, unknown>> = {};
+	/** `GET /api/assign/preview?layer=K&run=ID`'s answers by `K/ID`. */
+	assignPreview: Record<string, Record<string, unknown>> = {};
+	/** `GET /api/integrate/preview?layer=K&run=ID`'s answers by `K/ID`. */
+	integratePreview: Record<string, Record<string, unknown>> = {};
+	/** `GET /api/settle/evidence?layer=K&run=ID&kind=X`'s answers by `K/ID/kind`. */
+	evidence: Record<string, Record<string, unknown>> = {};
 	/** Per-path replies for POST routes (or GET paths), overriding the defaults. */
 	replies: Record<string, FakeHandler> = {};
 	url = "";
@@ -168,6 +174,35 @@ export class FakeDashboard {
 					? { status: 404, body: { error: "no such run" } }
 					: { status: 200, body: answer };
 			}
+			if (request.path === "/api/assign/preview") {
+				const key = `${request.query.layer ?? ""}/${request.query.run ?? ""}`;
+				const answer = this.assignPreview[key];
+				return answer === undefined
+					? { status: 404, body: { error: "no such run" } }
+					: { status: 200, body: answer };
+			}
+			if (request.path === "/api/integrate/preview") {
+				const key = `${request.query.layer ?? ""}/${request.query.run ?? ""}`;
+				const answer = this.integratePreview[key];
+				return answer === undefined
+					? { status: 404, body: { error: "no such run" } }
+					: { status: 200, body: answer };
+			}
+			if (request.path === "/api/settle/evidence") {
+				const key = `${request.query.layer ?? ""}/${request.query.run ?? ""}/${request.query.kind ?? ""}`;
+				const answer = this.evidence[key] ?? {
+					layer: request.query.layer ?? "",
+					run: request.query.run ?? "",
+					kind: request.query.kind ?? "",
+					found: false,
+					as: "landed",
+					by: "",
+					note: "",
+					evidence: ["tip is not on main"],
+					why: "tip is not on main",
+				};
+				return { status: 200, body: answer };
+			}
 			return { status: 404, body: { error: "not found" } };
 		}
 		if (request.method === "POST") {
@@ -210,6 +245,68 @@ export class FakeDashboard {
 						message: "merged into main",
 						run_id: run,
 						url: `#/run/${String(body.layer ?? "")}/${run}`,
+					},
+				};
+			}
+			if (request.path === "/api/approve") {
+				const run = String(body.run ?? "");
+				return {
+					status: 202,
+					body: {
+						status: "resumed",
+						message: "approvals recorded",
+						url: `#/run/${String(body.layer ?? "")}/${run}`,
+					},
+				};
+			}
+			if (request.path === "/api/settle") {
+				return {
+					status: 200,
+					body: {
+						status: "settled",
+						record: {
+							as: String(body.as ?? ""),
+							by: String(body.by ?? ""),
+							note: String(body.note ?? ""),
+							who: String(body.who ?? ""),
+							at: "2027-01-01T00:00:00Z",
+							via: "dashboard",
+						},
+						worktree: "",
+						scratch: null,
+					},
+				};
+			}
+			if (request.path === "/api/assign") {
+				const run = String(body.run ?? "");
+				if (body.action === "approve") {
+					const answer = this.assignPreview[`${String(body.layer ?? "")}/${run}`];
+					return answer === undefined
+						? { status: 404, body: { error: "no such run" } }
+						: { status: 200, body: answer };
+				}
+				return {
+					status: 202,
+					body: {
+						status: "started",
+						kind: "resume",
+						run,
+						run_id: "bbbbbbbb",
+						attempt: 2,
+						url: `#/run/${String(body.layer ?? "")}/bbbbbbbb`,
+					},
+				};
+			}
+			if (request.path === "/api/integrate") {
+				const run = String(body.run ?? "");
+				return {
+					status: 202,
+					body: {
+						status: "started",
+						run_id: "cccccccc",
+						original: run,
+						url: `#/run/${String(body.layer ?? "")}/cccccccc`,
+						resumed: false,
 					},
 				};
 			}

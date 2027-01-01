@@ -1,10 +1,12 @@
 // The dashboard's page: a Needs you queue with buttons for a person's decisions (approve & resume, approve & ship,
-// answer a suggestion), the running and recent runs, and a Start work form when the operator has allowed workflows.
-// It reads on open; nothing is polled.
+// answer a suggestion, start again, settle, give to an agent, integrate, approve a proof-plan stop), the running
+// and recent runs, a Start work form when the operator has allowed workflows, and a run detail dialog. It reads on
+// open and polls every 30 seconds while visible.
 import { Button, Card, Heading, InlineCode, Input, Stack, Text, TextArea } from "@earendil-works/elanor-react";
-import { defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
+import { type Context, defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
+import type { AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
 import {
 	DashboardKind,
 	DashboardView,
@@ -12,7 +14,9 @@ import {
 	type LayerSummary,
 	type QueueOut,
 	type RunApproval,
+	type RunDetail,
 	type RunSummary,
+	type SettleAs,
 	type WorkflowClass,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -38,6 +42,13 @@ type Row = Static<typeof QueueOut>["runs"][number];
 type Klass = Static<typeof WorkflowClass>;
 type Choice = Static<typeof DecisionAnswer> | "approve";
 type Tab = "needs" | "running" | "recent";
+type Tool = "restart" | "settle" | "assign" | "integrate" | "approveIntegrate";
+
+type Evidence = Static<typeof SettleEvidenceOut>;
+type AssignPlan = Static<typeof AssignPreviewOut>;
+type IntegratePlan = Static<typeof IntegratePreviewOut>;
+type Detail = Static<typeof RunDetail>;
+type SettleKind = Static<typeof SettleAs>;
 
 const ANSWERS = ["go", "alter", "reject", "explain"] as const;
 const ANSWER_LABEL: Record<(typeof ANSWERS)[number], string> = {
@@ -47,6 +58,31 @@ const ANSWER_LABEL: Record<(typeof ANSWERS)[number], string> = {
 	explain: "Explain",
 };
 const CLASSES: readonly Klass[] = ["chore", "bug", "feature", "patch"];
+const SETTLE_KINDS: readonly SettleKind[] = ["landed", "superseded", "abandoned", "shipped"];
+const ASSIGN_KINDS: Record<string, string> = {
+	integrate: "bring it onto its target",
+	blockers: "address the review's blockers",
+	proof: "collect the proof",
+	person: "a person decides",
+	check: "resume from the failed check",
+	resume: "resume",
+	"start-again": "start again",
+	none: "nothing to give",
+};
+
+/** What the card's tools can do; a property is present only when the tick, the operator's config and the run allow it. */
+export type DecisionActions = {
+	restart?: () => Promise<boolean>;
+	evidence?: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
+	settle?: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	assignPreview?: () => Promise<AssignPlan>;
+	assignStart?: (input: { confirm: string; note: string; override: boolean }) => Promise<boolean>;
+	assignApprove?: (input: { confirm: string; item: string; who: string }) => Promise<AssignPlan>;
+	integratePreview?: () => Promise<IntegratePlan>;
+	integrateStart?: (input: { confirm: string; modelSet: string }) => Promise<boolean>;
+	integrateApprove?: (who: string) => Promise<boolean>;
+	detail?: () => void;
+};
 
 /** A link only for an http(s) URL (run text is untrusted). */
 function safeUrl(url: string): string | undefined {
@@ -60,6 +96,14 @@ function newKey(): string {
 	return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function settleKind(value: string): SettleKind {
+	return (SETTLE_KINDS as readonly string[]).includes(value) ? (value as SettleKind) : "abandoned";
+}
+
+function errorText(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 	const action = useAction(held);
 	const read = held.can.read;
@@ -70,22 +114,27 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 	const [runs, setRuns] = useState<Run[]>();
 	const [layers, setLayers] = useState<Layer[]>();
 	const [message, setMessage] = useState("");
+	const [detail, setDetail] = useState<{ layer: string; id: string; revision?: string }>();
 	const started = useRef(false);
 
-	const load = (which: Tab) =>
+	const refreshNeeds = async (ctx: Context) => {
+		if (!read) return;
+		const r = await read.layers({}, ctx);
+		setLayers(r.layers);
+		if (review) {
+			setQueue(await review.queue({}, ctx));
+		} else {
+			const rows = await read.runs({ bucket: "needs-you", limit: 200 }, ctx);
+			setQueue({ enabled: false, runs: rows.runs.map((run) => ({ run, revision: "" })) });
+		}
+	};
+
+	const load = (which: Tab, quiet = false) =>
 		action.run(async (ctx) => {
 			if (!read) return;
-			setMessage("");
+			if (!quiet) setMessage("");
 			if (which === "needs") {
-				const r = await read.layers({}, ctx);
-				setLayers(r.layers);
-				setRuns(undefined);
-				if (review) {
-					setQueue(await review.queue({}, ctx));
-				} else {
-					const rows = await read.runs({ bucket: "needs-you", limit: 200 }, ctx);
-					setQueue({ enabled: false, runs: rows.runs.map((run) => ({ run, revision: "" })) });
-				}
+				await refreshNeeds(ctx);
 				return;
 			}
 			const r = await read.layers({}, ctx);
@@ -101,6 +150,18 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 		void load("needs");
 		// biome-ignore lint/correctness/useExhaustiveDependencies: load once per visit
 	}, [load]);
+
+	// Poll the visible tab every 30 seconds; never while another call is out.
+	const live = useRef({ tab, load, pending: action.pending });
+	live.current = { tab, load, pending: action.pending };
+	useEffect(() => {
+		const timer = setInterval(() => {
+			if (live.current.pending) return;
+			if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+			void live.current.load(live.current.tab, true);
+		}, 30_000);
+		return () => clearInterval(timer);
+	}, []);
 
 	if (!read) return null;
 
@@ -119,7 +180,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					? await review.approve({ ...base, who, note }, ctx)
 					: await review.answer({ ...base, answer: choice, text: note }, ctx);
 			setMessage(`${row.run.layer} / ${row.run.id}: ${reply.status}${reply.message ? ` — ${reply.message}` : ""}`);
-			setQueue(await review.queue({}, ctx));
+			await refreshNeeds(ctx);
 		});
 
 	const startWork = (input: { layer: string; workflow: string; prompt: string; key: string; klass?: Klass }) =>
@@ -141,6 +202,247 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			);
 			return true;
 		});
+
+	const restartFor = (row: Row) => async (): Promise<boolean> => {
+		const restart = launch?.restart;
+		if (!restart) return false;
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			const res = await restart(
+				{
+					layer: row.run.layer,
+					run: row.run.id,
+					request_key: `again-${row.run.id}`,
+				},
+				ctx,
+			);
+			setMessage(
+				`Start again ${row.run.layer} / ${row.run.workflow}: ${res.status}${res.run_id ? ` — run ${res.run_id}` : ""}${res.existing ? " — existing run" : ""}${res.message ? ` — ${res.message}` : ""}`,
+			);
+			await refreshNeeds(ctx);
+			return true;
+		});
+		return result.kind === "done" && result.value === true;
+	};
+
+	const evidenceFor =
+		(row: Row) =>
+		async (kind: "landed" | "replaced"): Promise<Evidence | undefined> => {
+			const evidence = review?.evidence;
+			if (!evidence) return undefined;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				return await evidence({ layer: row.run.layer, run: row.run.id, kind }, ctx);
+			});
+			return result.kind === "done" ? result.value : undefined;
+		};
+
+	const settleFor =
+		(row: Row) =>
+		async (input: { as: SettleKind; by: string; note: string; who: string }): Promise<boolean> => {
+			const settle = review?.settle;
+			if (!settle) return false;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const by = input.by.trim();
+				const res = await settle(
+					{
+						layer: row.run.layer,
+						run: row.run.id,
+						revision: row.revision,
+						as: input.as,
+						who: input.who,
+						note: input.note,
+						...(by === "" ? {} : { by }),
+					},
+					ctx,
+				);
+				setMessage(
+					`${row.run.layer} / ${row.run.id}: settled as ${res.as}${res.by ? ` by ${res.by}` : ""}${res.who ? ` (${res.who})` : ""}`,
+				);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
+
+	const assignPreviewFor = (row: Row) => async (): Promise<AssignPlan> => {
+		const preview = review?.assignPreview;
+		if (!preview) throw new Error("Human review is not enabled");
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			return await preview({ layer: row.run.layer, run: row.run.id }, ctx);
+		});
+		if (result.kind === "done") return result.value;
+		throw new Error(result.kind === "failed" ? result.error : "busy");
+	};
+
+	const assignStartFor =
+		(row: Row) =>
+		async (input: { confirm: string; note: string; override: boolean }): Promise<boolean> => {
+			const start = review?.assignStart;
+			if (!start) return false;
+			const note = input.note.trim();
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await start(
+					{
+						layer: row.run.layer,
+						run: row.run.id,
+						revision: row.revision,
+						confirm: input.confirm,
+						...(note === "" ? {} : { note }),
+						...(input.override ? { override: true } : {}),
+					},
+					ctx,
+				);
+				setMessage(
+					`Give to an agent ${row.run.layer} / ${res.run || row.run.id}: ${res.status}${res.kind ? ` (${res.kind})` : ""}${res.run_id ? ` — run ${res.run_id}` : ""}${res.attempt > 0 ? ` — attempt ${res.attempt}` : ""}`,
+				);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
+
+	const assignApproveFor =
+		(row: Row) =>
+		async (input: { confirm: string; item: string; who: string }): Promise<AssignPlan> => {
+			const approve = review?.assignApprove;
+			if (!approve) throw new Error("Human review is not enabled");
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				return await approve(
+					{
+						layer: row.run.layer,
+						run: row.run.id,
+						revision: row.revision,
+						confirm: input.confirm,
+						item: input.item,
+						who: input.who,
+					},
+					ctx,
+				);
+			});
+			if (result.kind === "done") return result.value;
+			throw new Error(result.kind === "failed" ? result.error : "busy");
+		};
+
+	const integratePreviewFor = (row: Row) => async (): Promise<IntegratePlan> => {
+		const preview = review?.integratePreview;
+		if (!preview) throw new Error("Human review is not enabled");
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			return await preview({ layer: row.run.layer, run: row.run.id }, ctx);
+		});
+		if (result.kind === "done") return result.value;
+		throw new Error(result.kind === "failed" ? result.error : "busy");
+	};
+
+	const integrateStartFor =
+		(row: Row) =>
+		async (input: { confirm: string; modelSet: string }): Promise<boolean> => {
+			const start = review?.integrateStart;
+			if (!start) return false;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await start(
+					{
+						layer: row.run.layer,
+						run: row.run.id,
+						revision: row.revision,
+						confirm: input.confirm,
+						...(input.modelSet === "" ? {} : { model_set: input.modelSet }),
+					},
+					ctx,
+				);
+				setMessage(
+					`Integrate ${row.run.layer} / ${row.run.id}: ${res.status}${res.run_id ? ` — run ${res.run_id}` : ""}${res.resumed ? " — resumed" : ""}`,
+				);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
+
+	const integrateApproveFor =
+		(row: Row) =>
+		async (who: string): Promise<boolean> => {
+			const approve = review?.integrateApprove;
+			if (!approve) return false;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await approve({ layer: row.run.layer, run: row.run.id, revision: row.revision, who }, ctx);
+				setMessage(
+					`Integrate ${row.run.layer} / ${row.run.id}: ${res.status}${res.run_id ? ` — run ${res.run_id}` : ""}`,
+				);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
+
+	const approveStopFor =
+		(target: { layer: string; run: string; revision: string }) => async (): Promise<string | undefined> => {
+			const approve = review?.approveStop;
+			if (!approve) return undefined;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await approve({ layer: target.layer, run: target.run, revision: target.revision }, ctx);
+				const line = `${res.status}${res.message ? ` — ${res.message}` : ""}`;
+				setMessage(`${target.layer} / ${target.run}: ${line}`);
+				await refreshNeeds(ctx);
+				return line;
+			});
+			return result.kind === "done" ? result.value : undefined;
+		};
+
+	const loadDetail = async (layer: string, run: string): Promise<Detail | undefined> => {
+		const result = await action.run(async (ctx) => {
+			if (!read) return undefined;
+			return await read.run({ layer, run }, ctx);
+		});
+		return result.kind === "done" ? result.value : undefined;
+	};
+
+	const reviewEnabled = Boolean(review) && queue?.enabled === true;
+
+	const actionsFor = (row: Row): DecisionActions => {
+		const run = row.run;
+		const layer = (layers ?? []).find((entry) => entry.key === run.layer);
+		const actions: DecisionActions = {
+			detail: () => setDetail({ layer: run.layer, id: run.id, revision: row.revision }),
+		};
+		if (
+			launch?.restart &&
+			layer?.restart_allowed.includes(run.workflow) === true &&
+			(run.status === "failed" || run.status === "died") &&
+			run.replaced_by === "" &&
+			run.integrates === "" &&
+			!run.batch
+		) {
+			actions.restart = restartFor(row);
+		}
+		if (reviewEnabled) {
+			if (run.settlement === null && run.status !== "running" && run.status !== "unknown") {
+				actions.evidence = evidenceFor(row);
+				actions.settle = settleFor(row);
+			}
+			if (run.assignable && run.settlement === null) {
+				actions.assignPreview = assignPreviewFor(row);
+				actions.assignStart = assignStartFor(row);
+				actions.assignApprove = assignApproveFor(row);
+			}
+			if (run.integrate_offered) {
+				actions.integratePreview = integratePreviewFor(row);
+				actions.integrateStart = integrateStartFor(row);
+			}
+			if (run.integrates !== "" && run.status === "waiting" && run.waiting_step === "approve") {
+				actions.integrateApprove = integrateApproveFor(row);
+			}
+		}
+		return actions;
+	};
 
 	const allowed = (layers ?? []).filter((layer) => layer.launch_allowed.length > 0);
 	const running = (layers ?? []).reduce((sum, layer) => sum + layer.running, 0);
@@ -198,7 +500,13 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			{message !== "" && <output className={styles.message}>{message}</output>}
 
 			{tab === "needs" && (
-				<NeedsList queue={queue} review={Boolean(review)} pending={action.pending} onChoose={decide} />
+				<NeedsList
+					queue={queue}
+					review={Boolean(review)}
+					pending={action.pending}
+					onChoose={decide}
+					actionsFor={actionsFor}
+				/>
 			)}
 			{tab !== "needs" && (
 				<div className={styles.list}>
@@ -207,12 +515,37 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					) : runs.length === 0 ? (
 						<Text className={styles.empty}>{tab === "running" ? "Nothing is running." : "No runs yet."}</Text>
 					) : (
-						runs.map((run) => <RunCard key={`${run.layer}/${run.id}`} run={run} />)
+						runs.map((run) => (
+							<RunCard
+								key={`${run.layer}/${run.id}`}
+								run={run}
+								onDetail={() => setDetail({ layer: run.layer, id: run.id })}
+							/>
+						))
 					)}
 				</div>
 			)}
 
 			{launch && allowed.length > 0 && <LaunchPanel layers={allowed} pending={action.pending} onStart={startWork} />}
+
+			{detail && (
+				<RunDetailDialog
+					key={`${detail.layer}/${detail.id}`}
+					layer={detail.layer}
+					runId={detail.id}
+					load={() => loadDetail(detail.layer, detail.id)}
+					approveStop={
+						review && detail.revision !== undefined && detail.revision !== ""
+							? approveStopFor({
+									layer: detail.layer,
+									run: detail.id,
+									revision: detail.revision,
+								})
+							: undefined
+					}
+					onClose={() => setDetail(undefined)}
+				/>
+			)}
 		</section>
 	);
 }
@@ -222,17 +555,20 @@ function NeedsList({
 	review,
 	pending,
 	onChoose,
+	actionsFor,
 }: {
 	queue: Queue | undefined;
 	review: boolean;
 	pending: boolean;
 	onChoose: (row: Row, choice: Choice, who: string, note: string) => void;
+	actionsFor: (row: Row) => DecisionActions;
 }) {
 	if (queue === undefined) return <Text className={styles.empty}>{pending ? "Loading…" : ""}</Text>;
 	const writable = review && queue.enabled;
+	const anyRestart = queue.runs.some((row) => actionsFor(row).restart !== undefined);
 	return (
 		<div className={styles.list}>
-			{!writable && (
+			{!writable && !anyRestart && (
 				<Text className={styles.muted} data-al-readonly="">
 					Read only.{" "}
 					{review
@@ -246,7 +582,9 @@ function NeedsList({
 					key={`${row.run.layer}/${row.run.id}/${row.revision}`}
 					row={row}
 					writable={writable && !pending}
+					busy={pending}
 					onChoose={(choice, who, note) => onChoose(row, choice, who, note)}
+					actions={actionsFor(row)}
 				/>
 			))}
 		</div>
@@ -266,12 +604,40 @@ function RunHeader({ run }: { run: Run }) {
 	);
 }
 
+/** Branch and failed step, when the run has them. */
+function RunFacts({ run }: { run: Run }) {
+	if (run.failed_step === "" && run.branch === "") return null;
+	return (
+		<Text className={styles.muted}>
+			{run.failed_step !== "" && (
+				<>
+					failed at <InlineCode>{run.failed_step}</InlineCode>{" "}
+				</>
+			)}
+			{run.failed_step !== "" && run.branch !== "" ? "· " : ""}
+			{run.branch !== "" && (
+				<>
+					branch <InlineCode>{run.branch}</InlineCode>
+				</>
+			)}
+		</Text>
+	);
+}
+
 /** A run in the Running or Recent list. */
-function RunCard({ run }: { run: Run }) {
+function RunCard({ run, onDetail }: { run: Run; onDetail?: () => void }) {
 	const pr = safeUrl(run.pr_url);
 	return (
 		<Card className={styles.card}>
-			<RunHeader run={run} />
+			<div className={styles.bar}>
+				<RunHeader run={run} />
+				<span className={styles.spacer} />
+				{onDetail && (
+					<Button hierarchy="tertiary" density="compact" onClick={onDetail}>
+						Details
+					</Button>
+				)}
+			</div>
 			{run.title !== "" && (
 				<Heading level={3} size={5}>
 					{run.title}
@@ -286,6 +652,7 @@ function RunCard({ run }: { run: Run }) {
 			) : null}
 			{run.reason !== "" && <Text className={styles.muted}>{run.reason}</Text>}
 			{run.next !== "" && <Text className={styles.muted}>{run.next}</Text>}
+			<RunFacts run={run} />
 			{pr && (
 				<Text>
 					<a href={pr} target="_blank" rel="noopener noreferrer">
@@ -350,10 +717,14 @@ export function Decision({
 	row,
 	writable,
 	onChoose,
+	actions,
+	busy = false,
 }: {
 	row: Row;
 	writable: boolean;
 	onChoose: (choice: Choice, who: string, note: string) => void;
+	actions?: DecisionActions;
+	busy?: boolean;
 }) {
 	const { run } = row;
 	const { approval, suggestion } = run;
@@ -361,6 +732,7 @@ export function Decision({
 	const [choice, setChoice] = useState<Choice>();
 	const [who, setWho] = useState("");
 	const [note, setNote] = useState("");
+	const [tool, setTool] = useState<Tool>();
 	const reset = () => {
 		setChoice(undefined);
 		setWho("");
@@ -374,10 +746,25 @@ export function Decision({
 	const approveLabel = approval?.kind === "ship" ? "Approve & ship" : "Approve & resume all items";
 	const confirmLabel = choice === "approve" ? approveLabel : choice === undefined ? "" : ANSWER_LABEL[choice];
 	const confirmDisabled = choice === "approve" ? who.trim() === "" : choice === "alter" && note.trim() === "";
+	const hasTools = Boolean(
+		actions?.restart ||
+			actions?.settle ||
+			actions?.assignPreview ||
+			actions?.integratePreview ||
+			actions?.integrateApprove,
+	);
 
 	return (
 		<Card className={styles.card} data-al-run={`${run.layer}/${run.id}`}>
-			<RunHeader run={run} />
+			<div className={styles.bar}>
+				<RunHeader run={run} />
+				<span className={styles.spacer} />
+				{actions?.detail && (
+					<Button hierarchy="tertiary" density="compact" onClick={actions.detail}>
+						Details
+					</Button>
+				)}
+			</div>
 			{run.title !== "" && (
 				<Heading level={3} size={5}>
 					{run.title}
@@ -385,6 +772,7 @@ export function Decision({
 			)}
 			{run.reason !== "" && <Text>{run.reason}</Text>}
 			{run.next !== "" && <Text className={styles.muted}>{run.next}</Text>}
+			<RunFacts run={run} />
 
 			{approval && (
 				<div className={styles.block}>
@@ -487,7 +875,863 @@ export function Decision({
 					</Stack>
 				</div>
 			)}
+
+			{hasTools && actions && (
+				<div className={styles.block}>
+					<Stack direction="row" gap="xSmall" wrap="wrap">
+						{actions.restart && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy}
+								onClick={() => setTool(tool === "restart" ? undefined : "restart")}
+							>
+								Start again
+							</Button>
+						)}
+						{actions.assignPreview && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy}
+								onClick={() => setTool(tool === "assign" ? undefined : "assign")}
+							>
+								{tool === "assign" ? "Close plan" : "Give to an agent"}
+							</Button>
+						)}
+						{actions.integratePreview && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy}
+								onClick={() => setTool(tool === "integrate" ? undefined : "integrate")}
+							>
+								{tool === "integrate" ? "Close integration" : "Resolve with an agent"}
+							</Button>
+						)}
+						{actions.integrateApprove && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy}
+								onClick={() => setTool(tool === "approveIntegrate" ? undefined : "approveIntegrate")}
+							>
+								{tool === "approveIntegrate" ? "Close" : "Approve and ship"}
+							</Button>
+						)}
+						{actions.settle && (
+							<Button
+								hierarchy="secondary"
+								density="compact"
+								disabled={busy}
+								onClick={() => setTool(tool === "settle" ? undefined : "settle")}
+							>
+								{tool === "settle" ? "Close settle" : "Settle"}
+							</Button>
+						)}
+					</Stack>
+
+					{tool === "restart" && actions.restart && (
+						<div className={styles.confirm}>
+							<Text className={styles.confirmTitle}>
+								Start {run.layer} / {run.workflow} again from run {run.id}?
+							</Text>
+							<Text className={styles.muted}>
+								The new run uses the request run {run.id} recorded and records that it replaces it.
+							</Text>
+							<Stack direction="row" gap="xSmall" wrap="wrap">
+								<Button
+									hierarchy="primary"
+									semantic="positive"
+									disabled={busy}
+									onClick={() => {
+										void actions.restart?.().then((ok) => {
+											if (ok) setTool(undefined);
+										});
+									}}
+								>
+									Confirm start again
+								</Button>
+								<Button hierarchy="tertiary" onClick={() => setTool(undefined)}>
+									Cancel
+								</Button>
+							</Stack>
+						</div>
+					)}
+
+					{tool === "settle" && actions.evidence && actions.settle && (
+						<SettlePanel
+							run={run}
+							evidence={actions.evidence}
+							settle={actions.settle}
+							busy={busy}
+							onDone={() => setTool(undefined)}
+						/>
+					)}
+
+					{tool === "assign" && actions.assignPreview && actions.assignStart && actions.assignApprove && (
+						<AssignPanel
+							preview={actions.assignPreview}
+							start={actions.assignStart}
+							approve={actions.assignApprove}
+							busy={busy}
+							onDone={() => setTool(undefined)}
+						/>
+					)}
+
+					{tool === "integrate" && actions.integratePreview && actions.integrateStart && (
+						<IntegratePanel
+							preview={actions.integratePreview}
+							start={actions.integrateStart}
+							busy={busy}
+							onDone={() => setTool(undefined)}
+						/>
+					)}
+
+					{tool === "approveIntegrate" && actions.integrateApprove && (
+						<ApproveIntegratePanel
+							run={run}
+							approve={actions.integrateApprove}
+							busy={busy}
+							onDone={() => setTool(undefined)}
+						/>
+					)}
+				</div>
+			)}
 		</Card>
+	);
+}
+
+/** Settlement of a finished run: evidence first, then the form (as, by, note, who) and Settle. */
+function SettlePanel({
+	run,
+	evidence,
+	settle,
+	busy,
+	onDone,
+}: {
+	run: Run;
+	evidence: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
+	settle: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const uid = useId();
+	const [found, setFound] = useState<Evidence>();
+	const [as, setAs] = useState<SettleKind>("abandoned");
+	const [by, setBy] = useState("");
+	const [note, setNote] = useState("");
+	const [who, setWho] = useState("");
+	const [working, setWorking] = useState(false);
+	const check = async (kind: "landed" | "replaced") => {
+		setWorking(true);
+		try {
+			const result = await evidence(kind);
+			if (!result) return;
+			setFound(result);
+			if (result.no_commits) {
+				setAs("abandoned");
+			} else if (result.found) {
+				setAs(settleKind(result.as));
+				setBy(result.by);
+				setNote(result.note);
+			}
+		} finally {
+			setWorking(false);
+		}
+	};
+	const submit = async () => {
+		if (who.trim() === "") return;
+		setWorking(true);
+		try {
+			const ok = await settle({ as, by, note, who: who.trim() });
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+	const locked = working || busy;
+	const byRequired = as === "shipped" && by.trim() === "";
+	const settleLabel = found?.found ? `Settle as ${found.as} by ${found.by}` : "Settle";
+	const landedDisabled = found?.no_commits === true;
+	return (
+		<div className={styles.confirm} data-al-settle="">
+			<Text className={styles.confirmTitle}>
+				Settle {run.layer} / {run.id}
+			</Text>
+			<Text className={styles.muted}>It leaves Needs you; nothing of the run is deleted.</Text>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button hierarchy="secondary" density="compact" disabled={locked} onClick={() => void check("landed")}>
+					Check if it has landed
+				</Button>
+				<Button hierarchy="secondary" density="compact" disabled={locked} onClick={() => void check("replaced")}>
+					Find what replaced it
+				</Button>
+			</Stack>
+			{found && (
+				<output className={styles.evidenceBox}>
+					<Text className={styles.confirmTitle}>
+						{found.kind === "landed" ? "Has it landed?" : "What replaced it?"}
+					</Text>
+					{found.evidence.length > 0 && (
+						<ul className={styles.items}>
+							{found.evidence.map((line, index) => (
+								<li key={`${index}-${line}`}>{line}</li>
+							))}
+						</ul>
+					)}
+					{found.found ? (
+						<Text className={styles.muted}>
+							Proposed: settle as {found.as} by {found.by}. Nothing is written until you click the button below.
+						</Text>
+					) : found.no_commits ? (
+						<Text className={styles.muted}>{found.why}</Text>
+					) : (
+						<Text className={styles.muted}>Nothing to propose{found.why ? `: ${found.why}` : ""}.</Text>
+					)}
+				</output>
+			)}
+			<div className={styles.rowFields}>
+				<label className={styles.field}>
+					Settle as
+					<select value={as} onChange={(event) => setAs(settleKind(event.target.value))}>
+						{SETTLE_KINDS.map((kind) => (
+							<option key={kind} value={kind} disabled={kind === "landed" && landedDisabled}>
+								{kind}
+							</option>
+						))}
+					</select>
+				</label>
+				<div className={styles.field}>
+					<label htmlFor={`${uid}-by`}>By run, commit{as === "shipped" ? " or pull request URL" : ""}</label>
+					<Input
+						id={`${uid}-by`}
+						maxLength={300}
+						value={by}
+						placeholder={as === "shipped" ? "pull request URL or commit" : "optional"}
+						onChange={(event) => setBy(event.target.value)}
+					/>
+				</div>
+			</div>
+			<div className={styles.field}>
+				<label htmlFor={`${uid}-who`}>Your name</label>
+				<Input
+					id={`${uid}-who`}
+					maxLength={80}
+					value={who}
+					placeholder="Who settles"
+					onChange={(event) => setWho(event.target.value)}
+				/>
+			</div>
+			<div className={styles.field}>
+				<label htmlFor={`${uid}-note`}>Note (optional)</label>
+				<TextArea
+					id={`${uid}-note`}
+					rows={2}
+					maxLength={500}
+					value={note}
+					onChange={(event) => setNote(event.target.value)}
+				/>
+			</div>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button
+					hierarchy="primary"
+					semantic="positive"
+					disabled={locked || who.trim() === "" || byRequired}
+					onClick={() => void submit()}
+				>
+					{settleLabel}
+				</Button>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</Stack>
+		</div>
+	);
+}
+
+/** The plan of giving a run to an agent: what it would do, who decides what, then Start. */
+function AssignPanel({
+	preview,
+	start,
+	approve,
+	busy,
+	onDone,
+}: {
+	preview: () => Promise<AssignPlan>;
+	start: (input: { confirm: string; note: string; override: boolean }) => Promise<boolean>;
+	approve: (input: { confirm: string; item: string; who: string }) => Promise<AssignPlan>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const uid = useId();
+	const [plan, setPlan] = useState<AssignPlan>();
+	const [problem, setProblem] = useState("");
+	const [note, setNote] = useState("");
+	const [override, setOverride] = useState(false);
+	const [who, setWho] = useState("");
+	const [working, setWorking] = useState(false);
+	const started = useRef(false);
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		preview()
+			.then((next) => setPlan(next))
+			.catch((error) => setProblem(errorText(error)));
+	}, [preview]);
+
+	const approveItem = async (item: string) => {
+		if (!plan || plan.nonce === "" || who.trim() === "") return;
+		setWorking(true);
+		setProblem("");
+		try {
+			setPlan(await approve({ confirm: plan.nonce, item, who: who.trim() }));
+		} catch (error) {
+			setProblem(errorText(error));
+		} finally {
+			setWorking(false);
+		}
+	};
+	const startPlan = async () => {
+		if (!plan || plan.nonce === "") return;
+		setWorking(true);
+		setProblem("");
+		try {
+			const ok = await start({ confirm: plan.nonce, note, override });
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+
+	const locked = working || busy;
+	if (plan === undefined) {
+		return (
+			<div className={styles.confirm} data-al-assign="">
+				<Text className={styles.confirmTitle}>Give to an agent</Text>
+				{problem !== "" ? (
+					<Text className={styles.error}>{problem}</Text>
+				) : (
+					<Text className={styles.muted}>Loading the plan…</Text>
+				)}
+			</div>
+		);
+	}
+	const integrateRefusal = plan.integrate;
+	const merge = integrateRefusal?.eligible ? integrateRefusal : null;
+	const refusal =
+		integrateRefusal !== null && !integrateRefusal.eligible && integrateRefusal.reason !== ""
+			? `${integrateRefusal.reason}: ${integrateRefusal.why}`
+			: "";
+	const limited = plan.blocked === "limit";
+	const startable = plan.kind !== "none" && plan.kind !== "person" && (plan.blocked === "" || limited);
+	const openDecisions = plan.decisions.filter((decision) => decision.approvable && !decision.approved);
+	const canStart = plan.start.enabled && plan.nonce !== "" && startable && (!limited || override) && !locked;
+	return (
+		<div className={styles.confirm} data-al-assign="">
+			<Text className={styles.confirmTitle}>Give to an agent</Text>
+			<Text className={styles.muted}>{plan.stop.why || plan.status}</Text>
+			<Text>
+				<span className={styles.badge}>{ASSIGN_KINDS[plan.kind] ?? plan.kind}</span> <strong>{plan.summary}</strong>
+			</Text>
+			{plan.kind !== "person" && plan.kind !== "none" && plan.steps.length > 0 && (
+				<ol className={styles.steps}>
+					{plan.steps.map((line, index) => (
+						<li key={`${index}-${line}`} className={/^ {3}/.test(line) ? styles.subStep : undefined}>
+							{line.trim()}
+						</li>
+					))}
+				</ol>
+			)}
+			{plan.blocked !== "" && !limited && plan.kind !== "person" && (
+				<Text className={styles.error}>
+					Cannot start ({plan.blocked}): {plan.blocked_why}
+				</Text>
+			)}
+			{refusal !== "" && <Text className={styles.muted}>Integration: {refusal}</Text>}
+			{merge && (
+				<Text className={styles.muted}>
+					branch <InlineCode>{merge.branch}</InlineCode> at {merge.tip.slice(0, 7)} (unchanged) → target{" "}
+					<InlineCode>{merge.target}</InlineCode> at {merge.target_head.slice(0, 7)}
+					{merge.conflicts !== null && (
+						<> · conflicts: {merge.conflicts.length === 0 ? "none" : merge.conflicts.join(", ")}</>
+					)}
+					{merge.approval === "person" ? " · waits for your approval before it ships" : ""}
+					{merge.ahead.length > 0 ? ` · queued behind ${merge.ahead.join(", ")}` : ""}
+				</Text>
+			)}
+			{plan.decisions.length > 0 && (
+				<div className={styles.block}>
+					<Text className={styles.confirmTitle}>A person decides</Text>
+					{plan.decisions.map((decision) => {
+						const open = decision.approvable && !decision.approved;
+						return (
+							<div key={decision.id} className={styles.decisionBox}>
+								<Text>
+									<span className={styles.badge}>
+										{decision.approved
+											? `approved by ${decision.approved.by}`
+											: open
+												? "a person decides"
+												: "a person's only"}
+									</span>{" "}
+									{decision.text}
+								</Text>
+								{open && (
+									<Stack direction="row" gap="xSmall" wrap="wrap" align="center">
+										<Button
+											hierarchy="primary"
+											density="compact"
+											disabled={locked || plan.nonce === "" || who.trim() === ""}
+											onClick={() => void approveItem(decision.id)}
+										>
+											I approve this, continue
+										</Button>
+									</Stack>
+								)}
+							</div>
+						);
+					})}
+					{openDecisions.length > 0 && (
+						<div className={styles.field}>
+							<label htmlFor={`${uid}-assignwho`}>Your name (for the approval)</label>
+							<Input
+								id={`${uid}-assignwho`}
+								maxLength={80}
+								value={who}
+								placeholder="Who approves this item"
+								onChange={(event) => setWho(event.target.value)}
+							/>
+						</div>
+					)}
+				</div>
+			)}
+			{plan.blockers.length > 0 && (
+				<ul className={styles.items}>
+					{plan.blockers.map((blocker, index) => (
+						<li key={`${index}-${blocker.description.slice(0, 40)}`}>
+							{blocker.description}
+							{blocker.resolution !== "" && <span className={styles.muted}> — {blocker.resolution}</span>}
+						</li>
+					))}
+				</ul>
+			)}
+			{plan.attempts.length > 0 && (
+				<Text className={styles.muted}>
+					Earlier attempts:{" "}
+					{plan.attempts
+						.map(
+							(attempt) =>
+								`${attempt.at} by ${attempt.by || "?"}${attempt.who ? ` (${attempt.who})` : ""} · ${attempt.kind || "?"}${attempt.run ? ` ${attempt.run}` : ""} · ${attempt.outcome || "?"}${attempt.why ? `: ${attempt.why}` : ""}`,
+						)
+						.join(" | ")}
+				</Text>
+			)}
+			<Text className={styles.muted}>
+				Given to an agent {plan.clicks} time{plan.clicks === 1 ? "" : "s"}
+				{limited ? `: ${plan.blocked_why || "the limit is reached"}` : ""}
+			</Text>
+			{startable && (
+				<div className={styles.field}>
+					<label htmlFor={`${uid}-assignnote`}>A sentence for the agent (optional)</label>
+					<Input
+						id={`${uid}-assignnote`}
+						maxLength={500}
+						value={note}
+						onChange={(event) => setNote(event.target.value)}
+					/>
+				</div>
+			)}
+			{limited && (
+				<label className={styles.checkLine}>
+					<input type="checkbox" checked={override} onChange={(event) => setOverride(event.target.checked)} /> give
+					it once more (override)
+				</label>
+			)}
+			{problem !== "" && <Text className={styles.error}>{problem}</Text>}
+			<Stack direction="row" gap="xSmall" wrap="wrap" align="center">
+				{startable && (
+					<Button hierarchy="primary" disabled={!canStart} onClick={() => void startPlan()}>
+						Start
+					</Button>
+				)}
+				{!plan.start.enabled && plan.start.why !== "" && <Text className={styles.muted}>{plan.start.why}</Text>}
+				{!startable && plan.kind === "person" && openDecisions.length === 0 && (
+					<Text className={styles.muted}>A person does this, or settles the run below.</Text>
+				)}
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</Stack>
+		</div>
+	);
+}
+
+/** Resolving a handed-over run with an agent: what it would do, then Start. */
+function IntegratePanel({
+	preview,
+	start,
+	busy,
+	onDone,
+}: {
+	preview: () => Promise<IntegratePlan>;
+	start: (input: { confirm: string; modelSet: string }) => Promise<boolean>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const uid = useId();
+	const [plan, setPlan] = useState<IntegratePlan>();
+	const [problem, setProblem] = useState("");
+	const [modelSet, setModelSet] = useState("");
+	const [working, setWorking] = useState(false);
+	const started = useRef(false);
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		preview()
+			.then((next) => setPlan(next))
+			.catch((error) => setProblem(errorText(error)));
+	}, [preview]);
+
+	const go = async () => {
+		if (!plan || plan.nonce === "") return;
+		setWorking(true);
+		setProblem("");
+		try {
+			const ok = await start({ confirm: plan.nonce, modelSet });
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+
+	const locked = working || busy;
+	if (plan === undefined) {
+		return (
+			<div className={styles.confirm} data-al-integrate="">
+				<Text className={styles.confirmTitle}>Resolve with an agent</Text>
+				{problem !== "" ? (
+					<Text className={styles.error}>{problem}</Text>
+				) : (
+					<Text className={styles.muted}>Loading the preview…</Text>
+				)}
+			</div>
+		);
+	}
+	if (!plan.eligible) {
+		return (
+			<div className={styles.confirm} data-al-integrate="">
+				<Text className={styles.confirmTitle}>Resolve with an agent</Text>
+				<Text className={styles.error}>
+					Cannot be integrated ({plan.reason}): {plan.why}
+				</Text>
+				<Text className={styles.muted}>A person merges it, or settles it below.</Text>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</div>
+		);
+	}
+	return (
+		<div className={styles.confirm} data-al-integrate="">
+			<Text className={styles.confirmTitle}>Resolve with an agent</Text>
+			<Text className={styles.muted}>
+				branch <InlineCode>{plan.branch}</InlineCode> at {plan.tip.slice(0, 7)} (unchanged) → target{" "}
+				<InlineCode>{plan.target}</InlineCode> at {plan.target_head.slice(0, 7)}
+			</Text>
+			<Text className={styles.muted}>
+				Conflicted files:{" "}
+				{plan.conflicts === null
+					? "known once it starts"
+					: plan.conflicts.length === 0
+						? "none — the branch applies cleanly"
+						: plan.conflicts.join(", ")}
+			</Text>
+			{plan.steps.length > 0 && <Text className={styles.muted}>Steps: {plan.steps.join(" → ")}</Text>}
+			{plan.approval === "person" && (
+				<Text className={styles.muted}>It waits for your approval before it ships.</Text>
+			)}
+			{plan.ahead.length > 0 && <Text className={styles.muted}>Queued behind {plan.ahead.join(", ")}.</Text>}
+			<div className={styles.field}>
+				<label htmlFor={`${uid}-tier`}>Model tier</label>
+				<select id={`${uid}-tier`} value={modelSet} onChange={(event) => setModelSet(event.target.value)}>
+					<option value="">the layer's tiers (heavy for the resolve step)</option>
+					{plan.tiers.map((name) => (
+						<option key={name} value={name}>
+							every agent step on {name}
+						</option>
+					))}
+				</select>
+			</div>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button
+					hierarchy="primary"
+					disabled={locked || !plan.start.enabled || plan.nonce === ""}
+					onClick={() => void go()}
+				>
+					Start the integration
+				</Button>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+				{!plan.start.enabled && plan.start.why !== "" && <Text className={styles.muted}>{plan.start.why}</Text>}
+			</Stack>
+		</div>
+	);
+}
+
+/** A waiting integration: who approves, then it ships. */
+function ApproveIntegratePanel({
+	run,
+	approve,
+	busy,
+	onDone,
+}: {
+	run: Run;
+	approve: (who: string) => Promise<boolean>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const uid = useId();
+	const [who, setWho] = useState("");
+	const [working, setWorking] = useState(false);
+	const locked = working || busy;
+	const go = async () => {
+		if (who.trim() === "") return;
+		setWorking(true);
+		try {
+			const ok = await approve(who.trim());
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+	return (
+		<div className={styles.confirm} data-al-integrate-approve="">
+			<Text className={styles.confirmTitle}>Approve and ship</Text>
+			<Text className={styles.muted}>
+				The conflicts are resolved, the checks and the review passed; run {run.integrates} lands when you approve.
+			</Text>
+			<div className={styles.field}>
+				<label htmlFor={`${uid}-approve`}>Your name</label>
+				<Input
+					id={`${uid}-approve`}
+					maxLength={80}
+					value={who}
+					placeholder="Who approves"
+					onChange={(event) => setWho(event.target.value)}
+				/>
+			</div>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button hierarchy="primary" disabled={locked || who.trim() === ""} onClick={() => void go()}>
+					Approve and ship
+				</Button>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</Stack>
+		</div>
+	);
+}
+
+/** One run's detail: steps, outcome, review and a proof-plan stop that waits for an approver. */
+export function RunDetailDialog({
+	layer,
+	runId,
+	load,
+	approveStop,
+	onClose,
+}: {
+	layer: string;
+	runId: string;
+	load: () => Promise<Detail | undefined>;
+	approveStop?: () => Promise<string | undefined>;
+	onClose: () => void;
+}) {
+	const [detail, setDetail] = useState<Detail>();
+	const [message, setMessage] = useState("");
+	const [loading, setLoading] = useState(true);
+	const [working, setWorking] = useState(false);
+	const started = useRef(false);
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		void load()
+			.then((next) => setDetail(next))
+			.finally(() => setLoading(false));
+	}, [load]);
+
+	const approve = async () => {
+		if (!approveStop) return;
+		setWorking(true);
+		try {
+			const line = await approveStop();
+			if (line !== undefined) setMessage(`Approved: ${line}`);
+			const next = await load();
+			if (next) setDetail(next);
+		} finally {
+			setWorking(false);
+		}
+	};
+
+	const stop = detail?.proof_stop;
+	const canApprove =
+		approveStop !== undefined &&
+		stop !== null &&
+		stop !== undefined &&
+		stop.party === "approver" &&
+		stop.approvals.length > 0 &&
+		detail?.summary.status === "failed";
+
+	return (
+		<div className={styles.overlay}>
+			<div className={styles.dialog} role="dialog" aria-modal="true" aria-label={`Run ${layer} / ${runId}`}>
+				<div className={styles.bar}>
+					<Heading level={3} size={5}>
+						{layer} / {runId}
+					</Heading>
+					<span className={styles.spacer} />
+					<Button hierarchy="tertiary" density="compact" onClick={onClose}>
+						Close
+					</Button>
+				</div>
+				{message !== "" && <output className={styles.message}>{message}</output>}
+				{loading && detail === undefined && <Text className={styles.muted}>Loading…</Text>}
+				{detail && (
+					<>
+						<RunHeader run={detail.summary} />
+						{detail.summary.title !== "" && (
+							<Heading level={4} size={6}>
+								{detail.summary.title}
+							</Heading>
+						)}
+						{detail.summary.reason !== "" && <Text>{detail.summary.reason}</Text>}
+						{detail.summary.next !== "" && <Text className={styles.muted}>{detail.summary.next}</Text>}
+						<Text className={styles.muted}>
+							{detail.summary.failed_step !== "" && (
+								<>
+									failed at <InlineCode>{detail.summary.failed_step}</InlineCode>{" "}
+								</>
+							)}
+							{detail.summary.branch !== "" && (
+								<>
+									· branch <InlineCode>{detail.summary.branch}</InlineCode>{" "}
+								</>
+							)}
+							{detail.summary.commit !== "" && (
+								<>
+									· commit <InlineCode>{detail.summary.commit.slice(0, 12)}</InlineCode>
+								</>
+							)}
+						</Text>
+						{detail.summary.error !== "" && <Text className={styles.prewrap}>{detail.summary.error}</Text>}
+						{safeUrl(detail.summary.pr_url) && (
+							<Text>
+								<a href={safeUrl(detail.summary.pr_url)} target="_blank" rel="noopener noreferrer">
+									{detail.summary.pr_number !== null
+										? `Pull request #${detail.summary.pr_number}`
+										: "Open pull request"}
+								</a>
+							</Text>
+						)}
+						{detail.summary.replaces !== "" && (
+							<Text className={styles.muted}>replaces {detail.summary.replaces}</Text>
+						)}
+						{detail.summary.replaced_by !== "" && (
+							<Text className={styles.muted}>replaced by {detail.summary.replaced_by}</Text>
+						)}
+						{detail.summary.integrates !== "" && (
+							<Text className={styles.muted}>integrates {detail.summary.integrates}</Text>
+						)}
+
+						{detail.steps.length > 0 && (
+							<div className={styles.block}>
+								<Heading level={4} size={6}>
+									Steps
+								</Heading>
+								<ul className={styles.items}>
+									{detail.steps.map((step) => (
+										<li key={step.name}>
+											<InlineCode>{step.status || "?"}</InlineCode> <strong>{step.name}</strong>
+											{step.kind !== "" && <span className={styles.muted}> ({step.kind})</span>}
+											{step.detail !== "" && <Text className={styles.muted}>{step.detail}</Text>}
+										</li>
+									))}
+								</ul>
+							</div>
+						)}
+
+						<div className={styles.block}>
+							<Heading level={4} size={6}>
+								Outcome
+							</Heading>
+							<Text className={styles.muted}>
+								ship: {detail.outcome.ship || "—"}
+								{detail.outcome.shipped !== null && ` · shipped: ${detail.outcome.shipped ? "yes" : "no"}`}
+								{detail.outcome.target !== "" && ` · target: ${detail.outcome.target}`}
+								{detail.outcome.stopped_at !== "" && ` · stopped at: ${detail.outcome.stopped_at}`}
+								{detail.outcome.blockers > 0 && ` · blockers: ${detail.outcome.blockers}`}
+							</Text>
+							{safeUrl(detail.outcome.url) && (
+								<Text>
+									<a href={safeUrl(detail.outcome.url)} target="_blank" rel="noopener noreferrer">
+										Open outcome
+									</a>
+								</Text>
+							)}
+							{detail.outcome.handover.length > 0 && (
+								<Text className={styles.muted}>handover: {detail.outcome.handover.join(" · ")}</Text>
+							)}
+							{detail.outcome.size_stop !== null && (
+								<Text className={styles.muted}>{detail.outcome.size_stop}</Text>
+							)}
+						</div>
+
+						{(detail.review.mode !== "" || detail.review.summary !== "") && (
+							<div className={styles.block}>
+								<Heading level={4} size={6}>
+									Review
+								</Heading>
+								<Text className={styles.muted}>
+									mode: {detail.review.mode || "—"}
+									{detail.review.success !== null && ` · success: ${detail.review.success ? "yes" : "no"}`}
+									{detail.review.rounds > 0 && ` · rounds: ${detail.review.rounds}`}
+								</Text>
+								{detail.review.summary !== "" && (
+									<Text className={styles.prewrap}>{detail.review.summary}</Text>
+								)}
+							</div>
+						)}
+
+						{stop !== null && stop !== undefined && (
+							<div className={styles.block}>
+								<Heading level={4} size={6}>
+									Proof plan stop{stop.at !== "" ? ` · ${stop.at}` : ""}
+								</Heading>
+								<Text className={styles.muted}>who can clear it: {stop.party || "—"}</Text>
+								{stop.reason !== "" && <Text className={styles.prewrap}>{stop.reason}</Text>}
+								{stop.question !== "" && <Text className={styles.prewrap}>Question: {stop.question}</Text>}
+								{stop.approvals.length > 0 && (
+									<Text className={styles.muted}>approvals: {stop.approvals.join(", ")}</Text>
+								)}
+								{canApprove && (
+									<Stack direction="row" gap="xSmall" wrap="wrap">
+										<Button
+											hierarchy="primary"
+											semantic="positive"
+											disabled={working}
+											onClick={() => void approve()}
+										>
+											Approve {stop.approvals.join(", ")}
+										</Button>
+									</Stack>
+								)}
+							</div>
+						)}
+					</>
+				)}
+			</div>
+		</div>
 	);
 }
 

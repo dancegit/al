@@ -15,6 +15,11 @@ it("only connects an explicitly configured thing and rejects inline credentials"
 		assert.equal(cfg.url, url);
 		assert.equal(cfg.review, false);
 		assert.deepEqual(cfg.launch, []);
+		assert.deepEqual(cfg.restart, []);
+		await writeFile(path, JSON.stringify({ url, restart: [{ layer: "demo", workflow: "fix" }], review: true }));
+		const withRestart = await settings("demo", dir);
+		assert.deepEqual(withRestart.restart, [{ layer: "demo", workflow: "fix" }]);
+		assert.equal(withRestart.review, true);
 		await assert.rejects(settings("other", dir), /host operator/);
 		await assert.rejects(settings("../demo", dir), /Invalid dashboard id/);
 		await writeFile(path, JSON.stringify({ url, token: "fake" }));
