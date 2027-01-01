@@ -91,6 +91,9 @@ describe("the dashboard client", () => {
 		});
 		await client.settle({ layer: "flask", run: "b1b2c3d4", as: "abandoned", who: "Ann" });
 		assert.equal(fake.last("/api/settle", "POST")?.body?.as, "abandoned");
+		const undone = await client.undoSettle("flask", "b1b2c3d4");
+		assert.equal(undone.status, "undone");
+		assert.deepEqual(fake.last("/api/settle", "POST")?.body, { layer: "flask", run: "b1b2c3d4", undo: true });
 
 		fake.assignPreview["flask/b1b2c3d4"] = { kind: "resume", nonce: "n-1" };
 		const plan = await client.assignPreview("flask", "b1b2c3d4");
@@ -98,6 +101,24 @@ describe("the dashboard client", () => {
 		assert.deepEqual(fake.last("/api/assign/preview")?.query, { layer: "flask", run: "b1b2c3d4" });
 		await client.assign({ layer: "flask", run: "b1b2c3d4", action: "start", confirm: "n-1" });
 		assert.equal(fake.last("/api/assign", "POST")?.body?.confirm, "n-1");
+
+		fake.assignBulk.flask = {
+			layer: "flask",
+			plans: [],
+			startable: 0,
+			start: { enabled: true, why: "" },
+			runs: [],
+		};
+		const bulk = await client.assignBulkPreview("flask");
+		assert.equal(bulk.layer, "flask");
+		assert.deepEqual(fake.last("/api/assign/bulk")?.query, { layer: "flask" });
+		await client.assign({ layer: "flask", action: "bulk", confirm: "n-bulk", runs: ["b1b2c3d4"] });
+		assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+			layer: "flask",
+			action: "bulk",
+			confirm: "n-bulk",
+			runs: ["b1b2c3d4"],
+		});
 
 		fake.integratePreview["flask/c1b2c3d4"] = { eligible: true, nonce: "i-1" };
 		const preview = await client.integratePreview("flask", "c1b2c3d4");
@@ -115,6 +136,9 @@ describe("the dashboard client", () => {
 		const asked = await client.standin({ layer: "flask", run: "b1b2c3d4" });
 		assert.equal(asked.queued, 1);
 		assert.deepEqual(fake.last("/api/standin", "POST")?.body, { layer: "flask", run: "b1b2c3d4" });
+		const changed = await client.decider({ layer: "flask", mode: "auto" });
+		assert.equal(changed.ok, true);
+		assert.deepEqual(fake.last("/api/decider", "POST")?.body, { layer: "flask", mode: "auto" });
 	});
 
 	it("logs in with the password file, keeps the cookie in memory and logs in again on 401", async () => {
@@ -242,6 +266,12 @@ describe("the dashboard client", () => {
 		fake.replies["/api/start"] = () => ({ status: 200, body: {} });
 		const client = new DashboardClient({ url: fake.url }, memorySession());
 		await assert.rejects(client.start({}), /incomplete/);
+		fake.replies["/api/standin"] = () => ({ status: 202, body: { status: "started" } });
+		await assert.rejects(client.standin({ layer: "flask", run: "b1b2c3d4" }), /incomplete/);
+		fake.replies["/api/settle"] = () => ({ status: 200, body: { queued: 1 } });
+		await assert.rejects(client.settle({ layer: "flask", run: "b1b2c3d4" }), /incomplete/);
+		fake.replies["/api/decider"] = () => ({ status: 200, body: { ok: true } });
+		await assert.rejects(client.decider({ layer: "flask", mode: "auto" }), /incomplete/);
 	});
 	it("reports an unreachable dashboard without the credentials", async () => {
 		const closed = new FakeDashboard();

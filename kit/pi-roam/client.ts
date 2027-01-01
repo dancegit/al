@@ -209,9 +209,19 @@ export class DashboardClient {
 		return this.#request("POST", "/api/settle", body);
 	}
 
+	/** `POST /api/settle {undo: true}`: takes back the last settlement of a run. */
+	undoSettle(layer: string, run: string): Promise<JsonObject> {
+		return this.#request("POST", "/api/settle", { layer, run, undo: true });
+	}
+
 	/** `POST /api/standin`: asks the stand-in about a failed, died, handed-over or waiting run. */
 	standin(body: JsonObject): Promise<JsonObject> {
 		return this.#request("POST", "/api/standin", body);
+	}
+
+	/** `POST /api/decider`: a layer's local stand-in setting. */
+	decider(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/decider", body);
 	}
 
 	/** `GET /api/assign/preview?layer=K&run=ID`: what giving the run to an agent would do. */
@@ -220,9 +230,14 @@ export class DashboardClient {
 		return this.#request("GET", `/api/assign/preview?${query}`);
 	}
 
+	/** `GET /api/assign/bulk?layer=K`: every Needs you run of a layer and the bulk assign plan. */
+	assignBulkPreview(layer: string): Promise<JsonObject> {
+		return this.#request("GET", `/api/assign/bulk?layer=${encodeURIComponent(layer)}`, undefined, false, 310_000);
+	}
+
 	/** `POST /api/assign`: gives a run to an agent, approves one decision of its plan, or switches Automatic. */
 	assign(body: JsonObject): Promise<JsonObject> {
-		return this.#request("POST", "/api/assign", body);
+		return this.#request("POST", "/api/assign", body, false, body.action === "bulk" ? 310_000 : this.#timeoutMs);
 	}
 
 	/** `GET /api/integrate/preview?layer=K&run=ID`: what integrating the run would do. */
@@ -236,7 +251,13 @@ export class DashboardClient {
 		return this.#request("POST", "/api/integrate", body);
 	}
 
-	async #request(method: "GET" | "POST", path: string, body?: JsonObject, retried = false): Promise<JsonObject> {
+	async #request(
+		method: "GET" | "POST",
+		path: string,
+		body?: JsonObject,
+		retried = false,
+		timeoutMs = this.#timeoutMs,
+	): Promise<JsonObject> {
 		const headers: Record<string, string> = { Accept: "application/json" };
 		if (this.#token !== undefined) headers.Authorization = `Bearer ${this.#token}`;
 		if (this.#passwordFile !== undefined) {
@@ -257,9 +278,14 @@ export class DashboardClient {
 				headers,
 				...(payload === undefined ? {} : { body: payload }),
 				redirect: "error",
-				signal: AbortSignal.timeout(this.#timeoutMs),
+				signal: AbortSignal.timeout(timeoutMs),
 			});
-		} catch {
+		} catch (error) {
+			if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+				throw new Error(
+					"al layers: the al dashboard did not answer in time; the action may still be running. Check the runs before retrying.",
+				);
+			}
 			throw new Error(`al layers: cannot reach the al dashboard at ${this.#origin}`);
 		}
 		const parsed = parseObject(await response.text());
@@ -268,14 +294,18 @@ export class DashboardClient {
 			// A refused token is not something a password login can fix; a missing or expired session is.
 			if (this.#passwordFile !== undefined && why !== "token required") {
 				await this.#login();
-				return this.#request(method, path, body, true);
+				return this.#request(method, path, body, true, timeoutMs);
 			}
 		}
 		if (!response.ok) throw new DashboardError(response.status, parsed);
 		const answered =
-			(typeof parsed.status === "string" && parsed.status !== "") ||
-			parsed.ok === true ||
-			typeof parsed.queued === "number";
+			path === "/api/standin"
+				? typeof parsed.queued === "number"
+				: path === "/api/assign" && body?.action === "auto"
+					? parsed.ok === true
+					: path === "/api/decider"
+						? parsed.ok === true && typeof parsed.standin === "object" && parsed.standin !== null
+						: typeof parsed.status === "string" && parsed.status !== "";
 		if (
 			(method === "POST" && !answered) ||
 			(path === "/api/snapshot" && (!Array.isArray(parsed.runs) || !Array.isArray(parsed.layers))) ||

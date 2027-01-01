@@ -6,7 +6,7 @@ import { Button, Card, Heading, InlineCode, Input, Stack, Text, TextArea } from 
 import { type Context, defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction, useMe } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
-import type { AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
+import type { AssignBulkPreviewOut, AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
 import {
 	DashboardKind,
 	DashboardView,
@@ -17,6 +17,7 @@ import {
 	type RunDetail,
 	type RunSummary,
 	type SettleAs,
+	type StandinMode,
 	type WorkflowClass,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -41,14 +42,16 @@ type Queue = Static<typeof QueueOut>;
 type Row = Static<typeof QueueOut>["runs"][number];
 type Klass = Static<typeof WorkflowClass>;
 type Choice = Static<typeof DecisionAnswer> | "approve";
-type Tab = "needs" | "running" | "recent";
+type Tab = "needs" | "running" | "recent" | "layers";
 type Tool = "restart" | "settle" | "assign" | "integrate" | "approveIntegrate";
 
 type Evidence = Static<typeof SettleEvidenceOut>;
 type AssignPlan = Static<typeof AssignPreviewOut>;
+type BulkAssignPlan = Static<typeof AssignBulkPreviewOut>;
 type IntegratePlan = Static<typeof IntegratePreviewOut>;
 type Detail = Static<typeof RunDetail>;
 type SettleKind = Static<typeof SettleAs>;
+type EvidenceKind = "landed" | "replaced";
 
 const ANSWERS = ["go", "alter", "reject", "explain"] as const;
 const ANSWER_LABEL: Record<(typeof ANSWERS)[number], string> = {
@@ -75,7 +78,14 @@ const ASK_STATUSES = ["failed", "died", "handed-over", "waiting"];
 export type DecisionActions = {
 	restart?: () => Promise<boolean>;
 	evidence?: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
-	settle?: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	settle?: (input: {
+		as: SettleKind;
+		evidence_kind: EvidenceKind;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}) => Promise<boolean>;
 	assignPreview?: () => Promise<AssignPlan>;
 	assignStart?: (input: { confirm: string; note: string; override: boolean }) => Promise<boolean>;
 	assignApprove?: (input: { confirm: string; item: string; who: string }) => Promise<AssignPlan>;
@@ -119,6 +129,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 	const [layers, setLayers] = useState<Layer[]>();
 	const [message, setMessage] = useState("");
 	const [detail, setDetail] = useState<{ layer: string; id: string; revision?: string }>();
+	const [bulkLayer, setBulkLayer] = useState<string>();
 	const started = useRef(false);
 
 	const refreshNeeds = async (ctx: Context) => {
@@ -143,6 +154,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			}
 			const r = await read.layers({}, ctx);
 			setLayers(r.layers);
+			if (which === "layers") return;
 			const rows = await read.runs(which === "running" ? { bucket: "running", limit: 200 } : { limit: 60 }, ctx);
 			setRuns(rows.runs);
 		});
@@ -185,6 +197,102 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					: await review.answer({ ...base, answer: choice, text: note }, ctx);
 			setMessage(`${row.run.layer} / ${row.run.id}: ${reply.status}${reply.message ? ` — ${reply.message}` : ""}`);
 			await refreshNeeds(ctx);
+		});
+
+	const setStandinModeFor = (layer: Layer, mode: StandinMode) =>
+		action.run(async (ctx) => {
+			const setMode = review?.standinMode;
+			if (!setMode || !read) return;
+			setMessage("");
+			const res = await setMode({ layer: layer.key, revision: layer.revision, mode }, ctx);
+			setMessage(
+				`${layer.key}: stand-in mode ${res.mode}${res.paused ? " (paused)" : ""}${res.why ? ` — ${res.why}` : ""}`,
+			);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
+		});
+
+	const setStandinPauseFor = (layer: Layer, paused: boolean) =>
+		action.run(async (ctx) => {
+			const setPause = review?.standinPause;
+			if (!setPause || !read) return;
+			setMessage("");
+			const res = await setPause({ layer: layer.key, revision: layer.revision, paused }, ctx);
+			setMessage(`${layer.key}: stand-in ${res.paused ? "paused" : "resumed"}${res.why ? ` — ${res.why}` : ""}`);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
+		});
+
+	const setAssignAutoFor = (layer: Layer, on: boolean) =>
+		action.run(async (ctx) => {
+			const setAuto = review?.assignAuto;
+			if (!setAuto || !read) return;
+			setMessage("");
+			const res = await setAuto({ layer: layer.key, revision: layer.revision, on }, ctx);
+			setMessage(
+				`${layer.key}: Automatic assign ${res.on ? "on" : "off"}${res.loop ? ` — ${res.loop}` : res.why ? ` — ${res.why}` : ""}`,
+			);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
+		});
+
+	const askStandinBulkFor = (layer: string) =>
+		action.run(async (ctx) => {
+			const ask = review?.askStandinBulk;
+			if (!ask) return;
+			setMessage("");
+			const res = await ask({ layer }, ctx);
+			setMessage(
+				res.queued > 0
+					? `Stand-in asked about ${layer}: ${res.queued} queued`
+					: `Nothing new was queued for ${layer}; the runs may already be waiting for the stand-in`,
+			);
+			await refreshNeeds(ctx);
+		});
+
+	const bulkPreviewFor = (layer: string) => async (): Promise<BulkAssignPlan> => {
+		const preview = review?.assignBulkPreview;
+		if (!preview) throw new Error("Human review is not enabled");
+		const result = await action.run(async (ctx) => {
+			setMessage("");
+			return await preview({ layer }, ctx);
+		});
+		if (result.kind === "done") return result.value;
+		throw new Error(result.kind === "failed" ? result.error : "busy");
+	};
+
+	const bulkStartFor =
+		(layer: string) =>
+		async (input: { revision: string; confirm: string; runs: string[] }): Promise<boolean> => {
+			const start = review?.assignBulkStart;
+			if (!start) return false;
+			const result = await action.run(async (ctx) => {
+				setMessage("");
+				const res = await start(
+					{
+						layer,
+						revision: input.revision,
+						confirm: input.confirm,
+						runs: input.runs,
+					},
+					ctx,
+				);
+				setMessage(`${layer}: ${res.started} of ${res.results.length} runs started`);
+				await refreshNeeds(ctx);
+				return true;
+			});
+			return result.kind === "done" && result.value === true;
+		};
+
+	const undoFor = (run: Run) =>
+		action.run(async (ctx) => {
+			const undo = review?.undoSettle;
+			if (!undo || !read) return;
+			setMessage("");
+			const res = await undo({ layer: run.layer, run: run.id, revision: run.settlement_revision }, ctx);
+			setMessage(`${run.layer} / ${run.id}: settlement ${res.status}`);
+			const rows = await read.runs({ limit: 60 }, ctx);
+			setRuns(rows.runs);
 		});
 
 	const startWork = (input: { layer: string; workflow: string; prompt: string; key: string; klass?: Klass }) =>
@@ -236,7 +344,9 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			setMessage("");
 			const res = await ask({ layer: row.run.layer, run: row.run.id, revision: row.revision }, ctx);
 			setMessage(
-				`Stand-in asked about ${row.run.layer} / ${row.run.id}: ${res.queued} queued — its suggestion will appear here`,
+				res.queued > 0
+					? `Stand-in asked about ${row.run.layer} / ${row.run.id}: ${res.queued} queued — its suggestion will appear here`
+					: `Nothing new was queued for ${row.run.layer} / ${row.run.id}; it may already be waiting for the stand-in`,
 			);
 			await refreshNeeds(ctx);
 			return res.queued;
@@ -258,7 +368,14 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 
 	const settleFor =
 		(row: Row) =>
-		async (input: { as: SettleKind; by: string; note: string; who: string }): Promise<boolean> => {
+		async (input: {
+			as: SettleKind;
+			evidence_kind: EvidenceKind;
+			by: string;
+			note: string;
+			who: string;
+			keep_scratch?: boolean;
+		}): Promise<boolean> => {
 			const settle = review?.settle;
 			if (!settle) return false;
 			const result = await action.run(async (ctx) => {
@@ -270,9 +387,11 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 						run: row.run.id,
 						revision: row.revision,
 						as: input.as,
+						evidence_kind: input.evidence_kind,
 						who: input.who,
 						note: input.note,
 						...(by === "" ? {} : { by }),
+						...(input.keep_scratch === true ? { keep_scratch: true } : {}),
 					},
 					ctx,
 				);
@@ -521,12 +640,61 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					>
 						Recent
 					</Button>
+					<Button
+						role="tab"
+						aria-selected={tab === "layers"}
+						hierarchy={tab === "layers" ? "secondary" : "tertiary"}
+						density="compact"
+						onClick={() => switchTab("layers")}
+					>
+						Layers
+					</Button>
 				</div>
 			</header>
 
 			<ErrorLine text={action.error} />
 			{message !== "" && <output className={styles.message}>{message}</output>}
 
+			{tab === "needs" && reviewEnabled && layers && (
+				<div className={styles.bar} data-al-bulk="">
+					{layers
+						.filter((layer) => layer.needs_you > 0 && layer.assign_available)
+						.map((layer) => (
+							<Button
+								key={`assign-${layer.key}`}
+								hierarchy="secondary"
+								density="compact"
+								disabled={action.pending}
+								onClick={() => setBulkLayer(layer.key)}
+							>
+								Give all {layer.needs_you} in {layer.key} to agents
+							</Button>
+						))}
+					{layers
+						.filter((layer) => layer.needs_you > 0 && layer.standin_available && layer.standin_writable)
+						.map((layer) => (
+							<Button
+								key={`ask-${layer.key}`}
+								hierarchy="tertiary"
+								density="compact"
+								disabled={action.pending}
+								onClick={() => void askStandinBulkFor(layer.key)}
+							>
+								Ask stand-in about all in {layer.key}
+							</Button>
+						))}
+				</div>
+			)}
+			{tab === "needs" && bulkLayer !== undefined && (
+				<BulkAssignPanel
+					key={bulkLayer}
+					layer={bulkLayer}
+					preview={bulkPreviewFor(bulkLayer)}
+					start={bulkStartFor(bulkLayer)}
+					busy={action.pending}
+					onDone={() => setBulkLayer(undefined)}
+				/>
+			)}
 			{tab === "needs" && (
 				<NeedsList
 					queue={queue}
@@ -537,7 +705,17 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					defaultWho={myName}
 				/>
 			)}
-			{tab !== "needs" && (
+			{tab === "layers" && (
+				<LayersPanel
+					layers={layers}
+					review={reviewEnabled}
+					pending={action.pending}
+					onMode={(layer, mode) => void setStandinModeFor(layer, mode)}
+					onPause={(layer, paused) => void setStandinPauseFor(layer, paused)}
+					onAuto={(layer, on) => void setAssignAutoFor(layer, on)}
+				/>
+			)}
+			{tab !== "needs" && tab !== "layers" && (
 				<div className={styles.list}>
 					{runs === undefined ? (
 						<Text className={styles.empty}>{action.pending ? "Loading…" : ""}</Text>
@@ -549,6 +727,11 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 								key={`${run.layer}/${run.id}`}
 								run={run}
 								onDetail={() => setDetail({ layer: run.layer, id: run.id })}
+								onUndo={
+									reviewEnabled && run.settlement_via === "stand-in" && run.settlement_revision !== ""
+										? () => void undoFor(run)
+										: undefined
+								}
 							/>
 						))
 					)}
@@ -576,6 +759,104 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 				/>
 			)}
 		</section>
+	);
+}
+
+/** Per-layer counts, stand-in mode/pause and Automatic assign controls; writes need the review tick. */
+export function LayersPanel({
+	layers,
+	review,
+	pending,
+	onMode,
+	onPause,
+	onAuto,
+}: {
+	layers?: Layer[];
+	review: boolean;
+	pending: boolean;
+	onMode?: (layer: Layer, mode: StandinMode) => void;
+	onPause?: (layer: Layer, paused: boolean) => void;
+	onAuto?: (layer: Layer, on: boolean) => void;
+}) {
+	if (layers === undefined) return <Text className={styles.empty}>{pending ? "Loading…" : ""}</Text>;
+	return (
+		<div className={styles.list}>
+			{!review && (
+				<Text className={styles.muted} data-al-layers-readonly="">
+					Read only. The operator has not enabled review for this dashboard.
+				</Text>
+			)}
+			{layers.length === 0 && <Text className={styles.empty}>No layers watched.</Text>}
+			{layers.map((layer) => {
+				const canStandin = review && layer.standin_available && layer.standin_writable && !pending;
+				const canAuto = review && layer.assign_available && layer.assign_writable && !pending;
+				return (
+					<Card key={layer.key} className={styles.card} data-al-layer={layer.key}>
+						<div className={styles.bar}>
+							<span className={styles.layer}>{layer.key}</span>
+							<Text className={styles.muted}>
+								{layer.runs} runs · {layer.running} running · {layer.needs_you} needs you
+							</Text>
+						</div>
+						{layer.description !== "" && <Text className={styles.muted}>{layer.description}</Text>}
+						<Text className={styles.muted}>
+							Workflows: {layer.adws.length > 0 ? layer.adws.join(", ") : "none"}
+							{layer.can_start ? "" : ` · starting off${layer.start_why ? `: ${layer.start_why}` : ""}`}
+						</Text>
+						<div className={styles.block}>
+							<Text className={styles.confirmTitle}>Stand-in</Text>
+							<div className={styles.bar}>
+								<select
+									aria-label={`Stand-in mode for ${layer.key}`}
+									value={layer.standin_mode || "off"}
+									disabled={!canStandin}
+									onChange={(event) => onMode?.(layer, event.target.value as StandinMode)}
+								>
+									<option value="off">off</option>
+									<option value="suggest">suggest</option>
+									<option value="auto">auto</option>
+								</select>
+								<Button
+									hierarchy="secondary"
+									density="compact"
+									disabled={!canStandin}
+									onClick={() => onPause?.(layer, !layer.standin_paused)}
+								>
+									{layer.standin_paused ? "Resume stand-in" : "Pause stand-in"}
+								</Button>
+							</div>
+							<Text className={styles.muted}>
+								{layer.standin_available
+									? `${layer.standin_paused ? "Paused" : "Active"} · loop ${layer.standin_loop || "unknown"}`
+									: `Unavailable${layer.standin_why ? `: ${layer.standin_why}` : ""}`}
+								{layer.standin_available && layer.standin_why !== ""
+									? ` · ${layer.standin_writable ? layer.standin_why : `not writable: ${layer.standin_why}`}`
+									: ""}
+							</Text>
+						</div>
+						<div className={styles.block}>
+							<Text className={styles.confirmTitle}>Automatic assign</Text>
+							<div className={styles.bar}>
+								<Button
+									hierarchy="secondary"
+									density="compact"
+									disabled={!canAuto}
+									onClick={() => onAuto?.(layer, !layer.assign_auto)}
+								>
+									{layer.assign_auto ? "Turn Automatic off" : "Turn Automatic on"}
+								</Button>
+								<Text className={styles.muted}>{layer.assign_auto ? "On" : "Off"}</Text>
+							</div>
+							<Text className={styles.muted}>
+								{layer.assign_available
+									? `Loop ${layer.assign_loop || "unknown"}${layer.assign_why ? ` · ${layer.assign_why}` : ""}`
+									: `Unavailable${layer.assign_why ? `: ${layer.assign_why}` : ""}`}
+							</Text>
+						</div>
+					</Card>
+				);
+			})}
+		</div>
 	);
 }
 
@@ -657,7 +938,7 @@ function RunFacts({ run }: { run: Run }) {
 }
 
 /** A run in the Running or Recent list. */
-function RunCard({ run, onDetail }: { run: Run; onDetail?: () => void }) {
+export function RunCard({ run, onDetail, onUndo }: { run: Run; onDetail?: () => void; onUndo?: () => void }) {
 	const pr = safeUrl(run.pr_url);
 	return (
 		<Card className={styles.card}>
@@ -667,6 +948,11 @@ function RunCard({ run, onDetail }: { run: Run; onDetail?: () => void }) {
 				{onDetail && (
 					<Button hierarchy="tertiary" density="compact" onClick={onDetail}>
 						Details
+					</Button>
+				)}
+				{onUndo && (
+					<Button hierarchy="tertiary" density="compact" onClick={onUndo}>
+						Undo settlement
 					</Button>
 				)}
 			</div>
@@ -972,7 +1258,7 @@ export function Decision({
 								disabled={busy || asked}
 								onClick={() => {
 									void actions.askStandin?.().then((queued) => {
-										if (queued !== undefined) setAsked(true);
+										if (queued !== undefined && queued > 0) setAsked(true);
 									});
 								}}
 							>
@@ -1065,25 +1351,39 @@ function SettlePanel({
 	onDone,
 }: {
 	run: Run;
-	evidence: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
-	settle: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	evidence: (kind: EvidenceKind) => Promise<Evidence | undefined>;
+	settle: (input: {
+		as: SettleKind;
+		evidence_kind: EvidenceKind;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}) => Promise<boolean>;
 	busy: boolean;
 	defaultWho?: string;
 	onDone: () => void;
 }) {
 	const uid = useId();
 	const [found, setFound] = useState<Evidence>();
+	const [evidenceKind, setEvidenceKind] = useState<EvidenceKind>();
 	const [as, setAs] = useState<SettleKind>("abandoned");
 	const [by, setBy] = useState("");
 	const [note, setNote] = useState("");
 	const [who, setWho] = useState(defaultWho);
+	const [keepScratch, setKeepScratch] = useState(false);
 	const [working, setWorking] = useState(false);
-	const check = async (kind: "landed" | "replaced") => {
+	const check = async (kind: EvidenceKind) => {
 		setWorking(true);
 		try {
 			const result = await evidence(kind);
-			if (!result) return;
+			if (!result || result.layer !== run.layer || result.run !== run.id || result.kind !== kind) {
+				setFound(undefined);
+				setEvidenceKind(undefined);
+				return;
+			}
 			setFound(result);
+			setEvidenceKind(kind);
 			if (result.no_commits) {
 				setAs("abandoned");
 			} else if (result.found) {
@@ -1096,10 +1396,17 @@ function SettlePanel({
 		}
 	};
 	const submit = async () => {
-		if (who.trim() === "") return;
+		if (who.trim() === "" || evidenceKind === undefined) return;
 		setWorking(true);
 		try {
-			const ok = await settle({ as, by, note, who: who.trim() });
+			const ok = await settle({
+				as,
+				evidence_kind: evidenceKind,
+				by,
+				note,
+				who: who.trim(),
+				...(keepScratch ? { keep_scratch: true } : {}),
+			});
 			if (ok) onDone();
 		} finally {
 			setWorking(false);
@@ -1114,7 +1421,10 @@ function SettlePanel({
 			<Text className={styles.confirmTitle}>
 				Settle {run.layer} / {run.id}
 			</Text>
-			<Text className={styles.muted}>It leaves Needs you; nothing of the run is deleted.</Text>
+			<Text className={styles.muted}>
+				Check the evidence first. Settling removes the run's worktree and deletes its large scratch copies unless
+				you keep scratch; the run's record and logs stay.
+			</Text>
 			<Stack direction="row" gap="xSmall" wrap="wrap">
 				<Button hierarchy="secondary" density="compact" disabled={locked} onClick={() => void check("landed")}>
 					Check if it has landed
@@ -1178,6 +1488,10 @@ function SettlePanel({
 					onChange={(event) => setWho(event.target.value)}
 				/>
 			</div>
+			<label className={styles.field}>
+				<input type="checkbox" checked={keepScratch} onChange={(event) => setKeepScratch(event.target.checked)} />{" "}
+				Keep the run's large scratch copies (the worktree is still removed)
+			</label>
 			<div className={styles.field}>
 				<label htmlFor={`${uid}-note`}>Note (optional)</label>
 				<TextArea
@@ -1192,10 +1506,104 @@ function SettlePanel({
 				<Button
 					hierarchy="primary"
 					semantic="positive"
-					disabled={locked || who.trim() === "" || byRequired}
+					disabled={locked || who.trim() === "" || byRequired || found === undefined || evidenceKind === undefined}
 					onClick={() => void submit()}
 				>
 					{settleLabel}
+				</Button>
+				<Button hierarchy="tertiary" onClick={onDone}>
+					Close
+				</Button>
+			</Stack>
+		</div>
+	);
+}
+
+/** Every Needs you run of one layer: each bulk plan, then one confirmation to give the startable ones to agents. */
+export function BulkAssignPanel({
+	layer,
+	preview,
+	start,
+	busy,
+	onDone,
+}: {
+	layer: string;
+	preview: () => Promise<BulkAssignPlan>;
+	start: (input: { revision: string; confirm: string; runs: string[] }) => Promise<boolean>;
+	busy: boolean;
+	onDone: () => void;
+}) {
+	const [plan, setPlan] = useState<BulkAssignPlan>();
+	const [problem, setProblem] = useState("");
+	const [working, setWorking] = useState(false);
+	const started = useRef(false);
+	const load = () => {
+		setProblem("");
+		preview()
+			.then((next) => setPlan(next))
+			.catch((error) => setProblem(errorText(error)));
+	};
+	// biome-ignore lint/correctness/useExhaustiveDependencies: load once per layer on open
+	useEffect(() => {
+		if (started.current) return;
+		started.current = true;
+		load();
+	}, [preview]);
+	const locked = working || busy;
+	const go = async () => {
+		if (!plan || plan.nonce === "" || plan.revision === "") return;
+		setWorking(true);
+		setProblem("");
+		try {
+			const ok = await start({ revision: plan.revision, confirm: plan.nonce, runs: plan.runs });
+			if (ok) onDone();
+		} finally {
+			setWorking(false);
+		}
+	};
+	if (plan === undefined) {
+		return (
+			<div className={styles.confirm} data-al-bulk-assign={layer}>
+				<Text className={styles.confirmTitle}>Give all in {layer} to agents</Text>
+				{problem !== "" ? (
+					<Text className={styles.error}>{problem}</Text>
+				) : (
+					<Text className={styles.muted}>Loading the plans…</Text>
+				)}
+				<Stack direction="row" gap="xSmall" wrap="wrap">
+					{problem !== "" && (
+						<Button hierarchy="secondary" density="compact" onClick={load}>
+							Retry
+						</Button>
+					)}
+					<Button hierarchy="tertiary" density="compact" onClick={onDone}>
+						Close
+					</Button>
+				</Stack>
+			</div>
+		);
+	}
+	const canStart = plan.start.enabled && plan.nonce !== "" && plan.revision !== "" && plan.startable > 0 && !locked;
+	return (
+		<div className={styles.confirm} data-al-bulk-assign={layer}>
+			<Text className={styles.confirmTitle}>Give all in {layer} to agents</Text>
+			<Text className={styles.muted}>
+				{plan.plans.length} runs under Needs you · {plan.startable} startable
+				{plan.start.enabled ? "" : ` · starting off${plan.start.why ? `: ${plan.start.why}` : ""}`}
+			</Text>
+			{problem !== "" && <Text className={styles.error}>{problem}</Text>}
+			<ol className={styles.steps}>
+				{plan.plans.map((item) => (
+					<li key={item.run}>
+						<InlineCode>{item.run}</InlineCode> · {ASSIGN_KINDS[item.kind] ?? item.kind}
+						{item.summary !== "" ? ` — ${item.summary}` : ""}
+						{item.skip !== "" ? ` · skipped: ${item.skip}${item.why !== "" ? ` — ${item.why}` : ""}` : ""}
+					</li>
+				))}
+			</ol>
+			<Stack direction="row" gap="xSmall" wrap="wrap">
+				<Button hierarchy="primary" disabled={!canStart} onClick={() => void go()}>
+					Give {plan.startable} {plan.startable === 1 ? "run" : "runs"} to agents
 				</Button>
 				<Button hierarchy="tertiary" onClick={onDone}>
 					Close
@@ -1619,6 +2027,18 @@ export function RunDetailDialog({
 			.then((next) => setDetail(next))
 			.finally(() => setLoading(false));
 	}, [load]);
+
+	const closeRef = useRef(onClose);
+	closeRef.current = onClose;
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			if (event.key !== "Escape") return;
+			event.preventDefault();
+			closeRef.current();
+		};
+		window.addEventListener("keydown", onKey);
+		return () => window.removeEventListener("keydown", onKey);
+	}, []);
 
 	const approve = async () => {
 		if (!approveStop) return;

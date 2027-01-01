@@ -68,11 +68,18 @@ export const LayerSummary = obj({
 	adws: arr(str()),
 	launch_allowed: arr(str()),
 	restart_allowed: arr(str()),
+	revision: str(),
 	standin_available: bool(),
 	standin_writable: bool(),
 	standin_mode: str(),
 	standin_paused: bool(),
 	standin_why: str(),
+	standin_loop: str(),
+	assign_available: bool(),
+	assign_auto: bool(),
+	assign_writable: bool(),
+	assign_loop: str(),
+	assign_why: str(),
 	runs: int(),
 	running: int(),
 	needs_you: int(),
@@ -154,6 +161,8 @@ export const RunSummary = obj({
 	pr_number: MaybeNum,
 	pr_url: str(),
 	settlement: MaybeStr,
+	settlement_via: str(),
+	settlement_revision: str(),
 	approval: union([RunApproval, nul()]),
 	suggestion: union([
 		obj({
@@ -263,6 +272,9 @@ export const SettleEvidenceOut = obj({
 	offer: arr(str()),
 });
 
+/** What `POST /api/settle {undo: true}` answers. */
+export const UndoSettleOut = obj({ status: str() });
+
 /** What `POST /api/settle` answers: the record written. */
 export const SettleOut = obj({
 	status: str(),
@@ -354,6 +366,68 @@ export const AssignPreviewOut = obj({
 
 /** What `POST /api/standin {layer, run}` answers: the suggestion was queued. */
 export const StandinAskOut = obj({ queued: int() });
+
+/** One run's plan in a bulk Give all to agents preview. */
+export const AssignBulkPlan = obj({
+	run: str(),
+	title: str(),
+	kind: str(),
+	summary: str(),
+	skip: str(),
+	why: str(),
+});
+
+/** What `GET /api/assign/bulk` answers plus the revision it was previewed at. */
+export const AssignBulkPreviewOut = obj({
+	layer: str(),
+	plans: arr(AssignBulkPlan),
+	startable: int(),
+	start: StartState,
+	runs: arr(str()),
+	nonce: str(),
+	revision: str(),
+});
+
+/** One run's outcome of a bulk Give all to agents start. */
+export const AssignBulkResult = obj({
+	run: str(),
+	kind: str(),
+	status: str(),
+	run_id: str(),
+	why: str(),
+	url: str(),
+});
+
+/** What `POST /api/assign {action: "bulk"}` answers. */
+export const AssignBulkStartOut = obj({
+	status: str(),
+	results: arr(AssignBulkResult),
+	started: int(),
+});
+
+/** A stand-in mode a layer's local setting allows. */
+export const StandinMode = oneOf("off", "suggest", "auto");
+export type StandinMode = "off" | "suggest" | "auto";
+
+/** What `POST /api/decider` answers when the setting changed. */
+export const StandinControlOut = obj({
+	ok: bool(),
+	available: bool(),
+	writable: bool(),
+	mode: str(),
+	paused: bool(),
+	why: str(),
+});
+
+/** What `POST /api/assign {action: "auto"}` answers for the Automatic switch. */
+export const AssignAutoOut = obj({
+	ok: bool(),
+	available: bool(),
+	on: bool(),
+	writable: bool(),
+	loop: str(),
+	why: str(),
+});
 
 /** What `POST /api/assign` answers for action start. */
 export const AssignStartOut = obj({
@@ -451,6 +525,7 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				run: RunId,
 				revision: str(),
 				as: SettleAs,
+				evidence_kind: SettleEvidenceKind,
 				by: opt(str({ max: 300 })),
 				note: opt(Note),
 				who: Who,
@@ -458,6 +533,28 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 			}),
 			SettleOut,
 		),
+		/** Every Needs you run of a layer and the plan of giving them all to agents (`GET /api/assign/bulk`). */
+		assignBulkPreview: method(obj({ layer: LayerKey }), AssignBulkPreviewOut),
+		/** Starts the bulk plan a preview showed (`POST /api/assign {action: "bulk"}`), on its revision. */
+		assignBulkStart: method(
+			obj({
+				layer: LayerKey,
+				revision: str(),
+				confirm: str({ min: 1, max: 200 }),
+				runs: arr(str()),
+			}),
+			AssignBulkStartOut,
+		),
+		/** Asks the stand-in about every eligible Needs you run of a layer (`POST /api/standin {runs}`). */
+		askStandinBulk: method(obj({ layer: LayerKey }), StandinAskOut),
+		/** Sets a layer's stand-in mode (`POST /api/decider`), only on the layer revision shown. */
+		standinMode: method(obj({ layer: LayerKey, revision: str(), mode: StandinMode }), StandinControlOut),
+		/** Pauses or resumes a layer's stand-in (`POST /api/decider`), only on the layer revision shown. */
+		standinPause: method(obj({ layer: LayerKey, revision: str(), paused: bool() }), StandinControlOut),
+		/** Turns a layer's Automatic assign switch on or off (`POST /api/assign {action: "auto"}`). */
+		assignAuto: method(obj({ layer: LayerKey, revision: str(), on: bool() }), AssignAutoOut),
+		/** Takes back a stand-in's settlement (`POST /api/settle {undo: true}`). */
+		undoSettle: method(obj({ layer: LayerKey, run: RunId, revision: str() }), UndoSettleOut),
 		/** What giving a run to an agent would do (`GET /api/assign/preview`). */
 		assignPreview: method(obj({ layer: LayerKey, run: RunId }), AssignPreviewOut),
 		/** Starts the assign plan a preview showed (`POST /api/assign {action: "start"}`). */
@@ -523,6 +620,13 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				"askStandin",
 				"evidence",
 				"settle",
+				"undoSettle",
+				"standinMode",
+				"standinPause",
+				"assignAuto",
+				"assignBulkPreview",
+				"assignBulkStart",
+				"askStandinBulk",
 				"assignPreview",
 				"assignStart",
 				"assignApprove",

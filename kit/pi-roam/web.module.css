@@ -190,3 +190,18 @@
 	overflow-y: auto;
 	box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
 }
+@media (max-width: 640px) {
+	.page {
+		padding: 10px;
+	}
+	.overlay {
+		padding: 8px;
+	}
+	.dialog {
+		padding: 12px;
+		max-height: 95vh;
+	}
+	.rowFields {
+		flex-direction: column;
+	}
+}

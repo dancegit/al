@@ -7,6 +7,9 @@ import type {
 	AnswerOut,
 	ApprovalShip,
 	ApproveOut,
+	AssignAutoOut,
+	AssignBulkPreviewOut,
+	AssignBulkStartOut,
 	AssignPreviewOut,
 	AssignStartOut,
 	IntegratePreviewOut,
@@ -24,7 +27,9 @@ import type {
 	SettleEvidenceOut,
 	SettleOut,
 	StandinAskOut,
+	StandinControlOut,
 	StartOut,
+	UndoSettleOut,
 } from "./contract.ts";
 
 /** A JSON object as the dashboard answers it. */
@@ -70,6 +75,7 @@ type LaunchList = readonly { layer: string; workflow: string }[];
 export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchList = []): Static<typeof LayerSummary> {
 	const start = rawObject(raw.start);
 	const standin = rawObject(raw.standin);
+	const assign = rawObject(raw.assign_auto);
 	return {
 		key: text(raw.key),
 		name: text(raw.name),
@@ -78,11 +84,18 @@ export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchL
 		adws: strings(raw.adws),
 		launch_allowed: launch.filter((l) => l.layer === raw.key).map((l) => l.workflow),
 		restart_allowed: restart.filter((l) => l.layer === raw.key).map((l) => l.workflow),
+		revision: "",
 		standin_available: standin.available === true,
 		standin_writable: standin.writable === true,
 		standin_mode: text(standin.mode),
 		standin_paused: standin.paused === true,
 		standin_why: text(standin.why),
+		standin_loop: text(standin.loop),
+		assign_available: assign.available === true,
+		assign_auto: assign.on === true,
+		assign_writable: assign.writable === true,
+		assign_loop: text(assign.loop),
+		assign_why: text(assign.why),
 		runs: intOf(raw.runs),
 		running: intOf(raw.running),
 		needs_you: intOf(raw.needs_you),
@@ -184,6 +197,8 @@ export function projectSummary(raw: Raw): Static<typeof RunSummary> {
 		pr_number: numberOrNull(pr.number),
 		pr_url: text(pr.url),
 		settlement: hasSettlement ? text(rawObject(raw.settlement).as) : null,
+		settlement_via: hasSettlement ? text(rawObject(raw.settlement).via) : "",
+		settlement_revision: "",
 		approval: projectApproval(raw.approval),
 		suggestion: projectSuggestion(rawObject(raw.suggestion)),
 	};
@@ -318,9 +333,40 @@ export function projectSettleEvidence(raw: Raw): Static<typeof SettleEvidenceOut
 	};
 }
 
+/** `POST /api/settle {undo: true}` as the `undoSettle` method answers. */
+export function projectUndoSettle(raw: Raw): Static<typeof UndoSettleOut> {
+	return { status: text(raw.status) };
+}
+
 /** `POST /api/standin` as the `askStandin` method answers. */
 export function projectStandinAsk(raw: Raw): Static<typeof StandinAskOut> {
 	return { queued: intOf(raw.queued) };
+}
+
+/** `POST /api/decider` as the `standinMode` and `standinPause` methods answer. */
+export function projectStandinControl(raw: Raw): Static<typeof StandinControlOut> {
+	const standin = rawObject(raw.standin);
+	return {
+		ok: raw.ok === true,
+		available: standin.available === true,
+		writable: standin.writable === true,
+		mode: text(standin.mode),
+		paused: standin.paused === true,
+		why: text(standin.why),
+	};
+}
+
+/** `POST /api/assign {action: "auto"}` as the `assignAuto` method answers. */
+export function projectAssignAuto(raw: Raw): Static<typeof AssignAutoOut> {
+	const assign = rawObject(raw.assign_auto);
+	return {
+		ok: raw.ok === true,
+		available: assign.available === true,
+		on: assign.on === true,
+		writable: assign.writable === true,
+		loop: text(assign.loop),
+		why: text(assign.why),
+	};
 }
 
 /** `POST /api/settle` as the `settle` method answers. */
@@ -432,6 +478,49 @@ export function projectAssignPreview(raw: Raw): Static<typeof AssignPreviewOut> 
 		start: { enabled: start.enabled === true, why: text(start.why) },
 		tiers: strings(raw.tiers),
 		nonce: text(raw.nonce),
+	};
+}
+
+/** `GET /api/assign/bulk` as the `assignBulkPreview` method answers (the server adds `revision`). */
+export function projectAssignBulkPreview(raw: Raw): Static<typeof AssignBulkPreviewOut> {
+	const start = rawObject(raw.start);
+	return {
+		layer: text(raw.layer),
+		plans: rawArray(raw.plans).map((entry) => {
+			const item = rawObject(entry);
+			return {
+				run: text(item.run),
+				title: text(item.title),
+				kind: text(item.kind),
+				summary: text(item.summary),
+				skip: text(item.skip),
+				why: text(item.why),
+			};
+		}),
+		startable: intOf(raw.startable),
+		start: { enabled: start.enabled === true, why: text(start.why) },
+		runs: strings(raw.runs),
+		nonce: text(raw.nonce),
+		revision: "",
+	};
+}
+
+/** `POST /api/assign {action: "bulk"}` as the `assignBulkStart` method answers. */
+export function projectAssignBulkStart(raw: Raw): Static<typeof AssignBulkStartOut> {
+	return {
+		status: text(raw.status),
+		results: rawArray(raw.results).map((entry) => {
+			const item = rawObject(entry);
+			return {
+				run: text(item.run),
+				kind: text(item.kind),
+				status: text(item.status),
+				run_id: text(item.run_id),
+				why: text(item.why),
+				url: text(item.url),
+			};
+		}),
+		started: intOf(raw.started),
 	};
 }
 

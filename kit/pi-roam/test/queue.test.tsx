@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { Static } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { DashboardKind, DashboardView, type QueueOut } from "../contract.ts";
+import { fireEvent } from "@testing-library/dom";
+import { DashboardKind, DashboardView, type LayerSummary, type QueueOut } from "../contract.ts";
 import {
+	projectAssignBulkPreview,
 	projectAssignPreview,
 	projectIntegratePreview,
+	projectLayer,
 	projectRunDetail,
 	projectSettleEvidence,
 	projectSummary,
 } from "../project.ts";
-import { Decision, RunDetailDialog } from "../web.tsx";
+import { BulkAssignPanel, Decision, LayersPanel, RunCard, RunDetailDialog } from "../web.tsx";
 
 type Row = Static<typeof QueueOut>["runs"][number];
+type Layer = Static<typeof LayerSummary>;
 
 it("opens an unconnected dashboard and says the host operator must connect it", async () => {
 	const page = await componentPage({ as: "editor" });
@@ -147,7 +151,14 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 		revision: "rev",
 		run: projectSummary({ layer: "demo", id: "f1b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
 	};
-	const settled: { as: string; by: string; note: string; who: string }[] = [];
+	const settled: {
+		as: string;
+		evidence_kind: string;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}[] = [];
 	page.render(
 		<Decision
 			row={row}
@@ -175,11 +186,65 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 		/>,
 	);
 	await page.user.click(await page.screen.findByRole("button", { name: "Settle" }));
+	await page.screen.findByText(/Settling removes the run's worktree/);
+	const submit = await page.screen.findByRole("button", { name: "Settle" });
+	assert.ok(submit.hasAttribute("disabled"));
 	await page.user.click(await page.screen.findByRole("button", { name: "Check if it has landed" }));
 	await page.screen.findByText(/Proposed: settle as landed by 1234567/);
 	await page.user.type(page.screen.getByLabelText("Your name"), "Ann");
+	await page.user.click(page.screen.getByLabelText(/Keep the run's large scratch copies/));
 	await page.user.click(await page.screen.findByRole("button", { name: "Settle as landed by 1234567" }));
-	assert.deepEqual(settled, [{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann" }]);
+	assert.deepEqual(settled, [
+		{
+			as: "landed",
+			evidence_kind: "landed",
+			by: "1234567",
+			note: "landed (merge) on main",
+			who: "Ann",
+			keep_scratch: true,
+		},
+	]);
+});
+
+it("previews a bulk assign and starts it with the previewed nonce, runs and revision", async () => {
+	const page = await componentPage();
+	const sent: { revision: string; confirm: string; runs: string[] }[] = [];
+	page.render(
+		<BulkAssignPanel
+			layer="demo"
+			busy={false}
+			preview={async () => ({
+				...projectAssignBulkPreview({
+					layer: "demo",
+					plans: [
+						{ run: "b1b2c3d4", title: "Fix it", kind: "resume", summary: "resume from tests", skip: "", why: "" },
+						{
+							run: "c1b2c3d4",
+							title: "Settle it",
+							kind: "person",
+							summary: "a person decides",
+							skip: "person",
+							why: "settle",
+						},
+					],
+					startable: 1,
+					start: { enabled: true, why: "" },
+					runs: ["b1b2c3d4", "c1b2c3d4"],
+					nonce: "n-bulk",
+				}),
+				revision: "rev-bulk",
+			})}
+			start={async (input) => {
+				sent.push(input);
+				return true;
+			}}
+			onDone={() => {}}
+		/>,
+	);
+	await page.screen.findByText(/1 startable/);
+	await page.screen.findByText(/skipped: person — settle/);
+	await page.user.click(await page.screen.findByRole("button", { name: "Give 1 run to agents" }));
+	assert.deepEqual(sent, [{ revision: "rev-bulk", confirm: "n-bulk", runs: ["b1b2c3d4", "c1b2c3d4"] }]);
 });
 
 it("gives a run to an agent only with its plan, an override when limited and a confirmation", async () => {
@@ -362,6 +427,34 @@ it("asks the stand-in about a needs-you run without a suggestion", async () => {
 	assert.equal(asked, 1);
 });
 
+it("does not mark a zero-queued stand-in request as asked", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "a4b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
+	};
+	let asked = 0;
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				askStandin: async () => {
+					asked += 1;
+					return 0;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask the stand-in" }));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	await page.screen.findByRole("button", { name: "Ask the stand-in" });
+	assert.equal(asked, 1);
+});
+
 it("prefills the person's name for an approval", async () => {
 	const page = await componentPage();
 	const row: Row = {
@@ -386,6 +479,96 @@ it("prefills the person's name for an approval", async () => {
 	assert.ok(!confirm.hasAttribute("disabled"));
 	await page.user.click(confirm);
 	assert.deepEqual(sent, [["approve", "Per", ""]]);
+});
+
+it("changes a layer's stand-in mode, pause and Automatic assign", async () => {
+	const page = await componentPage();
+	const layer: Layer = {
+		...projectLayer({
+			key: "flask",
+			name: "flask",
+			dir: "flask.al",
+			description: "A flask app",
+			adws: ["zte"],
+			standin: { available: true, writable: true, mode: "suggest", paused: false, why: "", loop: "on" },
+			assign_auto: {
+				available: true,
+				on: false,
+				writable: true,
+				loop: "off: the stand-in's mode is suggest, not auto",
+				why: "",
+			},
+			runs: 2,
+			running: 0,
+			needs_you: 1,
+			waiting_approval: 0,
+			start: { enabled: true, why: "" },
+		}),
+		revision: "rev-1",
+	};
+	const changes: string[] = [];
+	page.render(
+		<LayersPanel
+			layers={[layer]}
+			review={true}
+			pending={false}
+			onMode={(target, mode) => changes.push(`${target.revision}:mode:${mode}`)}
+			onPause={(target, paused) => changes.push(`${target.revision}:pause:${paused}`)}
+			onAuto={(target, on) => changes.push(`${target.revision}:auto:${on}`)}
+		/>,
+	);
+	fireEvent.change(await page.screen.findByLabelText("Stand-in mode for flask"), { target: { value: "auto" } });
+	await page.user.click(await page.screen.findByRole("button", { name: "Pause stand-in" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Turn Automatic on" }));
+	assert.deepEqual(changes, ["rev-1:mode:auto", "rev-1:pause:true", "rev-1:auto:true"]);
+});
+
+it("offers Undo only on a stand-in settlement in the run list", async () => {
+	const page = await componentPage();
+	let undone = 0;
+	const run = projectSummary({
+		layer: "demo",
+		id: "e1b2c3d4",
+		status: "settled",
+		bucket: "settled",
+		settlement: { as: "abandoned", via: "stand-in" },
+	});
+	page.render(
+		<RunCard
+			run={run}
+			onDetail={() => {}}
+			onUndo={() => {
+				undone += 1;
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Undo settlement" }));
+	assert.equal(undone, 1);
+});
+
+it("closes the run detail dialog on Escape", async () => {
+	const page = await componentPage();
+	let closed = 0;
+	page.render(
+		<RunDetailDialog
+			layer="demo"
+			runId="a1b2c3d4"
+			load={async () =>
+				projectRunDetail({
+					summary: { layer: "demo", id: "a1b2c3d4", status: "failed", bucket: "needs-you" },
+					steps_detail: {},
+					review: {},
+					proof_plan: {},
+				})
+			}
+			onClose={() => {
+				closed += 1;
+			}}
+		/>,
+	);
+	await page.screen.findByRole("dialog");
+	await page.user.keyboard("{Escape}");
+	assert.equal(closed, 1);
 });
 
 it("shows no decision buttons when read only", async () => {

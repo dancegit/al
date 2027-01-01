@@ -8,3 +8,15 @@
   first; Give to an agent (preview plan, item approval, override); Resolve with an agent; Approve and ship a
   waiting integration; approve a proof-plan stop; and a run detail dialog with steps, outcome and review.
 - Ask the stand-in about a run without a suggestion; person name fields start with `useMe()`'s name.
+- Settling explains worktree and scratch cleanup, offers keep-scratch and requires an evidence lookup first.
+- Stand-in requests check fresh layer availability and writability, reject any existing suggestion, report
+  zero-queued requests honestly, and validate endpoint-specific POST answers.
+- Layers tab with per-layer counts, stand-in mode/pause controls (review tick, revision-bound) and the Automatic
+  assign switch; the layer projection includes stand-in loop and Automatic assign state.
+- Bulk Give all to agents with per-run plans, a single preview nonce and revision-bound run list; ask the stand-in
+  about all eligible runs of a layer.
+- Undo settlement for stand-in settlements only (fresh snapshot check); Escape closes the run detail dialog; narrow
+  layout styles.
+- Review fixes: settlements require valid evidence bound to the run and kind checked server-side; bulk plans bind
+  their plans and are re-previewed at start; bulk requests use a longer timeout and report uncertain execution;
+  undo binds the settlement revision; new controls respect operator review; failed bulk previews retry or close.

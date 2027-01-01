@@ -20,6 +20,9 @@ import { layersPlugin } from "./plugin.ts";
 import {
 	projectAnswer,
 	projectApprove,
+	projectAssignAuto,
+	projectAssignBulkPreview,
+	projectAssignBulkStart,
 	projectAssignPreview,
 	projectAssignStart,
 	projectIntegratePreview,
@@ -30,8 +33,10 @@ import {
 	projectSettle,
 	projectSettleEvidence,
 	projectStandinAsk,
+	projectStandinControl,
 	projectStart,
 	projectSummary,
+	projectUndoSettle,
 	type Raw,
 	rawArray,
 	rawObject,
@@ -95,6 +100,109 @@ function failure(error: unknown): Error {
 	return new Error(`al dashboard refused (${error.status}): ${parts.join(" ")}`);
 }
 
+/** The revision of one layer's projected stand-in and Automatic-assign controls. */
+function layerRevision(layer: Raw, url: string): string {
+	return createHash("sha256")
+		.update(JSON.stringify([url, text(layer.key), layer.standin ?? null, layer.assign_auto ?? null]))
+		.digest("hex");
+}
+
+/** Every layer of a snapshot with the revision its setting controls are bound to. */
+function layersView(snapshot: Raw, cfg: Settings) {
+	const projected = projectLayers(snapshot, cfg.launch, cfg.restart);
+	const raw = new Map(
+		rawArray(snapshot.layers)
+			.map(rawObject)
+			.map((layer) => [text(layer.key), layer]),
+	);
+	return {
+		layers: projected.layers.map((layer) => ({
+			...layer,
+			revision: layerRevision(raw.get(layer.key) ?? {}, cfg.url),
+		})),
+	};
+}
+
+/** The revision of the Needs you runs and plan a bulk preview showed for a layer. */
+function bulkRevision(
+	layerKey: string,
+	snapshot: Raw,
+	runs: string[],
+	url: string,
+	preview: { plans: readonly unknown[]; startable: number; start: { enabled: boolean; why: string } },
+): string {
+	const rows = new Map(
+		rawArray(snapshot.runs)
+			.map(rawObject)
+			.filter((row) => text(row.layer) === layerKey)
+			.map((row) => [text(row.id), row]),
+	);
+	const parts = runs.map((id) => {
+		const row = rows.get(id);
+		return row ? [id, reviewRow(row, url).revision] : [id, ""];
+	});
+	return createHash("sha256")
+		.update(JSON.stringify([url, layerKey, parts, preview.plans, preview.startable, preview.start]))
+		.digest("hex");
+}
+
+/** The revision of one run's displayed settlement record. */
+function settlementRevision(layer: string, run: string, settlement: Raw, url: string): string {
+	return createHash("sha256")
+		.update(JSON.stringify([url, layer, run, settlement]))
+		.digest("hex");
+}
+
+/** The runs of a snapshot, each settled run attached to the revision of the settlement the dashboard shows. */
+function runsView(
+	snapshot: Raw,
+	filter: Parameters<typeof projectRuns>[1],
+	cfg: Settings,
+): ReturnType<typeof projectRuns> {
+	const out = projectRuns(snapshot, filter);
+	const raw = new Map(
+		rawArray(snapshot.runs)
+			.map(rawObject)
+			.map((row) => [`${text(row.layer)}/${text(row.id)}`, row]),
+	);
+	return {
+		runs: out.runs.map((run) => {
+			const settlement = rawObject(raw.get(`${run.layer}/${run.id}`)?.settlement);
+			return {
+				...run,
+				settlement_revision:
+					run.settlement === null ? "" : settlementRevision(run.layer, run.id, settlement, cfg.url),
+			};
+		}),
+	};
+}
+
+/** A validated settlement evidence view, bound to the run and kind that were asked for. */
+function evidenceResult(raw: Raw, layer: string, run: string, kind: string) {
+	if (
+		text(raw.layer) !== layer ||
+		text(raw.run) !== run ||
+		text(raw.kind) !== kind ||
+		typeof raw.found !== "boolean" ||
+		!Array.isArray(raw.evidence)
+	)
+		throw new Error("al layers: incomplete dashboard response; check the evidence before retrying");
+	return projectSettleEvidence(raw);
+}
+
+/** A fresh snapshot layer whose setting controls still match the revision a person saw. */
+async function layerAt(client: DashboardClient, cfg: Settings, args: { layer: string; revision: string }) {
+	if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+	const snapshot = await client.snapshot();
+	const layer = rawArray(snapshot.layers)
+		.map(rawObject)
+		.find((entry) => text(entry.key) === args.layer);
+	if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+	if (layerRevision(layer, cfg.url) !== args.revision)
+		throw invalid("args", "The layer settings changed. Refresh and review them again.");
+	return layer;
+}
+
 // Bind a person's decision to the exact proposal they saw. The al token is checked again by al, not shared with agents.
 function reviewRow(row: Raw, url: string) {
 	const run = projectSummary(row);
@@ -146,10 +254,22 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						throw invalid("args", "The decision changed. Refresh and review it again.");
 					return row;
 				}
+				async function currentWithSnapshot(
+					client: DashboardClient,
+					cfg: Settings,
+					args: { layer: string; run: string; revision: string },
+				) {
+					if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+					const snapshot = await client.snapshot();
+					const rows = rawArray(snapshot.runs).map(rawObject);
+					const row = rows.find((r) => r.id === args.run && r.layer === args.layer && r.bucket === "needs-you");
+					if (!row || reviewRow(row, cfg.url).revision !== args.revision)
+						throw invalid("args", "The decision changed. Refresh and review it again.");
+					return { snapshot, row };
+				}
 				return {
-					layers: (_, ctx) =>
-						call(ctx, async (client, cfg) => projectLayers(await client.snapshot(), cfg.launch, cfg.restart)),
-					runs: (args, ctx) => call(ctx, async (client) => projectRuns(await client.snapshot(), args)),
+					layers: (_, ctx) => call(ctx, async (client, cfg) => layersView(await client.snapshot(), cfg)),
+					runs: (args, ctx) => call(ctx, async (client, cfg) => runsView(await client.snapshot(), args, cfg)),
 					run: (args, ctx) =>
 						call(ctx, async (client) => projectRunDetail(await client.run(args.layer, args.run))),
 					start: (args, ctx) =>
@@ -225,22 +345,47 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					askStandin: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const row = await current(client, cfg, args);
+							const { snapshot, row } = await currentWithSnapshot(client, cfg, args);
 							const status = text(row.status);
 							if (!["failed", "died", "handed-over", "waiting"].includes(status))
 								throw invalid("args", "The stand-in is asked about a failed, died, handed-over or waiting run");
-							if (text(rawObject(row.suggestion).action))
+							const layer = rawArray(snapshot.layers)
+								.map(rawObject)
+								.find((entry) => text(entry.key) === args.layer);
+							if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							if (Object.keys(rawObject(row.suggestion)).length > 0)
 								throw invalid("args", "This run already has a suggestion");
 							return projectStandinAsk(await client.standin({ layer: args.layer, run: args.run }));
 						}),
 					evidence: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
 							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
-							return projectSettleEvidence(await client.settleEvidence(args.layer, args.run, args.kind));
+							return evidenceResult(
+								rawObject(await client.settleEvidence(args.layer, args.run, args.kind)),
+								args.layer,
+								args.run,
+								args.kind,
+							);
 						}),
 					settle: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
 							await current(client, cfg, args);
+							if (args.evidence_kind !== "landed" && args.evidence_kind !== "replaced")
+								throw invalid("args", "Check landed or replaced evidence before settling");
+							evidenceResult(
+								rawObject(await client.settleEvidence(args.layer, args.run, args.evidence_kind)),
+								args.layer,
+								args.run,
+								args.evidence_kind,
+							);
 							const who = args.who.trim();
 							if (!who) throw invalid("args", "Missing your name");
 							const body: Raw = {
@@ -254,6 +399,143 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							if (by !== "") body.by = by;
 							if (args.keep_scratch === true) body.keep_scratch = true;
 							return projectSettle(await client.settle(body));
+						}),
+					standinMode: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							if (!["off", "suggest", "auto"].includes(args.mode))
+								throw invalid("args", "The stand-in mode is off, suggest or auto");
+							return projectStandinControl(await client.decider({ layer: args.layer, mode: args.mode }));
+						}),
+					standinPause: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							return projectStandinControl(await client.decider({ layer: args.layer, paused: args.paused }));
+						}),
+					assignAuto: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const auto = rawObject(layer.assign_auto);
+							if (auto.available !== true)
+								throw invalid(
+									"args",
+									`Automatic assign is not available for this layer: ${text(auto.why) || "not generated"}`,
+								);
+							if (auto.writable !== true)
+								throw invalid(
+									"args",
+									`Automatic assign is not writable in this dashboard: ${text(auto.why) || "read only or unavailable"}`,
+								);
+							return projectAssignAuto(await client.assign({ layer: args.layer, action: "auto", on: args.on }));
+						}),
+					askStandinBulk: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							const snapshot = await client.snapshot();
+							const layer = rawArray(snapshot.layers)
+								.map(rawObject)
+								.find((entry) => text(entry.key) === args.layer);
+							if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							const ids = rawArray(snapshot.runs)
+								.map(rawObject)
+								.filter(
+									(row) =>
+										text(row.layer) === args.layer &&
+										text(row.bucket) === "needs-you" &&
+										["failed", "died", "handed-over", "waiting"].includes(text(row.status)) &&
+										Object.keys(rawObject(row.suggestion)).length === 0,
+								)
+								.map((row) => text(row.id))
+								.filter((id) => id !== "");
+							if (ids.length === 0)
+								throw invalid(
+									"args",
+									"No eligible runs: the stand-in asks about failed, died, handed-over or waiting runs without a suggestion",
+								);
+							if (ids.length > 200) throw invalid("args", "At most 200 runs can be asked at once");
+							return projectStandinAsk(await client.standin({ layer: args.layer, runs: ids }));
+						}),
+					undoSettle: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							const snapshot = await client.snapshot();
+							const row = rawArray(snapshot.runs)
+								.map(rawObject)
+								.find((entry) => text(entry.layer) === args.layer && text(entry.id) === args.run);
+							if (!row) throw invalid("args", "Unknown run in this dashboard");
+							const settlement = rawObject(row.settlement);
+							if (Object.keys(settlement).length === 0) throw invalid("args", "This run is not settled");
+							if (text(settlement.via) !== "stand-in")
+								throw invalid("args", "Only a stand-in settlement can be undone here");
+							if (settlementRevision(args.layer, args.run, settlement, cfg.url) !== args.revision)
+								throw invalid("args", "The settlement changed. Refresh and review it again.");
+							return projectUndoSettle(await client.undoSettle(args.layer, args.run));
+						}),
+					assignBulkPreview: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							const snapshot = await client.snapshot();
+							const layer = rawArray(snapshot.layers)
+								.map(rawObject)
+								.find((entry) => text(entry.key) === args.layer);
+							if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+							if (rawObject(layer.assign_auto).available !== true)
+								throw invalid("args", "Giving runs to an agent is not generated for this layer");
+							const preview = projectAssignBulkPreview(await client.assignBulkPreview(args.layer));
+							return {
+								...preview,
+								revision: bulkRevision(args.layer, snapshot, preview.runs, cfg.url, preview),
+							};
+						}),
+					assignBulkStart: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+							const snapshot = await client.snapshot();
+							const layer = rawArray(snapshot.layers)
+								.map(rawObject)
+								.find((entry) => text(entry.key) === args.layer);
+							if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+							if (rawObject(layer.assign_auto).available !== true)
+								throw invalid("args", "Giving runs to an agent is not generated for this layer");
+							if (args.runs.length === 0 || args.runs.length > 200)
+								throw invalid("args", "A bulk start names 1 to 200 runs from the preview");
+							const fresh = projectAssignBulkPreview(await client.assignBulkPreview(args.layer));
+							if (JSON.stringify(fresh.runs) !== JSON.stringify(args.runs))
+								throw invalid("args", "The layer's Needs you runs changed. Refresh and preview again.");
+							if (bulkRevision(args.layer, snapshot, fresh.runs, cfg.url, fresh) !== args.revision)
+								throw invalid("args", "The layer's plans changed. Refresh and preview again.");
+							return projectAssignBulkStart(
+								await client.assign({
+									layer: args.layer,
+									action: "bulk",
+									confirm: args.confirm,
+									runs: args.runs,
+								}),
+							);
 						}),
 					assignPreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
