@@ -222,7 +222,46 @@ function runDetailFixture(): Record<string, unknown> {
 			plan: { status: "passed", detail: "plan written", started: 1_700_000_210, ended: 1_700_000_230 },
 			tests: { status: "failed", detail: "exit 1", started: 1_700_000_230, ended: 1_700_000_260 },
 		},
-		review: { mode: "auto", success: false, summary: "The tests fail after the edit.", rounds: [{ round: 1 }] },
+		agents: [
+			{
+				dir: "implement-1",
+				step: "review",
+				role: "patch",
+				status: "running",
+				action: "running until",
+				start: 1_700_000_210,
+				end: null,
+				turns: 3,
+				tokens: { in: 10, out: 5, cache_read: 0, cache_write: 0 },
+				cost: 0.04,
+				model: "fake-model",
+			},
+		],
+		review: {
+			mode: "auto",
+			success: false,
+			summary: "The tests fail after the edit.",
+			rounds: [
+				{
+					round: 1,
+					success: false,
+					reviewers: [
+						{
+							dir: "review-1",
+							success: false,
+							summary: "Not ready to ship.",
+							issues: [
+								{
+									severity: "blocker",
+									description: "The unmet demand is wrong.",
+									resolution: "Count only usable stock.",
+								},
+							],
+						},
+					],
+				},
+			],
+		},
 		graph: { nodes: [] },
 		timeline: {},
 	};
@@ -407,7 +446,77 @@ describe("the dashboard kind on the server", () => {
 				success: false,
 				summary: "The tests fail after the edit.",
 				rounds: 1,
+				round_details: [
+					{
+						round: 1,
+						success: false,
+						reviewers: [
+							{
+								dir: "review-1",
+								success: false,
+								summary: "Not ready to ship.",
+								issues: [
+									{
+										severity: "blocker",
+										description: "The unmet demand is wrong.",
+										resolution: "Count only usable stock.",
+									},
+								],
+							},
+						],
+					},
+				],
 			});
+			assert.deepEqual(detail.agents, [
+				{
+					dir: "implement-1",
+					step: "review",
+					role: "patch",
+					status: "running",
+					action: "running until",
+					started: 1_700_000_210,
+					ended: null,
+					turns: 3,
+					tokens_in: 10,
+					tokens_out: 5,
+					cost: 0.04,
+					model: "fake-model",
+				},
+			]);
+		});
+	});
+
+	it("uses the current action as a step's fallback detail while a nested agent runs", async () => {
+		fake.runDetail["flask/b1b2c3d4"] = {
+			...runDetailFixture(),
+			summary: {
+				...WAITING_APPROVAL,
+				status: "running",
+				bucket: "running",
+				approval: null,
+				current: { step: "review", kind: "review", action: "implement-1: running until" },
+				steps: [{ name: "review", kind: "review", status: "running" }],
+			},
+			steps_detail: { review: { status: "running", detail: "", started: 1_700_000_210 } },
+		};
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const detail = await ref.run!({ layer: "flask", run: "b1b2c3d4" }, ctx);
+			assert.deepEqual(detail.steps, [
+				{
+					name: "review",
+					kind: "review",
+					status: "running",
+					detail: "implement-1: running until",
+					started: 1_700_000_210,
+					ended: null,
+				},
+			]);
+			assert.equal(detail.agents[0]?.dir, "implement-1");
+			assert.equal(
+				detail.review.round_details[0]?.reviewers[0]?.issues[0]?.description,
+				"The unmet demand is wrong.",
+			);
 		});
 	});
 

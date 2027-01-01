@@ -16,6 +16,7 @@ import type {
 	IntegrateStartOut,
 	LayerSummary,
 	LayersOut,
+	RunAgent,
 	RunApproval,
 	RunDetail,
 	RunOutcome,
@@ -216,9 +217,12 @@ export function projectRuns(
 	return { runs: rows.slice(0, limit).map(projectSummary) };
 }
 
-/** A run's steps from its summary's step list and `steps_detail`. */
+/** A run's steps from its summary's step list and `steps_detail`; the active step falls back to its current action. */
 function projectSteps(summary: Raw, stepsDetailValue: unknown): Static<typeof RunStep>[] {
 	const details = rawObject(stepsDetailValue);
+	const current = rawObject(summary.current);
+	const currentStep = text(current.step);
+	const currentAction = text(current.action);
 	return rawArray(summary.steps).map((entry) => {
 		const step = rawObject(entry);
 		const name = text(step.name);
@@ -227,9 +231,31 @@ function projectSteps(summary: Raw, stepsDetailValue: unknown): Static<typeof Ru
 			name,
 			kind: text(step.kind),
 			status: text(detail.status, text(step.status)),
-			detail: text(detail.detail),
-			started: numberOrNull(detail.started),
-			ended: numberOrNull(detail.ended),
+			detail: text(detail.detail) || (name === currentStep ? currentAction : ""),
+			started: numberOrNull(detail.started) ?? numberOrNull(step.started),
+			ended: numberOrNull(detail.ended) ?? numberOrNull(step.ended),
+		};
+	});
+}
+
+/** The agents of a run (main step agents, reviewers, patch/implement attempts), newest reads first as given. */
+function projectAgents(detail: Raw): Static<typeof RunAgent>[] {
+	return rawArray(detail.agents).map((entry) => {
+		const agent = rawObject(entry);
+		const tokens = rawObject(agent.tokens);
+		return {
+			dir: text(agent.dir),
+			step: text(agent.step),
+			role: text(agent.role),
+			status: text(agent.status),
+			action: text(agent.action),
+			started: numberOrNull(agent.start),
+			ended: numberOrNull(agent.end),
+			turns: intOf(agent.turns),
+			tokens_in: intOf(tokens.in),
+			tokens_out: intOf(tokens.out),
+			cost: numberOrNull(agent.cost),
+			model: text(agent.model),
 		};
 	});
 }
@@ -252,14 +278,38 @@ function projectOutcome(summary: Raw): Static<typeof RunOutcome> {
 	};
 }
 
-/** A run's review block (`detail.review`). */
+/** A run's review block (`detail.review`), including each round's reviewer findings. */
 function projectReview(detail: Raw): Static<typeof RunReview> {
 	const raw = rawObject(detail.review);
+	const rounds = rawArray(raw.rounds);
 	return {
 		mode: text(raw.mode),
 		success: boolOrNull(raw.success),
 		summary: text(raw.summary),
 		rounds: Array.isArray(raw.rounds) ? raw.rounds.length : intOf(raw.rounds),
+		round_details: rounds.map((entry, index) => {
+			const round = rawObject(entry);
+			return {
+				round: intOf(round.round, index + 1),
+				success: boolOrNull(round.success),
+				reviewers: rawArray(round.reviewers).map((reviewerEntry) => {
+					const reviewer = rawObject(reviewerEntry);
+					return {
+						dir: text(reviewer.dir),
+						success: boolOrNull(reviewer.success),
+						summary: text(reviewer.summary),
+						issues: rawArray(reviewer.issues).map((issueEntry) => {
+							const issue = rawObject(issueEntry);
+							return {
+								severity: text(issue.severity),
+								description: text(issue.description),
+								resolution: text(issue.resolution),
+							};
+						}),
+					};
+				}),
+			};
+		}),
 	};
 }
 
@@ -283,6 +333,7 @@ export function projectRunDetail(detail: Raw): Static<typeof RunDetail> {
 	return {
 		summary: projectSummary(summaryRaw),
 		steps: projectSteps(summaryRaw, detail.steps_detail),
+		agents: projectAgents(detail),
 		outcome: projectOutcome(summaryRaw),
 		review: projectReview(detail),
 		proof_stop: projectProofStop(detail),

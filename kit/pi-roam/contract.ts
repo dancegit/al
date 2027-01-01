@@ -205,12 +205,51 @@ export const RunOutcome = obj({
 	size_stop: MaybeStr,
 });
 
+/** One issue a reviewer recorded in a review round. */
+export const ReviewIssue = obj({
+	severity: str(),
+	description: str(),
+	resolution: str(),
+});
+
+/** One reviewer's verdict in a review round. */
+export const ReviewReviewer = obj({
+	dir: str(),
+	success: MaybeBool,
+	summary: str(),
+	issues: arr(ReviewIssue),
+});
+
+/** One review round with its reviewers and findings. */
+export const ReviewRound = obj({
+	round: int(),
+	success: MaybeBool,
+	reviewers: arr(ReviewReviewer),
+});
+
 /** A run's review block. */
 export const RunReview = obj({
 	mode: str(),
 	success: MaybeBool,
 	summary: str(),
 	rounds: int(),
+	round_details: arr(ReviewRound),
+});
+
+/** One agent call of a run (a step may have several: review, patch, implement). */
+export const RunAgent = obj({
+	dir: str(),
+	step: str(),
+	role: str(),
+	status: str(),
+	action: str(),
+	started: MaybeNum,
+	ended: MaybeNum,
+	turns: int(),
+	tokens_in: int(),
+	tokens_out: int(),
+	cost: MaybeNum,
+	model: str(),
 });
 
 /** A proof plan stop a person or a tool can clear (the `stopped` block of the run's proof plan). */
@@ -227,6 +266,7 @@ export const RunProofStop = obj({
 export const RunDetail = obj({
 	summary: RunSummary,
 	steps: arr(RunStep),
+	agents: arr(RunAgent),
 	outcome: RunOutcome,
 	review: RunReview,
 	proof_stop: union([RunProofStop, nul()]),

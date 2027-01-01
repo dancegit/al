@@ -2086,6 +2086,13 @@ export function RunDetailDialog({
 						)}
 						{detail.summary.reason !== "" && <Text>{detail.summary.reason}</Text>}
 						{detail.summary.next !== "" && <Text className={styles.muted}>{detail.summary.next}</Text>}
+						{(detail.summary.current_step !== "" || detail.summary.current_action !== "") && (
+							<Text className={styles.muted}>
+								active: {detail.summary.current_step}
+								{detail.summary.current_step !== "" && detail.summary.current_action !== "" ? " · " : ""}
+								{detail.summary.current_action}
+							</Text>
+						)}
 						<Text className={styles.muted}>
 							{detail.summary.failed_step !== "" && (
 								<>
@@ -2140,6 +2147,38 @@ export function RunDetailDialog({
 							</div>
 						)}
 
+						{detail.agents.length > 0 && (
+							<div className={styles.block} data-al-agents="">
+								<Heading level={4} size={6}>
+									Agents
+								</Heading>
+								<ul className={styles.items}>
+									{detail.agents.map((agent) => (
+										<li key={agent.dir}>
+											<InlineCode>{agent.status || "?"}</InlineCode> <strong>{agent.dir}</strong>
+											{agent.step !== "" && (
+												<span className={styles.muted}>
+													{" "}
+													· {agent.step}
+													{agent.role !== "" ? ` (${agent.role})` : ""}
+												</span>
+											)}
+											{agent.action !== "" && <Text className={styles.muted}>{agent.action}</Text>}
+											{(agent.turns > 0 || agent.tokens_in > 0 || agent.tokens_out > 0) && (
+												<Text className={styles.muted}>
+													{agent.turns > 0 ? `${agent.turns} turns` : ""}
+													{agent.turns > 0 && (agent.tokens_in > 0 || agent.tokens_out > 0) ? " · " : ""}
+													{agent.tokens_in > 0 || agent.tokens_out > 0
+														? `${agent.tokens_in} in / ${agent.tokens_out} out`
+														: ""}
+												</Text>
+											)}
+										</li>
+									))}
+								</ul>
+							</div>
+						)}
+
 						<div className={styles.block}>
 							<Heading level={4} size={6}>
 								Outcome
@@ -2166,8 +2205,10 @@ export function RunDetailDialog({
 							)}
 						</div>
 
-						{(detail.review.mode !== "" || detail.review.summary !== "") && (
-							<div className={styles.block}>
+						{(detail.review.mode !== "" ||
+							detail.review.summary !== "" ||
+							detail.review.round_details.length > 0) && (
+							<div className={styles.block} data-al-review="">
 								<Heading level={4} size={6}>
 									Review
 								</Heading>
@@ -2179,6 +2220,42 @@ export function RunDetailDialog({
 								{detail.review.summary !== "" && (
 									<Text className={styles.prewrap}>{detail.review.summary}</Text>
 								)}
+								{detail.review.round_details.map((round) => {
+									const findings = round.reviewers.reduce((sum, reviewer) => sum + reviewer.issues.length, 0);
+									return (
+										<details
+											key={round.round}
+											className={styles.field}
+											open={round.round === detail.review.rounds}
+										>
+											<summary>
+												Round {round.round}:{" "}
+												{round.success === null ? "unknown" : round.success ? "approved" : "not approved"} ·{" "}
+												{findings} {findings === 1 ? "finding" : "findings"}
+											</summary>
+											{round.reviewers.map((reviewer) => (
+												<div key={reviewer.dir}>
+													<Text className={styles.prewrap}>
+														<InlineCode>{reviewer.dir}</InlineCode> {reviewer.summary}
+													</Text>
+													{reviewer.issues.length > 0 && (
+														<ul className={styles.items}>
+															{reviewer.issues.map((issue, index) => (
+																<li key={`${index}-${issue.description}`}>
+																	<span className={styles.badge}>{issue.severity || "issue"}</span>{" "}
+																	{issue.description}
+																	{issue.resolution !== "" && (
+																		<Text className={styles.muted}>→ {issue.resolution}</Text>
+																	)}
+																</li>
+															))}
+														</ul>
+													)}
+												</div>
+											))}
+										</details>
+									);
+								})}
 							</div>
 						)}
 
