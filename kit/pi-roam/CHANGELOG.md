@@ -11,3 +11,5 @@
 - Settling explains worktree and scratch cleanup, offers keep-scratch and requires an evidence lookup first.
 - Stand-in requests check fresh layer availability and writability, reject any existing suggestion, report
   zero-queued requests honestly, and validate endpoint-specific POST answers.
+- Layers tab with per-layer counts, stand-in mode/pause controls (review tick, revision-bound) and the Automatic
+  assign switch; the layer projection includes stand-in loop and Automatic assign state.

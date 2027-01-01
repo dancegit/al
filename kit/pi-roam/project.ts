@@ -7,6 +7,7 @@ import type {
 	AnswerOut,
 	ApprovalShip,
 	ApproveOut,
+	AssignAutoOut,
 	AssignPreviewOut,
 	AssignStartOut,
 	IntegratePreviewOut,
@@ -24,6 +25,7 @@ import type {
 	SettleEvidenceOut,
 	SettleOut,
 	StandinAskOut,
+	StandinControlOut,
 	StartOut,
 } from "./contract.ts";
 
@@ -70,6 +72,7 @@ type LaunchList = readonly { layer: string; workflow: string }[];
 export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchList = []): Static<typeof LayerSummary> {
 	const start = rawObject(raw.start);
 	const standin = rawObject(raw.standin);
+	const assign = rawObject(raw.assign_auto);
 	return {
 		key: text(raw.key),
 		name: text(raw.name),
@@ -78,11 +81,18 @@ export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchL
 		adws: strings(raw.adws),
 		launch_allowed: launch.filter((l) => l.layer === raw.key).map((l) => l.workflow),
 		restart_allowed: restart.filter((l) => l.layer === raw.key).map((l) => l.workflow),
+		revision: "",
 		standin_available: standin.available === true,
 		standin_writable: standin.writable === true,
 		standin_mode: text(standin.mode),
 		standin_paused: standin.paused === true,
 		standin_why: text(standin.why),
+		standin_loop: text(standin.loop),
+		assign_available: assign.available === true,
+		assign_auto: assign.on === true,
+		assign_writable: assign.writable === true,
+		assign_loop: text(assign.loop),
+		assign_why: text(assign.why),
 		runs: intOf(raw.runs),
 		running: intOf(raw.running),
 		needs_you: intOf(raw.needs_you),
@@ -321,6 +331,32 @@ export function projectSettleEvidence(raw: Raw): Static<typeof SettleEvidenceOut
 /** `POST /api/standin` as the `askStandin` method answers. */
 export function projectStandinAsk(raw: Raw): Static<typeof StandinAskOut> {
 	return { queued: intOf(raw.queued) };
+}
+
+/** `POST /api/decider` as the `standinMode` and `standinPause` methods answer. */
+export function projectStandinControl(raw: Raw): Static<typeof StandinControlOut> {
+	const standin = rawObject(raw.standin);
+	return {
+		ok: raw.ok === true,
+		available: standin.available === true,
+		writable: standin.writable === true,
+		mode: text(standin.mode),
+		paused: standin.paused === true,
+		why: text(standin.why),
+	};
+}
+
+/** `POST /api/assign {action: "auto"}` as the `assignAuto` method answers. */
+export function projectAssignAuto(raw: Raw): Static<typeof AssignAutoOut> {
+	const assign = rawObject(raw.assign_auto);
+	return {
+		ok: raw.ok === true,
+		available: assign.available === true,
+		on: assign.on === true,
+		writable: assign.writable === true,
+		loop: text(assign.loop),
+		why: text(assign.why),
+	};
 }
 
 /** `POST /api/settle` as the `settle` method answers. */

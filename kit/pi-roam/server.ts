@@ -20,6 +20,7 @@ import { layersPlugin } from "./plugin.ts";
 import {
 	projectAnswer,
 	projectApprove,
+	projectAssignAuto,
 	projectAssignPreview,
 	projectAssignStart,
 	projectIntegratePreview,
@@ -30,6 +31,7 @@ import {
 	projectSettle,
 	projectSettleEvidence,
 	projectStandinAsk,
+	projectStandinControl,
 	projectStart,
 	projectSummary,
 	type Raw,
@@ -93,6 +95,42 @@ function failure(error: unknown): Error {
 		if (newest !== "") parts.push(`newest run: ${newest}`);
 	}
 	return new Error(`al dashboard refused (${error.status}): ${parts.join(" ")}`);
+}
+
+/** The revision of one layer's projected stand-in and Automatic-assign controls. */
+function layerRevision(layer: Raw, url: string): string {
+	return createHash("sha256")
+		.update(JSON.stringify([url, text(layer.key), layer.standin ?? null, layer.assign_auto ?? null]))
+		.digest("hex");
+}
+
+/** Every layer of a snapshot with the revision its setting controls are bound to. */
+function layersView(snapshot: Raw, cfg: Settings) {
+	const projected = projectLayers(snapshot, cfg.launch, cfg.restart);
+	const raw = new Map(
+		rawArray(snapshot.layers)
+			.map(rawObject)
+			.map((layer) => [text(layer.key), layer]),
+	);
+	return {
+		layers: projected.layers.map((layer) => ({
+			...layer,
+			revision: layerRevision(raw.get(layer.key) ?? {}, cfg.url),
+		})),
+	};
+}
+
+/** A fresh snapshot layer whose setting controls still match the revision a person saw. */
+async function layerAt(client: DashboardClient, cfg: Settings, args: { layer: string; revision: string }) {
+	if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+	const snapshot = await client.snapshot();
+	const layer = rawArray(snapshot.layers)
+		.map(rawObject)
+		.find((entry) => text(entry.key) === args.layer);
+	if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+	if (layerRevision(layer, cfg.url) !== args.revision)
+		throw invalid("args", "The layer settings changed. Refresh and review them again.");
+	return layer;
 }
 
 // Bind a person's decision to the exact proposal they saw. The al token is checked again by al, not shared with agents.
@@ -160,8 +198,7 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 					return { snapshot, row };
 				}
 				return {
-					layers: (_, ctx) =>
-						call(ctx, async (client, cfg) => projectLayers(await client.snapshot(), cfg.launch, cfg.restart)),
+					layers: (_, ctx) => call(ctx, async (client, cfg) => layersView(await client.snapshot(), cfg)),
 					runs: (args, ctx) => call(ctx, async (client) => projectRuns(await client.snapshot(), args)),
 					run: (args, ctx) =>
 						call(ctx, async (client) => projectRunDetail(await client.run(args.layer, args.run))),
@@ -279,6 +316,50 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							if (by !== "") body.by = by;
 							if (args.keep_scratch === true) body.keep_scratch = true;
 							return projectSettle(await client.settle(body));
+						}),
+					standinMode: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							if (!["off", "suggest", "auto"].includes(args.mode))
+								throw invalid("args", "The stand-in mode is off, suggest or auto");
+							return projectStandinControl(await client.decider({ layer: args.layer, mode: args.mode }));
+						}),
+					standinPause: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							return projectStandinControl(await client.decider({ layer: args.layer, paused: args.paused }));
+						}),
+					assignAuto: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const layer = await layerAt(client, cfg, args);
+							const auto = rawObject(layer.assign_auto);
+							if (auto.available !== true)
+								throw invalid(
+									"args",
+									`Automatic assign is not available for this layer: ${text(auto.why) || "not generated"}`,
+								);
+							if (auto.writable !== true)
+								throw invalid(
+									"args",
+									`Automatic assign is not writable in this dashboard: ${text(auto.why) || "read only or unavailable"}`,
+								);
+							return projectAssignAuto(await client.assign({ layer: args.layer, action: "auto", on: args.on }));
 						}),
 					assignPreview: (args, ctx) =>
 						call(ctx, async (client, cfg) => {

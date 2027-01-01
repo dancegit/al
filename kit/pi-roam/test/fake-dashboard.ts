@@ -262,6 +262,21 @@ export class FakeDashboard {
 			if (request.path === "/api/standin") {
 				return { status: 202, body: { queued: 1 } };
 			}
+			if (request.path === "/api/decider") {
+				return {
+					status: 200,
+					body: {
+						ok: true,
+						standin: {
+							available: true,
+							writable: true,
+							mode: String(body.mode ?? "suggest"),
+							paused: body.paused === true,
+							why: "",
+						},
+					},
+				};
+			}
 			if (request.path === "/api/settle") {
 				return {
 					status: 200,
@@ -287,6 +302,21 @@ export class FakeDashboard {
 					return answer === undefined
 						? { status: 404, body: { error: "no such run" } }
 						: { status: 200, body: answer };
+				}
+				if (body.action === "auto") {
+					return {
+						status: 200,
+						body: {
+							ok: true,
+							assign_auto: {
+								available: true,
+								on: body.on === true,
+								writable: true,
+								loop: body.on === true ? "off: the stand-in's mode is suggest, not auto" : "on",
+								why: "",
+							},
+						},
+					};
 				}
 				return {
 					status: 202,

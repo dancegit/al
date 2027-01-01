@@ -17,6 +17,7 @@ import {
 	type RunDetail,
 	type RunSummary,
 	type SettleAs,
+	type StandinMode,
 	type WorkflowClass,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
@@ -41,7 +42,7 @@ type Queue = Static<typeof QueueOut>;
 type Row = Static<typeof QueueOut>["runs"][number];
 type Klass = Static<typeof WorkflowClass>;
 type Choice = Static<typeof DecisionAnswer> | "approve";
-type Tab = "needs" | "running" | "recent";
+type Tab = "needs" | "running" | "recent" | "layers";
 type Tool = "restart" | "settle" | "assign" | "integrate" | "approveIntegrate";
 
 type Evidence = Static<typeof SettleEvidenceOut>;
@@ -143,6 +144,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			}
 			const r = await read.layers({}, ctx);
 			setLayers(r.layers);
+			if (which === "layers") return;
 			const rows = await read.runs(which === "running" ? { bucket: "running", limit: 200 } : { limit: 60 }, ctx);
 			setRuns(rows.runs);
 		});
@@ -185,6 +187,43 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					: await review.answer({ ...base, answer: choice, text: note }, ctx);
 			setMessage(`${row.run.layer} / ${row.run.id}: ${reply.status}${reply.message ? ` — ${reply.message}` : ""}`);
 			await refreshNeeds(ctx);
+		});
+
+	const setStandinModeFor = (layer: Layer, mode: StandinMode) =>
+		action.run(async (ctx) => {
+			const setMode = review?.standinMode;
+			if (!setMode || !read) return;
+			setMessage("");
+			const res = await setMode({ layer: layer.key, revision: layer.revision, mode }, ctx);
+			setMessage(
+				`${layer.key}: stand-in mode ${res.mode}${res.paused ? " (paused)" : ""}${res.why ? ` — ${res.why}` : ""}`,
+			);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
+		});
+
+	const setStandinPauseFor = (layer: Layer, paused: boolean) =>
+		action.run(async (ctx) => {
+			const setPause = review?.standinPause;
+			if (!setPause || !read) return;
+			setMessage("");
+			const res = await setPause({ layer: layer.key, revision: layer.revision, paused }, ctx);
+			setMessage(`${layer.key}: stand-in ${res.paused ? "paused" : "resumed"}${res.why ? ` — ${res.why}` : ""}`);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
+		});
+
+	const setAssignAutoFor = (layer: Layer, on: boolean) =>
+		action.run(async (ctx) => {
+			const setAuto = review?.assignAuto;
+			if (!setAuto || !read) return;
+			setMessage("");
+			const res = await setAuto({ layer: layer.key, revision: layer.revision, on }, ctx);
+			setMessage(
+				`${layer.key}: Automatic assign ${res.on ? "on" : "off"}${res.loop ? ` — ${res.loop}` : res.why ? ` — ${res.why}` : ""}`,
+			);
+			const r = await read.layers({}, ctx);
+			setLayers(r.layers);
 		});
 
 	const startWork = (input: { layer: string; workflow: string; prompt: string; key: string; klass?: Klass }) =>
@@ -530,6 +569,15 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					>
 						Recent
 					</Button>
+					<Button
+						role="tab"
+						aria-selected={tab === "layers"}
+						hierarchy={tab === "layers" ? "secondary" : "tertiary"}
+						density="compact"
+						onClick={() => switchTab("layers")}
+					>
+						Layers
+					</Button>
 				</div>
 			</header>
 
@@ -546,7 +594,17 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					defaultWho={myName}
 				/>
 			)}
-			{tab !== "needs" && (
+			{tab === "layers" && (
+				<LayersPanel
+					layers={layers}
+					review={Boolean(review)}
+					pending={action.pending}
+					onMode={(layer, mode) => void setStandinModeFor(layer, mode)}
+					onPause={(layer, paused) => void setStandinPauseFor(layer, paused)}
+					onAuto={(layer, on) => void setAssignAutoFor(layer, on)}
+				/>
+			)}
+			{tab !== "needs" && tab !== "layers" && (
 				<div className={styles.list}>
 					{runs === undefined ? (
 						<Text className={styles.empty}>{action.pending ? "Loading…" : ""}</Text>
@@ -585,6 +643,104 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 				/>
 			)}
 		</section>
+	);
+}
+
+/** Per-layer counts, stand-in mode/pause and Automatic assign controls; writes need the review tick. */
+export function LayersPanel({
+	layers,
+	review,
+	pending,
+	onMode,
+	onPause,
+	onAuto,
+}: {
+	layers?: Layer[];
+	review: boolean;
+	pending: boolean;
+	onMode?: (layer: Layer, mode: StandinMode) => void;
+	onPause?: (layer: Layer, paused: boolean) => void;
+	onAuto?: (layer: Layer, on: boolean) => void;
+}) {
+	if (layers === undefined) return <Text className={styles.empty}>{pending ? "Loading…" : ""}</Text>;
+	return (
+		<div className={styles.list}>
+			{!review && (
+				<Text className={styles.muted} data-al-layers-readonly="">
+					Read only. The operator has not enabled review for this dashboard.
+				</Text>
+			)}
+			{layers.length === 0 && <Text className={styles.empty}>No layers watched.</Text>}
+			{layers.map((layer) => {
+				const canStandin = review && layer.standin_available && layer.standin_writable && !pending;
+				const canAuto = review && layer.assign_available && layer.assign_writable && !pending;
+				return (
+					<Card key={layer.key} className={styles.card} data-al-layer={layer.key}>
+						<div className={styles.bar}>
+							<span className={styles.layer}>{layer.key}</span>
+							<Text className={styles.muted}>
+								{layer.runs} runs · {layer.running} running · {layer.needs_you} needs you
+							</Text>
+						</div>
+						{layer.description !== "" && <Text className={styles.muted}>{layer.description}</Text>}
+						<Text className={styles.muted}>
+							Workflows: {layer.adws.length > 0 ? layer.adws.join(", ") : "none"}
+							{layer.can_start ? "" : ` · starting off${layer.start_why ? `: ${layer.start_why}` : ""}`}
+						</Text>
+						<div className={styles.block}>
+							<Text className={styles.confirmTitle}>Stand-in</Text>
+							<div className={styles.bar}>
+								<select
+									aria-label={`Stand-in mode for ${layer.key}`}
+									value={layer.standin_mode || "off"}
+									disabled={!canStandin}
+									onChange={(event) => onMode?.(layer, event.target.value as StandinMode)}
+								>
+									<option value="off">off</option>
+									<option value="suggest">suggest</option>
+									<option value="auto">auto</option>
+								</select>
+								<Button
+									hierarchy="secondary"
+									density="compact"
+									disabled={!canStandin}
+									onClick={() => onPause?.(layer, !layer.standin_paused)}
+								>
+									{layer.standin_paused ? "Resume stand-in" : "Pause stand-in"}
+								</Button>
+							</div>
+							<Text className={styles.muted}>
+								{layer.standin_available
+									? `${layer.standin_paused ? "Paused" : "Active"} · loop ${layer.standin_loop || "unknown"}`
+									: `Unavailable${layer.standin_why ? `: ${layer.standin_why}` : ""}`}
+								{layer.standin_available && layer.standin_why !== ""
+									? ` · ${layer.standin_writable ? layer.standin_why : `not writable: ${layer.standin_why}`}`
+									: ""}
+							</Text>
+						</div>
+						<div className={styles.block}>
+							<Text className={styles.confirmTitle}>Automatic assign</Text>
+							<div className={styles.bar}>
+								<Button
+									hierarchy="secondary"
+									density="compact"
+									disabled={!canAuto}
+									onClick={() => onAuto?.(layer, !layer.assign_auto)}
+								>
+									{layer.assign_auto ? "Turn Automatic off" : "Turn Automatic on"}
+								</Button>
+								<Text className={styles.muted}>{layer.assign_auto ? "On" : "Off"}</Text>
+							</div>
+							<Text className={styles.muted}>
+								{layer.assign_available
+									? `Loop ${layer.assign_loop || "unknown"}${layer.assign_why ? ` · ${layer.assign_why}` : ""}`
+									: `Unavailable${layer.assign_why ? `: ${layer.assign_why}` : ""}`}
+							</Text>
+						</div>
+					</Card>
+				);
+			})}
+		</div>
 	);
 }
 

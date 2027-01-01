@@ -173,7 +173,21 @@ function snapshotFixture(): Record<string, unknown> {
 				needs_you: 2,
 				waiting_approval: 2,
 				start: { enabled: true, why: "" },
-				standin: { available: true, writable: true, mode: "suggest", paused: false, why: "" },
+				standin: {
+					available: true,
+					writable: true,
+					mode: "suggest",
+					paused: false,
+					why: "",
+					loop: "on",
+				},
+				assign_auto: {
+					available: true,
+					on: false,
+					writable: true,
+					loop: "off: the stand-in's mode is suggest, not auto",
+					why: "",
+				},
 				// Fields a newer dashboard may carry are not part of the projection.
 				models: { base: "claude" },
 			},
@@ -272,30 +286,38 @@ describe("the dashboard kind on the server", () => {
 			assert.equal(ref.integratePreview, undefined);
 			assert.equal(ref.approveStop, undefined);
 			assert.equal(ref.askStandin, undefined);
+			assert.equal(ref.standinMode, undefined);
+			assert.equal(ref.standinPause, undefined);
+			assert.equal(ref.assignAuto, undefined);
 
-			assert.deepEqual(await ref.layers!({}, ctx), {
-				layers: [
-					{
-						key: "flask",
-						name: "flask",
-						dir: "flask.al",
-						description: "A flask app",
-						adws: ["zte", "fix"],
-						launch_allowed: ["zte", "fix"],
-						restart_allowed: ["fix"],
-						standin_available: true,
-						standin_writable: true,
-						standin_mode: "suggest",
-						standin_paused: false,
-						standin_why: "",
-						runs: 3,
-						running: 1,
-						needs_you: 2,
-						waiting_approval: 2,
-						can_start: true,
-						start_why: "",
-					},
-				],
+			const listed = await ref.layers!({}, ctx);
+			const { revision, ...layer } = listed.layers[0];
+			assert.match(revision, /^[0-9a-f]{64}$/);
+			assert.deepEqual(layer, {
+				key: "flask",
+				name: "flask",
+				dir: "flask.al",
+				description: "A flask app",
+				adws: ["zte", "fix"],
+				launch_allowed: ["zte", "fix"],
+				restart_allowed: ["fix"],
+				standin_available: true,
+				standin_writable: true,
+				standin_mode: "suggest",
+				standin_paused: false,
+				standin_why: "",
+				standin_loop: "on",
+				assign_available: true,
+				assign_auto: false,
+				assign_writable: true,
+				assign_loop: "off: the stand-in's mode is suggest, not auto",
+				assign_why: "",
+				runs: 3,
+				running: 1,
+				needs_you: 2,
+				waiting_approval: 2,
+				can_start: true,
+				start_why: "",
 			});
 		});
 	});
@@ -902,6 +924,66 @@ describe("the dashboard kind on the server", () => {
 			);
 			await assert.rejects(ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision }, ctx), /decision changed/);
 			assert.equal(fake.requests.filter((entry) => entry.path === "/api/standin").length, 1);
+		});
+	});
+
+	it("changes a layer's stand-in mode, pause and Automatic assign on the revision shown", async () => {
+		const { ann, thing } = await dashboardFor("editor");
+		await k.holding(ann, k.pi, thing, async (ref, ctx) => {
+			const [{ revision }] = (await ref.layers!({}, ctx)).layers;
+			const mode = await ref.standinMode!({ layer: "flask", revision, mode: "auto" }, ctx);
+			assert.equal(mode.ok, true);
+			assert.equal(mode.mode, "auto");
+			assert.deepEqual(fake.last("/api/decider", "POST")?.body, { layer: "flask", mode: "auto" });
+
+			const paused = await ref.standinPause!({ layer: "flask", revision, paused: true }, ctx);
+			assert.equal(paused.paused, true);
+			assert.deepEqual(fake.last("/api/decider", "POST")?.body, { layer: "flask", paused: true });
+
+			const auto = await ref.assignAuto!({ layer: "flask", revision, on: true }, ctx);
+			assert.equal(auto.ok, true);
+			assert.equal(auto.on, true);
+			assert.equal(auto.loop, "off: the stand-in's mode is suggest, not auto");
+			assert.deepEqual(fake.last("/api/assign", "POST")?.body, {
+				layer: "flask",
+				action: "auto",
+				on: true,
+			});
+
+			await assert.rejects(
+				ref.standinMode!({ layer: "flask", revision: "stale", mode: "off" }, ctx),
+				/settings changed/,
+			);
+			const base = snapshotFixture();
+			const rawLayer = (base.layers as Record<string, unknown>[])[0];
+			fake.snapshot = {
+				...base,
+				layers: [
+					{
+						...rawLayer,
+						standin: { available: false, writable: false, why: "not generated" },
+						assign_auto: { available: false, writable: false, on: false, loop: "off", why: "not generated" },
+					},
+				],
+			};
+			const fresh = (await ref.layers!({}, ctx)).layers[0];
+			await assert.rejects(
+				ref.standinMode!({ layer: "flask", revision: fresh.revision, mode: "off" }, ctx),
+				/not available.*not generated/,
+			);
+			await assert.rejects(
+				ref.standinPause!({ layer: "flask", revision: fresh.revision, paused: false }, ctx),
+				/not available/,
+			);
+			await assert.rejects(
+				ref.assignAuto!({ layer: "flask", revision: fresh.revision, on: false }, ctx),
+				/Automatic assign is not available.*not generated/,
+			);
+			assert.equal(fake.requests.filter((entry) => entry.path === "/api/decider").length, 2);
+			assert.equal(
+				fake.requests.filter((entry) => entry.path === "/api/assign" && entry.body?.action === "auto").length,
+				1,
+			);
 		});
 	});
 

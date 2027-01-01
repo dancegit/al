@@ -68,11 +68,18 @@ export const LayerSummary = obj({
 	adws: arr(str()),
 	launch_allowed: arr(str()),
 	restart_allowed: arr(str()),
+	revision: str(),
 	standin_available: bool(),
 	standin_writable: bool(),
 	standin_mode: str(),
 	standin_paused: bool(),
 	standin_why: str(),
+	standin_loop: str(),
+	assign_available: bool(),
+	assign_auto: bool(),
+	assign_writable: bool(),
+	assign_loop: str(),
+	assign_why: str(),
 	runs: int(),
 	running: int(),
 	needs_you: int(),
@@ -355,6 +362,30 @@ export const AssignPreviewOut = obj({
 /** What `POST /api/standin {layer, run}` answers: the suggestion was queued. */
 export const StandinAskOut = obj({ queued: int() });
 
+/** A stand-in mode a layer's local setting allows. */
+export const StandinMode = oneOf("off", "suggest", "auto");
+export type StandinMode = "off" | "suggest" | "auto";
+
+/** What `POST /api/decider` answers when the setting changed. */
+export const StandinControlOut = obj({
+	ok: bool(),
+	available: bool(),
+	writable: bool(),
+	mode: str(),
+	paused: bool(),
+	why: str(),
+});
+
+/** What `POST /api/assign {action: "auto"}` answers for the Automatic switch. */
+export const AssignAutoOut = obj({
+	ok: bool(),
+	available: bool(),
+	on: bool(),
+	writable: bool(),
+	loop: str(),
+	why: str(),
+});
+
 /** What `POST /api/assign` answers for action start. */
 export const AssignStartOut = obj({
 	status: str(),
@@ -458,6 +489,12 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 			}),
 			SettleOut,
 		),
+		/** Sets a layer's stand-in mode (`POST /api/decider`), only on the layer revision shown. */
+		standinMode: method(obj({ layer: LayerKey, revision: str(), mode: StandinMode }), StandinControlOut),
+		/** Pauses or resumes a layer's stand-in (`POST /api/decider`), only on the layer revision shown. */
+		standinPause: method(obj({ layer: LayerKey, revision: str(), paused: bool() }), StandinControlOut),
+		/** Turns a layer's Automatic assign switch on or off (`POST /api/assign {action: "auto"}`). */
+		assignAuto: method(obj({ layer: LayerKey, revision: str(), on: bool() }), AssignAutoOut),
 		/** What giving a run to an agent would do (`GET /api/assign/preview`). */
 		assignPreview: method(obj({ layer: LayerKey, run: RunId }), AssignPreviewOut),
 		/** Starts the assign plan a preview showed (`POST /api/assign {action: "start"}`). */
@@ -523,6 +560,9 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 				"askStandin",
 				"evidence",
 				"settle",
+				"standinMode",
+				"standinPause",
+				"assignAuto",
 				"assignPreview",
 				"assignStart",
 				"assignApprove",

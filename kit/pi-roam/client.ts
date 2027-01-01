@@ -214,6 +214,11 @@ export class DashboardClient {
 		return this.#request("POST", "/api/standin", body);
 	}
 
+	/** `POST /api/decider`: a layer's local stand-in setting. */
+	decider(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/decider", body);
+	}
+
 	/** `GET /api/assign/preview?layer=K&run=ID`: what giving the run to an agent would do. */
 	assignPreview(layer: string, run: string): Promise<JsonObject> {
 		const query = `layer=${encodeURIComponent(layer)}&run=${encodeURIComponent(run)}`;
@@ -277,7 +282,9 @@ export class DashboardClient {
 				? typeof parsed.queued === "number"
 				: path === "/api/assign" && body?.action === "auto"
 					? parsed.ok === true
-					: typeof parsed.status === "string" && parsed.status !== "";
+					: path === "/api/decider"
+						? parsed.ok === true && typeof parsed.standin === "object" && parsed.standin !== null
+						: typeof parsed.status === "string" && parsed.status !== "";
 		if (
 			(method === "POST" && !answered) ||
 			(path === "/api/snapshot" && (!Array.isArray(parsed.runs) || !Array.isArray(parsed.layers))) ||

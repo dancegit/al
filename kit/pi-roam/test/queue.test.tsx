@@ -2,17 +2,20 @@ import assert from "node:assert/strict";
 import { it } from "node:test";
 import type { Static } from "@earendil-works/pi-roam/v1";
 import { componentPage } from "@earendil-works/pi-roam/v1/testing/component";
-import { DashboardKind, DashboardView, type QueueOut } from "../contract.ts";
+import { fireEvent } from "@testing-library/dom";
+import { DashboardKind, DashboardView, type LayerSummary, type QueueOut } from "../contract.ts";
 import {
 	projectAssignPreview,
 	projectIntegratePreview,
+	projectLayer,
 	projectRunDetail,
 	projectSettleEvidence,
 	projectSummary,
 } from "../project.ts";
-import { Decision, RunDetailDialog } from "../web.tsx";
+import { Decision, LayersPanel, RunDetailDialog } from "../web.tsx";
 
 type Row = Static<typeof QueueOut>["runs"][number];
+type Layer = Static<typeof LayerSummary>;
 
 it("opens an unconnected dashboard and says the host operator must connect it", async () => {
 	const page = await componentPage({ as: "editor" });
@@ -420,6 +423,48 @@ it("prefills the person's name for an approval", async () => {
 	assert.ok(!confirm.hasAttribute("disabled"));
 	await page.user.click(confirm);
 	assert.deepEqual(sent, [["approve", "Per", ""]]);
+});
+
+it("changes a layer's stand-in mode, pause and Automatic assign", async () => {
+	const page = await componentPage();
+	const layer: Layer = {
+		...projectLayer({
+			key: "flask",
+			name: "flask",
+			dir: "flask.al",
+			description: "A flask app",
+			adws: ["zte"],
+			standin: { available: true, writable: true, mode: "suggest", paused: false, why: "", loop: "on" },
+			assign_auto: {
+				available: true,
+				on: false,
+				writable: true,
+				loop: "off: the stand-in's mode is suggest, not auto",
+				why: "",
+			},
+			runs: 2,
+			running: 0,
+			needs_you: 1,
+			waiting_approval: 0,
+			start: { enabled: true, why: "" },
+		}),
+		revision: "rev-1",
+	};
+	const changes: string[] = [];
+	page.render(
+		<LayersPanel
+			layers={[layer]}
+			review={true}
+			pending={false}
+			onMode={(target, mode) => changes.push(`${target.revision}:mode:${mode}`)}
+			onPause={(target, paused) => changes.push(`${target.revision}:pause:${paused}`)}
+			onAuto={(target, on) => changes.push(`${target.revision}:auto:${on}`)}
+		/>,
+	);
+	fireEvent.change(await page.screen.findByLabelText("Stand-in mode for flask"), { target: { value: "auto" } });
+	await page.user.click(await page.screen.findByRole("button", { name: "Pause stand-in" }));
+	await page.user.click(await page.screen.findByRole("button", { name: "Turn Automatic on" }));
+	assert.deepEqual(changes, ["rev-1:mode:auto", "rev-1:pause:true", "rev-1:auto:true"]);
 });
 
 it("shows no decision buttons when read only", async () => {
