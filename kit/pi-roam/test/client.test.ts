@@ -112,6 +112,9 @@ describe("the dashboard client", () => {
 		});
 		await client.approve({ layer: "flask", run: "b1b2c3d4", what: ["vocabulary"] });
 		assert.deepEqual(fake.last("/api/approve", "POST")?.body?.what, ["vocabulary"]);
+		const asked = await client.standin({ layer: "flask", run: "b1b2c3d4" });
+		assert.equal(asked.queued, 1);
+		assert.deepEqual(fake.last("/api/standin", "POST")?.body, { layer: "flask", run: "b1b2c3d4" });
 	});
 
 	it("logs in with the password file, keeps the cookie in memory and logs in again on 401", async () => {

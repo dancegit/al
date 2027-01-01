@@ -209,6 +209,11 @@ export class DashboardClient {
 		return this.#request("POST", "/api/settle", body);
 	}
 
+	/** `POST /api/standin`: asks the stand-in about a failed, died, handed-over or waiting run. */
+	standin(body: JsonObject): Promise<JsonObject> {
+		return this.#request("POST", "/api/standin", body);
+	}
+
 	/** `GET /api/assign/preview?layer=K&run=ID`: what giving the run to an agent would do. */
 	assignPreview(layer: string, run: string): Promise<JsonObject> {
 		const query = `layer=${encodeURIComponent(layer)}&run=${encodeURIComponent(run)}`;
@@ -267,8 +272,12 @@ export class DashboardClient {
 			}
 		}
 		if (!response.ok) throw new DashboardError(response.status, parsed);
+		const answered =
+			(typeof parsed.status === "string" && parsed.status !== "") ||
+			parsed.ok === true ||
+			typeof parsed.queued === "number";
 		if (
-			(method === "POST" && (typeof parsed.status !== "string" || !parsed.status)) ||
+			(method === "POST" && !answered) ||
 			(path === "/api/snapshot" && (!Array.isArray(parsed.runs) || !Array.isArray(parsed.layers))) ||
 			(path.startsWith("/api/run?") && !parsed.summary)
 		)

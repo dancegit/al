@@ -259,6 +259,9 @@ export class FakeDashboard {
 					},
 				};
 			}
+			if (request.path === "/api/standin") {
+				return { status: 202, body: { queued: 1 } };
+			}
 			if (request.path === "/api/settle") {
 				return {
 					status: 200,

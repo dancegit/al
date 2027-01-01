@@ -335,6 +335,59 @@ it("shows a run's detail and approves a proof-plan stop that waits for an approv
 	assert.equal(approved, 1);
 });
 
+it("asks the stand-in about a needs-you run without a suggestion", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "a3b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
+	};
+	let asked = 0;
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				askStandin: async () => {
+					asked += 1;
+					return 1;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask the stand-in" }));
+	await page.screen.findByRole("button", { name: "Stand-in asked" });
+	assert.equal(asked, 1);
+});
+
+it("prefills the person's name for an approval", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({
+			layer: "demo",
+			id: "b3b2c3d4",
+			approval: { kind: "proof", items: [{ id: "one", text: "Review the plan", paths: [] }] },
+		}),
+	};
+	const sent: [string, string, string][] = [];
+	page.render(
+		<Decision
+			row={row}
+			writable={true}
+			defaultWho="Per"
+			onChoose={(choice, who, note) => sent.push([choice, who, note])}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Approve & resume all items" }));
+	const confirm = await page.screen.findByRole("button", { name: "Confirm" });
+	assert.ok(!confirm.hasAttribute("disabled"));
+	await page.user.click(confirm);
+	assert.deepEqual(sent, [["approve", "Per", ""]]);
+});
+
 it("shows no decision buttons when read only", async () => {
 	const page = await componentPage();
 	const row: Row = {

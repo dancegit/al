@@ -23,6 +23,7 @@ import type {
 	RunsOut,
 	SettleEvidenceOut,
 	SettleOut,
+	StandinAskOut,
 	StartOut,
 } from "./contract.ts";
 
@@ -68,6 +69,7 @@ function strings(value: unknown): string[] {
 type LaunchList = readonly { layer: string; workflow: string }[];
 export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchList = []): Static<typeof LayerSummary> {
 	const start = rawObject(raw.start);
+	const standin = rawObject(raw.standin);
 	return {
 		key: text(raw.key),
 		name: text(raw.name),
@@ -76,6 +78,11 @@ export function projectLayer(raw: Raw, launch: LaunchList = [], restart: LaunchL
 		adws: strings(raw.adws),
 		launch_allowed: launch.filter((l) => l.layer === raw.key).map((l) => l.workflow),
 		restart_allowed: restart.filter((l) => l.layer === raw.key).map((l) => l.workflow),
+		standin_available: standin.available === true,
+		standin_writable: standin.writable === true,
+		standin_mode: text(standin.mode),
+		standin_paused: standin.paused === true,
+		standin_why: text(standin.why),
 		runs: intOf(raw.runs),
 		running: intOf(raw.running),
 		needs_you: intOf(raw.needs_you),
@@ -309,6 +316,11 @@ export function projectSettleEvidence(raw: Raw): Static<typeof SettleEvidenceOut
 		no_commits: raw.no_commits === true,
 		offer: strings(raw.offer),
 	};
+}
+
+/** `POST /api/standin` as the `askStandin` method answers. */
+export function projectStandinAsk(raw: Raw): Static<typeof StandinAskOut> {
+	return { queued: intOf(raw.queued) };
 }
 
 /** `POST /api/settle` as the `settle` method answers. */

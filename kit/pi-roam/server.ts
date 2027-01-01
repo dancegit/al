@@ -29,6 +29,7 @@ import {
 	projectRuns,
 	projectSettle,
 	projectSettleEvidence,
+	projectStandinAsk,
 	projectStart,
 	projectSummary,
 	type Raw,
@@ -221,6 +222,16 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 							return projectApprove(
 								await client.approve({ layer: args.layer, run: args.run, what: stop.approvals }),
 							);
+						}),
+					askStandin: (args, ctx) =>
+						call(ctx, async (client, cfg) => {
+							const row = await current(client, cfg, args);
+							const status = text(row.status);
+							if (!["failed", "died", "handed-over", "waiting"].includes(status))
+								throw invalid("args", "The stand-in is asked about a failed, died, handed-over or waiting run");
+							if (text(rawObject(row.suggestion).action))
+								throw invalid("args", "This run already has a suggestion");
+							return projectStandinAsk(await client.standin({ layer: args.layer, run: args.run }));
 						}),
 					evidence: (args, ctx) =>
 						call(ctx, async (client, cfg) => {

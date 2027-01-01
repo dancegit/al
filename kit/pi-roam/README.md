@@ -61,7 +61,9 @@ Write actions are off by default. To enable them, the operator can add any of th
   or approve & ship, answer a stand-in suggestion, **Settle** a finished run (read-only evidence first; the
   dashboard releases the run's worktree and large scratch copies), **Give to an agent** (a preview plan and
   its confirmation nonce; a person approves one item only a person may decide), **Resolve with an agent**,
-  approve a waiting integration, and approve a proof-plan stop that waits for an approver. Shipping can merge
+  approve a waiting integration, approve a proof-plan stop that waits for an approver, and ask the stand-in
+  about a failed, died, handed-over or waiting run without a suggestion (it only proposes; nothing changes).
+  Person name fields start with the signed-in person's name. Shipping can merge
   changes; giving a run to an agent, resolving it or starting it again can start work and spend money. The
   server checks the displayed revision against a fresh snapshot and refuses changed proposals; approvals,
   assign, integrate and approve-stop writes also carry the dashboard's own token or preview nonce. The
