@@ -870,6 +870,30 @@ describe("the dashboard kind on the server", () => {
 				ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision: withSuggestion }, ctx),
 				/already has a suggestion/,
 			);
+			fake.snapshot = {
+				...snapshotFixture(),
+				runs: [{ ...WAITING_APPROVAL, suggestion: { state: "queued" } }],
+			};
+			const [{ revision: queuedSuggestion }] = (await ref.queue!({}, ctx)).runs;
+			await assert.rejects(
+				ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision: queuedSuggestion }, ctx),
+				/already has a suggestion/,
+			);
+			const base = snapshotFixture();
+			const layer = (base.layers as Record<string, unknown>[])[0];
+			fake.snapshot = {
+				...base,
+				layers: [{ ...layer, standin: { available: false, writable: false, why: "not generated" } }],
+			};
+			await assert.rejects(
+				ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision }, ctx),
+				/stand-in is not available.*not generated/,
+			);
+			fake.snapshot = {
+				...base,
+				layers: [{ ...layer, standin: { available: true, writable: false, mode: "auto" } }],
+			};
+			await assert.rejects(ref.askStandin!({ layer: "flask", run: "b1b2c3d4", revision }, ctx), /not writable/);
 			fake.snapshot = { ...snapshotFixture(), runs: [{ ...WAITING_APPROVAL, status: "landed" }] };
 			const [{ revision: landed }] = (await ref.queue!({}, ctx)).runs;
 			await assert.rejects(

@@ -147,7 +147,7 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 		revision: "rev",
 		run: projectSummary({ layer: "demo", id: "f1b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
 	};
-	const settled: { as: string; by: string; note: string; who: string }[] = [];
+	const settled: { as: string; by: string; note: string; who: string; keep_scratch?: boolean }[] = [];
 	page.render(
 		<Decision
 			row={row}
@@ -175,11 +175,17 @@ it("shows settlement evidence first and settles with the prefilled proposal", as
 		/>,
 	);
 	await page.user.click(await page.screen.findByRole("button", { name: "Settle" }));
+	await page.screen.findByText(/Settling removes the run's worktree/);
+	const submit = await page.screen.findByRole("button", { name: "Settle" });
+	assert.ok(submit.hasAttribute("disabled"));
 	await page.user.click(await page.screen.findByRole("button", { name: "Check if it has landed" }));
 	await page.screen.findByText(/Proposed: settle as landed by 1234567/);
 	await page.user.type(page.screen.getByLabelText("Your name"), "Ann");
+	await page.user.click(page.screen.getByLabelText(/Keep the run's large scratch copies/));
 	await page.user.click(await page.screen.findByRole("button", { name: "Settle as landed by 1234567" }));
-	assert.deepEqual(settled, [{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann" }]);
+	assert.deepEqual(settled, [
+		{ as: "landed", by: "1234567", note: "landed (merge) on main", who: "Ann", keep_scratch: true },
+	]);
 });
 
 it("gives a run to an agent only with its plan, an override when limited and a confirmation", async () => {
@@ -359,6 +365,34 @@ it("asks the stand-in about a needs-you run without a suggestion", async () => {
 	);
 	await page.user.click(await page.screen.findByRole("button", { name: "Ask the stand-in" }));
 	await page.screen.findByRole("button", { name: "Stand-in asked" });
+	assert.equal(asked, 1);
+});
+
+it("does not mark a zero-queued stand-in request as asked", async () => {
+	const page = await componentPage();
+	const row: Row = {
+		revision: "rev",
+		run: projectSummary({ layer: "demo", id: "a4b2c3d4", adw: "fix", status: "failed", bucket: "needs-you" }),
+	};
+	let asked = 0;
+	page.render(
+		<Decision
+			row={row}
+			writable={false}
+			onChoose={() => {
+				throw new Error("must not decide");
+			}}
+			actions={{
+				askStandin: async () => {
+					asked += 1;
+					return 0;
+				},
+			}}
+		/>,
+	);
+	await page.user.click(await page.screen.findByRole("button", { name: "Ask the stand-in" }));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	await page.screen.findByRole("button", { name: "Ask the stand-in" });
 	assert.equal(asked, 1);
 });
 

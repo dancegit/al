@@ -242,6 +242,10 @@ describe("the dashboard client", () => {
 		fake.replies["/api/start"] = () => ({ status: 200, body: {} });
 		const client = new DashboardClient({ url: fake.url }, memorySession());
 		await assert.rejects(client.start({}), /incomplete/);
+		fake.replies["/api/standin"] = () => ({ status: 202, body: { status: "started" } });
+		await assert.rejects(client.standin({ layer: "flask", run: "b1b2c3d4" }), /incomplete/);
+		fake.replies["/api/settle"] = () => ({ status: 200, body: { queued: 1 } });
+		await assert.rejects(client.settle({ layer: "flask", run: "b1b2c3d4" }), /incomplete/);
 	});
 	it("reports an unreachable dashboard without the credentials", async () => {
 		const closed = new FakeDashboard();

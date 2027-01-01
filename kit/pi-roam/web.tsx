@@ -236,7 +236,9 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 			setMessage("");
 			const res = await ask({ layer: row.run.layer, run: row.run.id, revision: row.revision }, ctx);
 			setMessage(
-				`Stand-in asked about ${row.run.layer} / ${row.run.id}: ${res.queued} queued — its suggestion will appear here`,
+				res.queued > 0
+					? `Stand-in asked about ${row.run.layer} / ${row.run.id}: ${res.queued} queued — its suggestion will appear here`
+					: `Nothing new was queued for ${row.run.layer} / ${row.run.id}; it may already be waiting for the stand-in`,
 			);
 			await refreshNeeds(ctx);
 			return res.queued;
@@ -258,7 +260,13 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 
 	const settleFor =
 		(row: Row) =>
-		async (input: { as: SettleKind; by: string; note: string; who: string }): Promise<boolean> => {
+		async (input: {
+			as: SettleKind;
+			by: string;
+			note: string;
+			who: string;
+			keep_scratch?: boolean;
+		}): Promise<boolean> => {
 			const settle = review?.settle;
 			if (!settle) return false;
 			const result = await action.run(async (ctx) => {
@@ -273,6 +281,7 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 						who: input.who,
 						note: input.note,
 						...(by === "" ? {} : { by }),
+						...(input.keep_scratch === true ? { keep_scratch: true } : {}),
 					},
 					ctx,
 				);
@@ -972,7 +981,7 @@ export function Decision({
 								disabled={busy || asked}
 								onClick={() => {
 									void actions.askStandin?.().then((queued) => {
-										if (queued !== undefined) setAsked(true);
+										if (queued !== undefined && queued > 0) setAsked(true);
 									});
 								}}
 							>
@@ -1066,7 +1075,13 @@ function SettlePanel({
 }: {
 	run: Run;
 	evidence: (kind: "landed" | "replaced") => Promise<Evidence | undefined>;
-	settle: (input: { as: SettleKind; by: string; note: string; who: string }) => Promise<boolean>;
+	settle: (input: {
+		as: SettleKind;
+		by: string;
+		note: string;
+		who: string;
+		keep_scratch?: boolean;
+	}) => Promise<boolean>;
 	busy: boolean;
 	defaultWho?: string;
 	onDone: () => void;
@@ -1077,6 +1092,7 @@ function SettlePanel({
 	const [by, setBy] = useState("");
 	const [note, setNote] = useState("");
 	const [who, setWho] = useState(defaultWho);
+	const [keepScratch, setKeepScratch] = useState(false);
 	const [working, setWorking] = useState(false);
 	const check = async (kind: "landed" | "replaced") => {
 		setWorking(true);
@@ -1099,7 +1115,13 @@ function SettlePanel({
 		if (who.trim() === "") return;
 		setWorking(true);
 		try {
-			const ok = await settle({ as, by, note, who: who.trim() });
+			const ok = await settle({
+				as,
+				by,
+				note,
+				who: who.trim(),
+				...(keepScratch ? { keep_scratch: true } : {}),
+			});
 			if (ok) onDone();
 		} finally {
 			setWorking(false);
@@ -1114,7 +1136,10 @@ function SettlePanel({
 			<Text className={styles.confirmTitle}>
 				Settle {run.layer} / {run.id}
 			</Text>
-			<Text className={styles.muted}>It leaves Needs you; nothing of the run is deleted.</Text>
+			<Text className={styles.muted}>
+				Check the evidence first. Settling removes the run's worktree and deletes its large scratch copies unless
+				you keep scratch; the run's record and logs stay.
+			</Text>
 			<Stack direction="row" gap="xSmall" wrap="wrap">
 				<Button hierarchy="secondary" density="compact" disabled={locked} onClick={() => void check("landed")}>
 					Check if it has landed
@@ -1178,6 +1203,10 @@ function SettlePanel({
 					onChange={(event) => setWho(event.target.value)}
 				/>
 			</div>
+			<label className={styles.field}>
+				<input type="checkbox" checked={keepScratch} onChange={(event) => setKeepScratch(event.target.checked)} />{" "}
+				Keep the run's large scratch copies (the worktree is still removed)
+			</label>
 			<div className={styles.field}>
 				<label htmlFor={`${uid}-note`}>Note (optional)</label>
 				<TextArea
@@ -1192,7 +1221,7 @@ function SettlePanel({
 				<Button
 					hierarchy="primary"
 					semantic="positive"
-					disabled={locked || who.trim() === "" || byRequired}
+					disabled={locked || who.trim() === "" || byRequired || found === undefined}
 					onClick={() => void submit()}
 				>
 					{settleLabel}

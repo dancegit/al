@@ -146,6 +146,19 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						throw invalid("args", "The decision changed. Refresh and review it again.");
 					return row;
 				}
+				async function currentWithSnapshot(
+					client: DashboardClient,
+					cfg: Settings,
+					args: { layer: string; run: string; revision: string },
+				) {
+					if (!cfg.review) throw invalid("args", "Human review is disabled by the dashboard operator");
+					const snapshot = await client.snapshot();
+					const rows = rawArray(snapshot.runs).map(rawObject);
+					const row = rows.find((r) => r.id === args.run && r.layer === args.layer && r.bucket === "needs-you");
+					if (!row || reviewRow(row, cfg.url).revision !== args.revision)
+						throw invalid("args", "The decision changed. Refresh and review it again.");
+					return { snapshot, row };
+				}
 				return {
 					layers: (_, ctx) =>
 						call(ctx, async (client, cfg) => projectLayers(await client.snapshot(), cfg.launch, cfg.restart)),
@@ -225,11 +238,23 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 						}),
 					askStandin: (args, ctx) =>
 						call(ctx, async (client, cfg) => {
-							const row = await current(client, cfg, args);
+							const { snapshot, row } = await currentWithSnapshot(client, cfg, args);
 							const status = text(row.status);
 							if (!["failed", "died", "handed-over", "waiting"].includes(status))
 								throw invalid("args", "The stand-in is asked about a failed, died, handed-over or waiting run");
-							if (text(rawObject(row.suggestion).action))
+							const layer = rawArray(snapshot.layers)
+								.map(rawObject)
+								.find((entry) => text(entry.key) === args.layer);
+							if (!layer) throw invalid("args", "Unknown layer in this dashboard");
+							const standin = rawObject(layer.standin);
+							if (standin.available !== true)
+								throw invalid(
+									"args",
+									`The stand-in is not available for this layer: ${text(standin.why) || "not generated"}`,
+								);
+							if (standin.writable !== true)
+								throw invalid("args", "The stand-in is not writable in this dashboard");
+							if (Object.keys(rawObject(row.suggestion)).length > 0)
 								throw invalid("args", "This run already has a suggestion");
 							return projectStandinAsk(await client.standin({ layer: args.layer, run: args.run }));
 						}),

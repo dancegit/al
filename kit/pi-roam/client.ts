@@ -273,9 +273,11 @@ export class DashboardClient {
 		}
 		if (!response.ok) throw new DashboardError(response.status, parsed);
 		const answered =
-			(typeof parsed.status === "string" && parsed.status !== "") ||
-			parsed.ok === true ||
-			typeof parsed.queued === "number";
+			path === "/api/standin"
+				? typeof parsed.queued === "number"
+				: path === "/api/assign" && body?.action === "auto"
+					? parsed.ok === true
+					: typeof parsed.status === "string" && parsed.status !== "";
 		if (
 			(method === "POST" && !answered) ||
 			(path === "/api/snapshot" && (!Array.isArray(parsed.runs) || !Array.isArray(parsed.layers))) ||

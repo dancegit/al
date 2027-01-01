@@ -59,7 +59,8 @@ Write actions are off by default. To enable them, the operator can add any of th
   on retry; replaced runs, integration runs and batch runs are refused. Confirmation overrides are never set.
 - **Review** (Editor, people only): covers the decisions in **Needs you** on this dashboard: approve & resume
   or approve & ship, answer a stand-in suggestion, **Settle** a finished run (read-only evidence first; the
-  dashboard releases the run's worktree and large scratch copies), **Give to an agent** (a preview plan and
+  dashboard releases the run's worktree and large scratch copies; the form offers a keep-scratch option and a
+  successful evidence lookup before confirming), **Give to an agent** (a preview plan and
   its confirmation nonce; a person approves one item only a person may decide), **Resolve with an agent**,
   approve a waiting integration, approve a proof-plan stop that waits for an approver, and ask the stand-in
   about a failed, died, handed-over or waiting run without a suggestion (it only proposes; nothing changes).

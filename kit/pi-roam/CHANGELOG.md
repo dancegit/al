@@ -8,3 +8,6 @@
   first; Give to an agent (preview plan, item approval, override); Resolve with an agent; Approve and ship a
   waiting integration; approve a proof-plan stop; and a run detail dialog with steps, outcome and review.
 - Ask the stand-in about a run without a suggestion; person name fields start with `useMe()`'s name.
+- Settling explains worktree and scratch cleanup, offers keep-scratch and requires an evidence lookup first.
+- Stand-in requests check fresh layer availability and writability, reject any existing suggestion, report
+  zero-queued requests honestly, and validate endpoint-specific POST answers.
