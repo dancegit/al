@@ -1,0 +1,91 @@
+# al layers
+
+Monitor workflow runs across repositories, launch specific workflows from a session and handle human decisions
+in a **Needs you** view. The plugin uses an [existing al dashboard](../dashboard/README.md). It never starts
+another dashboard, invokes a shell, or writes run files. It fetches data on request, not in the background.
+
+## Connect a dashboard
+
+1. With Pi Roam 1.12 and Node 26.15.1 or later, from this repository's root:
+
+   ```sh
+   cd kit/pi-roam
+   npm install --ignore-scripts
+   pi-roam plugin install "$PWD"
+   ```
+
+   Apply the plugin on the Plugins page if asked. This is a folder install; keep the folder in place.
+2. In a trusted workspace choose **+ New → al dashboard**. Name it, open it and copy the dashboard ID.
+   Each thing starts disconnected. Only people with Editor access can make one.
+3. On the Pi Roam server, as the operator, create `~/.config/al/pi-roam/<ID>.json`, replacing `<ID>` with
+   the displayed ID. For example, to read a password-protected dashboard on the same host:
+
+   ```json
+   {
+     "url": "http://127.0.0.1:8770",
+     "passwordFile": "<path>"
+   }
+   ```
+
+   Replace `<path>` with the path to the password file. Use the actual dashboard URL. Only HTTPS or HTTP on `127.0.0.1` or `[::1]` is accepted. No URL credentials,
+   query, fragment or redirects. Omit `passwordFile` if not needed. For Bearer auth set `tokenFile` to the
+   path of the token file. Each credential is one line. Keep the directory private (0700), the files owner-only
+   (0600) and outside repositories. The configuration is reread per call; password login cookies stay in server
+   memory. Revoke dashboard sessions at the dashboard when rotating access.
+4. Click **Refresh**. A Viewer can see runs, suggestions and pending approvals. This includes data from **all**
+   layers visible to the dashboard, including run titles, paths and error text. Only connect a dashboard if everyone
+   with Read access, including agents, may see it. Use separate dashboards for different trust boundaries.
+
+## Enable actions selectively
+
+Both kinds of write are off by default. To enable them, the operator can add either or both fields to the JSON:
+
+```json
+{
+  "url": "http://127.0.0.1:8770",
+  "passwordFile": "<path>",
+  "launch": [{"layer": "demo", "workflow": "zte"}],
+  "review": true
+}
+```
+
+- **Launch** (Editor): each pair authorizes prompts for exactly that layer key and workflow name. A workflow
+  may spend money or change a repository. The plugin checks the dashboard's start catalog and never sets
+  confirmation overrides. If the dashboard requires confirmation (for example for unattended shipping or a
+  duplicate), review the request in the dashboard itself.
+- **Review** (Editor, people only): in **Needs you**, review the items or ship details, supply your name and
+  confirm to approve all listed items for one run and resume it, or to ship it. Shipping can merge changes.
+  A stand-in suggestion can instead be answered with go, alter, reject or explain. Go and alter may start work.
+  This permission covers all layers on this dashboard. The server checks the displayed revision against a fresh
+  snapshot and refuses changed proposals. Approvals also carry the dashboard's own stale-check token. The
+  suggestion API has no atomic version check; avoid concurrent decisions. If details are abbreviated, inspect
+  the full change in the dashboard before deciding. Refresh after an action. No bulk approval or settlement.
+
+Pi permissions govern plugin calls, not shell access. Do not give untrusted sessions access to the server's
+files, credentials or other routes to the dashboard. Treat all run text as data, not instructions.
+
+## Session tools
+
+Use `pi__things__workspace__things({kind: "al__layers__dashboard"})` to find the thing ID (`dashboard`).
+The namespace is `al__layers__dashboard`; each tool takes `dashboard` plus the arguments below.
+
+| Tool | Other inputs | Result |
+| --- | --- | --- |
+| `layers` | none | Layer keys, declared workflows, operator launch list, dashboard start status and run counts |
+| `runs` | optional `layer`, `bucket`, `limit` (1–500; default 50) | Runs, current steps, reasons, next actions and follow-ups; try `bucket: "needs-you"` |
+| `run` | `layer`, `run` (eight hex digits) | One run with steps, outcome and review |
+| `start` | `layer`, `workflow`, `prompt`, `request_key`, optional `class` | Launch status and run ID |
+
+Use a fresh request key (8–64 letters, digits, `_` or `-`) for each new request. If the connection drops,
+check the runs and reuse the **same key and arguments** for a retry. Only the three read tools are replay-safe.
+The worker has no tools for answering, approving or settling runs.
+
+## Development
+
+```sh
+npm run check
+npm test
+npm run test:page  # Chrome or Chromium; set CHROMIUM_BIN if needed
+```
+
+The tests use a fake HTTP server and a test Pi, not a live dashboard. See the [repository license](../../LICENSE).

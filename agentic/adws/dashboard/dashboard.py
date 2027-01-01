@@ -41,6 +41,7 @@ import argparse
 import base64
 import contextlib
 import difflib
+import errno
 import fcntl
 import hashlib
 import hmac
@@ -66,6 +67,7 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import types
 import urllib.parse
 import webbrowser
@@ -14297,13 +14299,17 @@ def origin_matches_host(origin: str | None, host: str | None) -> str:
 
 # ============================================================================ HTTP
 
+REQUEST_ERROR_WINDOW = 600.0   # seconds from the last traceback, not the last repeat
+REQUEST_ERRORS_MAX = 128       # distinct request errors remembered per server
+
+
 class DashboardServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
     def __init__(self, address: tuple[str, int], model: Model, token: str | None, static_dir: Path,
                  read_only: bool = False, no_start: bool = False, allow_start: bool = False,
-                 login: Login | None = None) -> None:
+                 login: Login | None = None, clock: Callable[[], float] = time.monotonic) -> None:
         self.model = model
         self.token = token
         self.login = login
@@ -14312,9 +14318,47 @@ class DashboardServer(ThreadingHTTPServer):
         self.allow_start = allow_start
         self.static_dir = static_dir
         self.shutting_down = threading.Event()
+        self.clock = clock
+        self._error_lock = threading.Lock()
+        self._errors: dict[tuple[type, str, int], tuple[float, int]] = {}   # last printed, repeats
         family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.address_family = family
         super().__init__(address, Handler)
+
+    def handle_error(self, request: socket.socket, client_address: tuple) -> None:
+        """A client can leave even while the handler reads the request line or flushes its reply."""
+        _, exc, tb = sys.exc_info()
+        try:
+            if exc is None or isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)):
+                return
+            if isinstance(exc, TimeoutError) and exc.errno == errno.ETIMEDOUT:
+                return
+            if tb is None:
+                self._print_error(exc)
+                return
+            while tb.tb_next is not None:
+                tb = tb.tb_next
+            key = (type(exc), tb.tb_frame.f_code.co_filename, tb.tb_lineno)
+            with self._error_lock:
+                now = self.clock()
+                last, repeats = self._errors.get(key, (float("-inf"), 0))
+                if now - last < REQUEST_ERROR_WINDOW:
+                    self._errors[key] = (last, repeats + 1)
+                    return
+                self._print_error(exc, repeats)
+                self._errors.pop(key, None)   # keep insertion order by last traceback
+                self._errors[key] = (now, 0)
+                if len(self._errors) > REQUEST_ERRORS_MAX:
+                    del self._errors[next(iter(self._errors))]
+        except BaseException:   # even if accounting fails, try the original error; stderr itself may be closed
+            with contextlib.suppress(BaseException):
+                self._print_error(exc)
+
+    @staticmethod
+    def _print_error(exc: BaseException, repeats: int = 0) -> None:
+        note = f" ({repeats} suppressed)" if repeats else ""
+        print(f"[dashboard] {type(exc).__name__}{note}", file=sys.stderr)
+        traceback.print_exception(exc, file=sys.stderr)
 
 
 class Handler(BaseHTTPRequestHandler):
