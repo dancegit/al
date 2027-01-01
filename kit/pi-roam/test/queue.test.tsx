@@ -571,6 +571,76 @@ it("closes the run detail dialog on Escape", async () => {
 	assert.equal(closed, 1);
 });
 
+it("shows nested agents, fallback step activity and review findings", async () => {
+	const page = await componentPage();
+	page.render(
+		<RunDetailDialog
+			layer="backtesting"
+			runId="687750fd"
+			load={async () =>
+				projectRunDetail({
+					summary: {
+						layer: "backtesting",
+						id: "687750fd",
+						adw: "zte",
+						status: "running",
+						bucket: "running",
+						current: { step: "review", kind: "review", action: "implement-1: running until" },
+						steps: [{ name: "review", kind: "review", status: "running" }],
+					},
+					steps_detail: { review: { status: "running", detail: "" } },
+					agents: [
+						{
+							dir: "implement-1",
+							step: "review",
+							role: "patch",
+							status: "running",
+							action: "running until",
+							start: 1,
+							end: null,
+							turns: 3,
+							tokens: { in: 10, out: 5 },
+							cost: 0.04,
+							model: "fake-model",
+						},
+					],
+					review: {
+						mode: "auto",
+						success: false,
+						summary: "Not ready to ship.",
+						rounds: [
+							{
+								round: 1,
+								success: false,
+								reviewers: [
+									{
+										dir: "review-1",
+										success: false,
+										summary: "Found blockers.",
+										issues: [
+											{
+												severity: "blocker",
+												description: "The unmet demand is wrong.",
+												resolution: "Count only usable stock.",
+											},
+										],
+									},
+								],
+							},
+						],
+					},
+					proof_plan: {},
+				})
+			}
+			onClose={() => {}}
+		/>,
+	);
+	await page.screen.findAllByText(/implement-1/);
+	await page.screen.findAllByText(/running until/);
+	await page.screen.findByText("The unmet demand is wrong.");
+	await page.screen.findByText("→ Count only usable stock.");
+});
+
 it("shows no decision buttons when read only", async () => {
 	const page = await componentPage();
 	const row: Row = {

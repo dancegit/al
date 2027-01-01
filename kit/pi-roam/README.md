@@ -62,7 +62,8 @@ Write actions are off by default. To enable them, the operator can add any of th
   dashboard releases the run's worktree and large scratch copies; the form offers a keep-scratch option and a
   successful evidence lookup bound to the run and kind before confirming, rechecked by the server), **Give to an agent** (a preview plan and
   its confirmation nonce; a person approves one item only a person may decide), **Resolve with an agent**,
-  approve a waiting integration, approve a proof-plan stop that waits for an approver, and ask the stand-in
+  approve a waiting integration, approve a proof-plan stop that waits for an approver, read the active
+  nested agents, review-round findings and fallback step activity, and ask the stand-in
   about a failed, died, handed-over or waiting run without a suggestion (it only proposes; nothing changes).
   Person name fields start with the signed-in person's name. Shipping can merge
   changes; giving a run to an agent, resolving it or starting it again can start work and spend money. The

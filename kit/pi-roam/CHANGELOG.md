@@ -17,6 +17,8 @@
   about all eligible runs of a layer.
 - Undo settlement for stand-in settlements only (fresh snapshot check); Escape closes the run detail dialog; narrow
   layout styles.
+- Run detail projects compact agents (dir, step, role, status, action, turns/tokens/cost) and review-round
+  reviewer findings; the active step falls back to the summary's current action when steps_detail detail is empty.
 - Review fixes: settlements require valid evidence bound to the run and kind checked server-side; bulk plans bind
   their plans and are re-previewed at start; bulk requests use a longer timeout and report uncertain execution;
   undo binds the settlement revision; new controls respect operator review; failed bulk previews retry or close.
