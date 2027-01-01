@@ -3,9 +3,9 @@
 - Added the `al.layers.dashboard` kind, read tools, optional workflow launches and a people-only decision view.
 - Added the operator-gated agent `Stand-in` tick and session tools so other agents can resolve **Needs you**
   runs as the human stand-in: `queue`, `approve` (Approve & resume / Approve & ship), `answer`,
-  `approveStop`, `restart`, `evidence`/`settle`/`undoSettle`, `askStandin`/`askStandinBulk`,
-  `assignPreview`/`assignStart`/`assignApprove`, `assignBulkPreview`/`assignBulkStart`,
-  `integratePreview`/`integrateStart`/`integrateApprove`. Enabled separately by `agentReview: true`;
+  `approve_stop`, `restart`, `evidence`/`settle`/`undo_settle`, `ask_standin`/`ask_standin_bulk`,
+  `assign_preview`/`assign_start`/`assign_approve`, `assign_bulk_preview`/`assign_bulk_start`,
+  `integrate_preview`/`integrate_start`/`integrate_approve`. Enabled separately by `agentReview: true`;
   people `review` remains unchanged and layer-wide controls remain people-only.
 - The dashboard view loads on open and polls every 30 seconds, with tabs for Needs you, Running and Recent runs,
   buttons to approve & resume, approve & ship or answer a suggestion, and a Start work form when the operator

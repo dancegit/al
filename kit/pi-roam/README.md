@@ -80,7 +80,10 @@ Write actions are off by default. To enable them, the operator can add any of th
   session tools as the human stand-in: answer suggestions, **Approve & resume** or **Approve & ship**, approve a
   proof-plan stop, restart failed or died runs when the operator's `restart` allowlist permits it, settle with
   evidence, undo a stand-in settlement, ask the stand-in, and preview/start/approve assign, bulk assign and
-  integrations. It uses the same fresh snapshot revisions, server-side evidence checks, preview nonces and
+  integrations. Tool names are `approve` (Approve & resume / Approve & ship), `answer`, `approve_stop`,
+  `restart`, `evidence`, `settle`, `undo_settle`, `ask_standin`, `ask_standin_bulk`, `assign_preview`,
+  `assign_start`, `assign_approve`, `assign_bulk_preview`, `assign_bulk_start`, `integrate_preview`,
+  `integrate_start`, `integrate_approve`, and `queue`. It uses the same fresh snapshot revisions, server-side evidence checks, preview nonces and
   dashboard approval tokens as the people UI; agents must pass a truthful `who` name where an action records
   one. Layer-wide controls (`standinMode`, `standinPause`, `assignAuto`) remain people-only `Review`. Enabling
   `agentReview` lets any agent that can read the dashboard thing take these actions — including merging changes,
@@ -113,29 +116,29 @@ The namespace is `al__layers__dashboard`; each tool takes `dashboard` plus the a
 | `queue` | none | Needs you runs with fresh snapshot revisions and whether this caller may act |
 | `approve` | `layer`, `run`, `revision`, `who`, optional `note` | Approve & resume or Approve & ship (fresh approval kind, token and revision checked) |
 | `answer` | `layer`, `run`, `revision`, `answer`, optional `text` | Answer a stand-in suggestion; `alter` needs text |
-| `approveStop` | `layer`, `run`, `revision` | Approve a proof-plan stop that waits for an approver |
+| `approve_stop` | `layer`, `run`, `revision` | Approve a proof-plan stop that waits for an approver |
 | `restart` | `layer`, `run`, `request_key` | Start a failed or died run again when the operator's `restart` allowlist permits |
 | `evidence` | `layer`, `run`, `kind` (`landed`/`replaced`) | Read-only settlement evidence |
 | `settle` | `layer`, `run`, `revision`, `as`, `evidence_kind`, `who`, optional `by`, `note`, `keep_scratch` | Settle a finished run after evidence is checked |
-| `undoSettle` | `layer`, `run`, `revision` (the run's `settlement_revision`) | Undo a stand-in settlement |
-| `askStandin` | `layer`, `run`, `revision` | Queue the stand-in's suggestion for one run |
-| `askStandinBulk` | `layer` | Queue suggestions for eligible runs of a layer |
-| `assignPreview` | `layer`, `run` | Preview giving a run to an agent, with nonce and plan |
-| `assignStart` | `layer`, `run`, `revision`, `confirm`, optional `note`, `override` | Start the previewed assign plan |
-| `assignApprove` | `layer`, `run`, `revision`, `confirm`, `item`, `who` | Approve one item of an assign plan |
-| `assignBulkPreview` | `layer` | Preview Give all to agents, with plans, nonce and revision |
-| `assignBulkStart` | `layer`, `revision`, `confirm`, `runs` | Start the previewed bulk assign plan |
-| `integratePreview` | `layer`, `run` | Preview resolving a handed-over run with an agent |
-| `integrateStart` | `layer`, `run`, `revision`, `confirm`, optional `model_set` | Start the previewed integration |
-| `integrateApprove` | `layer`, `run`, `revision`, `who` | Approve a waiting integration |
+| `undo_settle` | `layer`, `run`, `revision` (the run's `settlement_revision`) | Undo a stand-in settlement |
+| `ask_standin` | `layer`, `run`, `revision` | Queue the stand-in's suggestion for one run |
+| `ask_standin_bulk` | `layer` | Queue suggestions for eligible runs of a layer |
+| `assign_preview` | `layer`, `run` | Preview giving a run to an agent, with nonce and plan |
+| `assign_start` | `layer`, `run`, `revision`, `confirm`, optional `note`, `override` | Start the previewed assign plan |
+| `assign_approve` | `layer`, `run`, `revision`, `confirm`, `item`, `who` | Approve one item of an assign plan |
+| `assign_bulk_preview` | `layer` | Preview Give all to agents, with plans, nonce and revision |
+| `assign_bulk_start` | `layer`, `revision`, `confirm`, `runs` | Start the previewed bulk assign plan |
+| `integrate_preview` | `layer`, `run` | Preview resolving a handed-over run with an agent |
+| `integrate_start` | `layer`, `run`, `revision`, `confirm`, optional `model_set` | Start the previewed integration |
+| `integrate_approve` | `layer`, `run`, `revision`, `who` | Approve a waiting integration |
 
-The Needs you resolution tools (`approve`, `answer`, `approveStop`, `askStandin*`, `assign*`, `integrate*`,
-`evidence`, `settle`, `undoSettle`, `restart`) need the operator setting `agentReview: true`; `layers`, `runs`
+The Needs you resolution tools (`approve`, `answer`, `approve_stop`, `ask_standin*`, `assign*`, `integrate*`,
+`evidence`, `settle`, `undo_settle`, `restart`) need the operator setting `agentReview: true`; `layers`, `runs`
 and `run` need only Read, `start` needs `launch`, and `restart` also needs the `restart` allowlist. Layer-wide
 controls remain people-only `Review`. Use a fresh request key (8–64 letters, digits, `_` or `-`) for each new request. If the connection drops,
 check the runs and reuse the **same key and arguments** for a retry. Only the read and preview tools
-(`layers`, `runs`, `run`, `queue`, `evidence`, `assignPreview`, `assignBulkPreview`, `integratePreview`)
-are replay-safe.
+(`layers`, `runs`, `run`, `queue`, `evidence`, `assign_preview`, `assign_bulk_preview`,
+`integrate_preview`) are replay-safe.
 
 ## Development
 

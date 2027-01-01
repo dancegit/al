@@ -222,8 +222,8 @@ function queueTool() {
 		description:
 			"Lists the Needs you runs of an al work dashboard with the snapshot revision each decision is bound to, " +
 			"and whether the operator allows this caller to act (people Review or agent Stand-in). Read `enabled` " +
-			"before acting; use the revision from a fresh queue call with approve, answer, approveStop, assign*, " +
-			`integrate*, askStandin and settle. ${DASHBOARD_FROM} with Stand-in. Answers \`{ enabled, runs }\`.`,
+			"before acting; use the revision from a fresh queue call with approve, answer, approve_stop, assign_*, " +
+			`integrate_*, ask_standin and settle. ${DASHBOARD_FROM} with Stand-in. Answers \`{ enabled, runs }\`.`,
 		parameters: obj({ dashboard: DashboardId }),
 		structuredOutputSchema: QueueOut,
 		replay: "safe",
@@ -289,7 +289,7 @@ function answerTool() {
 /** `al__layers__dashboard__approveStop`: approve a proof-plan stop waiting for an approver. */
 function approveStopTool() {
 	return defineTool({
-		name: "approveStop",
+		name: "approve-stop",
 		description:
 			"Approves a proof-plan stop that waits for an approver (POST /api/approve) as the human stand-in. The " +
 			"plugin checks the exact `queue` revision, reads the run's fresh proof-plan stop and sends only its " +
@@ -398,7 +398,7 @@ function settleTool() {
 /** `al__layers__dashboard__undoSettle`: undo a stand-in settlement. */
 function undoSettleTool() {
 	return defineTool({
-		name: "undoSettle",
+		name: "undo-settle",
 		description:
 			"Takes back a settlement made by the stand-in (POST /api/settle {undo: true}), using the run's " +
 			"`settlement_revision` from `runs`. Refused when the settlement changed, is not via stand-in, or is gone. " +
@@ -418,7 +418,7 @@ function undoSettleTool() {
 /** `al__layers__dashboard__askStandin`: ask the layer stand-in about one run. */
 function askStandinTool() {
 	return defineTool({
-		name: "askStandin",
+		name: "ask-standin",
 		description:
 			"Asks the layer's stand-in about a failed, died, handed-over or waiting Needs you run without a " +
 			"suggestion (POST /api/standin). It only queues a proposal; nothing changes until it is answered or " +
@@ -438,7 +438,7 @@ function askStandinTool() {
 /** `al__layers__dashboard__askStandinBulk`: ask the stand-in about every eligible Needs you run of a layer. */
 function askStandinBulkTool() {
 	return defineTool({
-		name: "askStandinBulk",
+		name: "ask-standin-bulk",
 		description:
 			"Asks the layer's stand-in about every eligible Needs you run of a layer (failed, died, handed-over or " +
 			"waiting without a suggestion). It only queues proposals (at most 200 runs) and does not decide them. " +
@@ -453,7 +453,7 @@ function askStandinBulkTool() {
 /** `al__layers__dashboard__assignPreview`: preview giving a run to an agent. */
 function assignPreviewTool() {
 	return defineTool({
-		name: "assignPreview",
+		name: "assign-preview",
 		description:
 			"Previews what giving a Needs you run to an agent would do (`GET /api/assign/preview`): kind, stop, " +
 			"steps, plan summary, confirm nonce, reserved person decisions and start state. Read-only; use its " +
@@ -469,9 +469,9 @@ function assignPreviewTool() {
 /** `al__layers__dashboard__assignStart`: start a previewed assign plan. */
 function assignStartTool() {
 	return defineTool({
-		name: "assignStart",
+		name: "assign-start",
 		description:
-			"Starts the assign plan an `assignPreview` showed (POST /api/assign {action: start}) with its `confirm` " +
+			"Starts the assign plan an `assign_preview` showed (POST /api/assign {action: start}) with its `confirm` " +
 			"nonce and the exact fresh `queue` revision; `override` requests an override only when the preview allows " +
 			`it. Giving a run to an agent can start work and spend money. ${DASHBOARD_FROM} with Stand-in.`,
 		parameters: obj({
@@ -506,7 +506,7 @@ function assignStartTool() {
 /** `al__layers__dashboard__assignApprove`: approve one reserved item of an assign plan as stand-in. */
 function assignApproveTool() {
 	return defineTool({
-		name: "assignApprove",
+		name: "assign-approve",
 		description:
 			"Approves one item only a person may decide in an assign plan (POST /api/assign {action: approve}) as " +
 			"the human stand-in, with the preview's `confirm` nonce, item id, `who` and exact fresh `queue` revision. " +
@@ -533,7 +533,7 @@ function assignApproveTool() {
 /** `al__layers__dashboard__assignBulkPreview`: preview Give all to agents for a layer. */
 function assignBulkPreviewTool() {
 	return defineTool({
-		name: "assignBulkPreview",
+		name: "assign-bulk-preview",
 		description:
 			"Previews giving all eligible Needs you runs of a layer to agents (`GET /api/assign/bulk`): plans, " +
 			"startable count, start state, run ids, `nonce` and revision. Read-only; may wait on the dashboard's " +
@@ -549,9 +549,9 @@ function assignBulkPreviewTool() {
 /** `al__layers__dashboard__assignBulkStart`: start a previewed bulk assign. */
 function assignBulkStartTool() {
 	return defineTool({
-		name: "assignBulkStart",
+		name: "assign-bulk-start",
 		description:
-			"Starts the bulk Give all to agents plan an `assignBulkPreview` showed (POST /api/assign {action: bulk}) " +
+			"Starts the bulk Give all to agents plan an `assign_bulk_preview` showed (POST /api/assign {action: bulk}) " +
 			"with its exact `runs`, `revision`, `confirm` nonce; plans are revalidated before starting (at most 200 " +
 			`runs). May wait on the layer's planning work and can start work and spend money. ${DASHBOARD_FROM} with Stand-in.`,
 		parameters: obj({
@@ -574,7 +574,7 @@ function assignBulkStartTool() {
 /** `al__layers__dashboard__integratePreview`: preview resolving a handed-over run with an agent. */
 function integratePreviewTool() {
 	return defineTool({
-		name: "integratePreview",
+		name: "integrate-preview",
 		description:
 			"Previews resolving a handed-over Needs you run with an agent (`GET /api/integrate/preview`): eligibility, " +
 			"branch, conflicts, generated steps, approval, start state and `nonce`. Read-only; use its nonce with " +
@@ -590,9 +590,9 @@ function integratePreviewTool() {
 /** `al__layers__dashboard__integrateStart`: start a previewed integration. */
 function integrateStartTool() {
 	return defineTool({
-		name: "integrateStart",
+		name: "integrate-start",
 		description:
-			"Starts the integration an `integratePreview` showed (POST /api/integrate {action: start}) with its " +
+			"Starts the integration an `integrate_preview` showed (POST /api/integrate {action: start}) with its " +
 			"`confirm` nonce, optional `model_set` and exact fresh `queue` revision. Starting an integration can run " +
 			`agents and spend money. ${DASHBOARD_FROM} with Stand-in.`,
 		parameters: obj({
@@ -625,7 +625,7 @@ function integrateStartTool() {
 /** `al__layers__dashboard__integrateApprove`: approve a waiting integration as stand-in. */
 function integrateApproveTool() {
 	return defineTool({
-		name: "integrateApprove",
+		name: "integrate-approve",
 		description:
 			"Approves a waiting integration (POST /api/integrate {action: approve}) as the human stand-in with `who` " +
 			`and the exact fresh \`queue\` revision. ${DASHBOARD_FROM} with Stand-in.`,

@@ -55,18 +55,18 @@ it("exposes reads, workflow start and operator-gated human stand-in tools to age
 		[
 			"answer",
 			"approve",
-			"approveStop",
-			"askStandin",
-			"askStandinBulk",
-			"assignApprove",
-			"assignBulkPreview",
-			"assignBulkStart",
-			"assignPreview",
-			"assignStart",
+			"approve_stop",
+			"ask_standin",
+			"ask_standin_bulk",
+			"assign_approve",
+			"assign_bulk_preview",
+			"assign_bulk_start",
+			"assign_preview",
+			"assign_start",
 			"evidence",
-			"integrateApprove",
-			"integratePreview",
-			"integrateStart",
+			"integrate_approve",
+			"integrate_preview",
+			"integrate_start",
 			"layers",
 			"queue",
 			"restart",
@@ -74,11 +74,12 @@ it("exposes reads, workflow start and operator-gated human stand-in tools to age
 			"runs",
 			"settle",
 			"start",
-			"undoSettle",
+			"undo_settle",
 		].map((v) => `al__layers__dashboard__${v}`),
 	);
 	assert.equal(agentKind(DashboardKind.name), "al__layers__dashboard");
 	for (const tool of tools) {
+		assert.match(tool.name, /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/, `${tool.name} is a kebab-case verb`);
 		assert.ok(tool.description.length > 0, `${tool.name} has a description`);
 		assert.ok(tool.description.includes("dashboard"), `${tool.name} says where its dashboard id comes from`);
 		assert.equal(typeof tool.structuredOutputSchema, "object", `${tool.name} has a structured output schema`);
@@ -87,10 +88,10 @@ it("exposes reads, workflow start and operator-gated human stand-in tools to age
 	// Only the read-only and preview tools are safe to replay.
 	const safe = tools.filter((tool) => tool.replay === "safe").map(({ name }) => name);
 	assert.deepEqual(safe.sort(), [
-		"assignBulkPreview",
-		"assignPreview",
+		"assign-bulk-preview",
+		"assign-preview",
 		"evidence",
-		"integratePreview",
+		"integrate-preview",
 		"layers",
 		"queue",
 		"run",
