@@ -217,9 +217,17 @@ def _validate_repository(receipt: dict[str, Any], request: dict[str, Any]) -> No
     _exact(repo, {"worktree", "packageSubdir", "headBefore", "treeBefore",
                   "headAfter", "treeAfter", "statusBefore", "statusAfter",
                   "unchanged"}, "repository")
-    if (not _abs_path(repo["worktree"]) or not _print(repo["packageSubdir"], 256)
-            or repo["packageSubdir"] != receipt["command"]["packageSubdir"]
-            or repo["headBefore"] != request["head"] or repo["headAfter"] != request["head"]
+    subdir = repo["packageSubdir"]
+    if (not _abs_path(repo["worktree"])
+            or os.path.normpath(repo["worktree"]) != repo["worktree"]
+            or not _print(subdir, 256) or subdir.startswith("/")
+            or os.path.normpath(subdir) != subdir or subdir in ("", ".")
+            or ".." in subdir.split("/")
+            or subdir != receipt["command"]["packageSubdir"]
+            or os.path.normpath(os.path.join(repo["worktree"], subdir))
+               != os.path.normpath(receipt["command"]["cwd"])):
+        _reject("repository-binding")
+    if (repo["headBefore"] != request["head"] or repo["headAfter"] != request["head"]
             or repo["treeBefore"] != request["tree"] or repo["treeAfter"] != request["tree"]
             or repo["statusBefore"] != "" or repo["statusAfter"] != ""
             or repo["unchanged"] is not True):

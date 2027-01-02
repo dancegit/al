@@ -210,6 +210,9 @@ class BloodReceiptTests(unittest.TestCase):
         reject(lambda b: b["command"].update(declared="pytest"))
         reject(lambda b: b.update(definitionDigest="0" * 64))
         reject(lambda b: b["repository"].update(statusBefore=" M file"))
+        reject(lambda b: b["repository"].update(worktree="/var/lib/al-shadow/other"))
+        reject(lambda b: b["repository"].update(packageSubdir="other"))
+        reject(lambda b: b["command"].update(cwd="/var/lib/al-shadow/proof-work/other/blood"))
         reject(lambda b: b["repository"].update(treeAfter="d" * 40))
         reject(lambda b: b["repository"].update(headBefore="d" * 40))
         reject(lambda b: b["repository"].update(unchanged=False))
@@ -238,6 +241,16 @@ class BloodReceiptTests(unittest.TestCase):
         body["counts"].update(picked=3, executed=3, passed=3, choices=3)
         body["terminal"]["cases"] = body["cases"]
         self.verify(req, body)
+        # Missing required id is isolated across cases/results/terminal with counts preserved.
+        renamed = payload(req)
+        old_id, new_id = req["requiredTests"][0], "pkg.mod.test renamed"
+        for row in renamed["cases"]:
+            if row["id"] == old_id:
+                row["id"] = new_id
+        renamed["results"][0]["id"] = new_id
+        renamed["terminal"]["cases"] = renamed["cases"]
+        with self.assertRaises(proof.ProofRejected):
+            self.verify(req, renamed)
         reject(lambda b: b["cases"].pop())
         reject(lambda b: b["cases"][0].update(status="failed"))
         reject(lambda b: b["cases"][1].update(id=b["cases"][0]["id"]))
