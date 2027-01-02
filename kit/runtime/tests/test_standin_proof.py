@@ -217,6 +217,8 @@ class BloodReceiptTests(unittest.TestCase):
         reject(lambda b: b["invocation"].update(argv=["/opt/al-shadow/bin/blood-0.0.30",
                                                        "--json", "test", "--offline"]))
         reject(lambda b: b["invocation"].update(processGroup=4321))
+        reject(lambda b: b["invocation"].update(pid=1, processGroup=True))
+        reject(lambda b: b["invocation"].update(pid=2, processGroup=2.0))
         reject(lambda b: b["invocation"].update(exit=1))
         reject(lambda b: b["invocation"]["environment"].update(BLOOD_NO_VERDICT_CACHE="0"))
         reject(lambda b: b["invocation"].update(startedAt=""))
@@ -229,13 +231,20 @@ class BloodReceiptTests(unittest.TestCase):
             body = payload(req); edit(body)
             with self.assertRaises(proof.ProofRejected):
                 self.verify(req, body)
-        # Extra or missing selected tests are not admissible.
-        reject(lambda b: b["cases"].append({"id": "pkg.mod.test extra", "status": "passed"}))
+        # Unfiltered suites may include extra passing tests; required must be included.
+        body = payload(req)
+        body["cases"].append({"id": "pkg.mod.test extra", "status": "passed"})
+        body["results"].append(dict(body["results"][0], id="pkg.mod.test extra"))
+        body["counts"].update(picked=3, executed=3, passed=3, choices=3)
+        body["terminal"]["cases"] = body["cases"]
+        self.verify(req, body)
         reject(lambda b: b["cases"].pop())
         reject(lambda b: b["cases"][0].update(status="failed"))
         reject(lambda b: b["cases"][1].update(id=b["cases"][0]["id"]))
         # Partial execution inside a selected test is denied.
         reject(lambda b: b["results"][0].update(cases=3, ran=1))
+        reject(lambda b: b["results"][0].update(cases=1, ran=True))
+        reject(lambda b: b["results"][0].update(cases=2, ran=2.0))
         reject(lambda b: b["results"][0].update(cases=3, ran=3, status="failed"))
         reject(lambda b: b["results"][0].update(stop="Incomplete"))
         reject(lambda b: b["results"][0].update(cached=True))

@@ -247,6 +247,7 @@ def _validate_invocation(receipt: dict[str, Any]) -> None:
             or not _int(inv["durationMs"], limit=86400000)
             or type(inv["exit"]) is not int or inv["exit"] != 0
             or not _int(inv["pid"], positive=True, limit=2**32)
+            or not _int(inv["processGroup"], positive=True, limit=2**32)
             or inv["processGroup"] != inv["pid"]):
         _reject("invocation-binding")
 
@@ -274,13 +275,14 @@ def _validate_results(receipt: dict[str, Any], request: dict[str, Any]) -> None:
     if len(ids) != len(set(ids)):
         _reject("duplicate-case")
     required = request["requiredTests"]
-    if set(ids) != set(required):
-        _reject("selection-mismatch")
+    if any(name not in ids for name in required):
+        _reject("required-test-missing")
     for row, case in zip(results, cases):
         _exact(row, _RESULT_KEYS, "result")
         if (row["id"] != case["id"] or row["status"] != "passed"
                 or not _print(row["path"], 1024) or not _int(row["cases"], positive=True)
-                or row["ran"] != row["cases"] or row["stop"] != "Complete"
+                or not _int(row["ran"], positive=True) or row["ran"] != row["cases"]
+                or row["stop"] != "Complete"
                 or not _print(row["engine"], 128)
                 or not (row["seed"] is None or _int(row["seed"]))
                 or row["cached"] is not False or row["refused"] is not False):

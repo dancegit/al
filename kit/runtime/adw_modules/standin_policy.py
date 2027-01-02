@@ -452,7 +452,8 @@ def _gate_resolutions(r: dict, facts: dict, watcher: str, now: int) -> str:
 
 
 def _lineage_recorded(r: dict, facts: dict, watcher: str, audit: list[str],
-                      journal: dict[str, tuple[str, str]], conflicted: set[str]) -> str:
+                      journal: dict[str, tuple[str, str]], conflicted: set[str],
+                      now: int) -> str:
     """Independently require exact applicable approve rows from recorded audit/journal.
 
     Applicable approvals are all recorded would_allow approve events matching
@@ -521,8 +522,10 @@ def _lineage_recorded(r: dict, facts: dict, watcher: str, audit: list[str],
         approval_expiry = details.get("expiresAt")
         approval_observed = details.get("observedAt")
         if (not _positive(approval_expiry) or not _positive(approval_observed)
+                or not _positive(now)
                 or approval_observed > row["observedAt"]
-                or row["expiresAt"] > approval_expiry):
+                or row["expiresAt"] > approval_expiry
+                or not now - 60 <= approval_observed <= now < approval_expiry):
             return "stale-evidence"
         if row["gate"] in seen_gates:
             return "already-considered"
@@ -927,7 +930,7 @@ class DryRunGuard:
                     reason = _evidence(r, snapshot, now, self._repo, self._branch, principal, self._limits)
                     if not reason and r["action"] == "merge":
                         reason = _lineage_recorded(r, snapshot, principal, self._audit,
-                                                   self._journal, self._conflicted)
+                                                   self._journal, self._conflicted, now)
                     if not reason:
                         reason = self._admission_check(r, snapshot)
                     if not reason and r["action"] == "merge":
@@ -946,10 +949,11 @@ class DryRunGuard:
                 reason = "already-considered"
             status = "blocked" if reason else "would_allow"
             reason = reason or "eligible"
+            expiry = snapshot.get("expiresAt") if type(snapshot) is dict else None
             audit_id = self._record(
                 principal, "request", reason, request=r, status=status,
                 observedAt=now if _positive(now) else None,
-                expiresAt=snapshot.get("expiresAt") if type(snapshot) is dict else None)
+                expiresAt=expiry if _positive(expiry) else None)
             receipt = dict(r, status=status, reason=reason, auditId=audit_id, executed=False)
             # Replace a positive slot with a terminal denial on drift. A different
             # body cannot overwrite the original binding or resurrect its result.

@@ -622,6 +622,33 @@ class AutomaticPolicy(unittest.TestCase):
         r, f, c = h.packet("merge")
         f["gateResolutions"] = [row(dict(ar), "ask-human", receipt=rec)]
         self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "request-conflict")
+        # Recorded approval age is enforced independently of refreshed wrapper times.
+        h = Host().start().admit()
+        ar, af, ac = h.packet("approve", "ask-human")
+        ar["requestId"] = "approve-long-expiry-01"
+        af["expiresAt"] = NOW + 500
+        ar["evidenceDigest"] = sha(af)
+        rec = h.send(ar, af, ac)
+        self.assertEqual(rec["status"], "would_allow", rec)
+        later = NOW + 61
+        h.now = later
+        h.status = replace(h.status, observedAt=later)
+        r, f, c = h.packet("merge")
+        f["observedAt"] = later + 1
+        f["expiresAt"] = NOW + 500
+        c = replace(c, observedAt=later + 1, createdAt=NOW - 5)
+        f["gateResolutions"] = [row(dict(ar), "ask-human", receipt=rec,
+                                    observedAt=later + 1, expiresAt=NOW + 500)]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "stale-evidence")
+        # Malformed nested expiry is never copied into audit details.
+        h = Host().start().admit()
+        r, f, c = h.packet("approve", "ask-human")
+        nested = 123
+        for _ in range(20):
+            nested = {"x": nested}
+        f["expiresAt"] = nested
+        self.assert_blocked(h.send(dict(r, evidenceDigest="1" * 64), f, c))
+        self.assertEqual(h.g.audit(actor=h.op)[-1].count('"expiresAt":null'), 1)
         h, r, f, c, rows = prepare(("ask-human",))
         f["gateResolutions"] = [dict(rows["ask-human"], who=OPERATOR)]
         self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "missing-evidence")
