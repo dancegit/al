@@ -861,10 +861,10 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "policyRevision": 1,
       "pr": 42,
       "requestId": "request-00000001",
-      "evidenceDigest": "dee6eb96415356e0bb620f6b3d4ebb1e9e99bc2f589d7649030893988ced3b3c",
+      "evidenceDigest": "f8204175824bf9920caad01d805cdfd1ab9876d6ee37d4ff73f9dce730d5da98",
       "status": "would_allow",
       "reason": "eligible",
-      "auditId": "72df32c0035f174920c7baa681f9940492a1d44a578306ae45c1894190c64121",
+      "auditId": "61a115971decf01415d86eb73fcfba83462d0c26b9875f43420ba106a7090a9b",
       "executed": false
     },
     {
@@ -882,10 +882,10 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "policyRevision": 1,
       "pr": 42,
       "requestId": "request-00000002",
-      "evidenceDigest": "04f53784d369dc4211f415016bb4de5612f42c2f7f589648f0a372d4cc92ea49",
+      "evidenceDigest": "416125ec70efa619fefa24a545953b065b976fa7cba6fc6e409ed00565d5fa5b",
       "status": "blocked",
       "reason": "ci-not-current",
-      "auditId": "883ff675006aa875b7bca6abbf2e3b33fe1ce7e4bf27217dbef742148109836e",
+      "auditId": "67fcd29d0c2b1cfdab4b5a8f68bcce695419ebd82f637fba2e059785d9dcaa34",
       "executed": false
     },
     {
@@ -903,10 +903,10 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "policyRevision": 1,
       "pr": 42,
       "requestId": "request-00000003",
-      "evidenceDigest": "dee6eb96415356e0bb620f6b3d4ebb1e9e99bc2f589d7649030893988ced3b3c",
+      "evidenceDigest": "f8204175824bf9920caad01d805cdfd1ab9876d6ee37d4ff73f9dce730d5da98",
       "status": "blocked",
       "reason": "invalid-merge-readback",
-      "auditId": "9c27b46723edc5194d357af444be6d3f2076c61a4c72e5bf2fe1cc6b30b07fa5",
+      "auditId": "350ef29160d64f727e5079a732118d4e468c5688bc0e553027834209508b181a",
       "executed": false
     },
     {
@@ -924,10 +924,10 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "policyRevision": 1,
       "pr": 42,
       "requestId": "request-00000004",
-      "evidenceDigest": "bccecd1c7c70fefc026ebdae9afcb9c21479c54e0c7c2d87fe947af789a9f2da",
+      "evidenceDigest": "3dac32605f70a848b5a8a311cfff1fb2dd389db378920e47edff9dfe88cf15aa",
       "status": "blocked",
       "reason": "unsafe-or-revoked",
-      "auditId": "1354c860d7fd6218483d611d5a7a4fb7debf5d73f2029a586aa6416a7d795ead",
+      "auditId": "46c5d9f6fef24c6f9a479dae07770ad39996112c105d52860ddfc22430c51944",
       "executed": false
     },
     {
@@ -976,7 +976,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
 }`;
 	assert.equal(
 		createHash("sha256").update(raw).digest("hex"),
-		"edc5d6c8832d84dd2fe0776918ca13ae19ca713dc1195bbacadc92444ca879bd",
+		"d45956c369fb08dc1fbeab0aa568b1a696d5343a4cba038ae894f41b5009e633",
 	);
 	const { policy, receipts } = JSON.parse(raw);
 	assert.deepEqual(

@@ -38,6 +38,9 @@ _FALSE = "personOnly busy scopeExpansion newScopeRequired bypass force autoMerge
 _FACTS = ("target observedAt expiresAt repo branch kind route itemDigest planDigest proofDigest "
           "scopeDigest author holds requiredChecks checks release admissionId runEventDigest "
           "standingPolicyDigest attributedPrincipal " + _TRUE + " " + _FALSE + " reserved")
+_GATE_RESOLUTION_KEYS = "gate principal receipt receiptDigest observedAt expiresAt appliedBy attribution"
+_APPROVAL_RECEIPT_KEYS = (_TARGET + " requestId evidenceDigest gate status reason auditId executed").split()
+_APPROVAL_COMMON = ("dashboard layer workflow runId revision itemId attemptId base head tree policyRevision").split()
 _MAX = 2**53 - 1
 
 
@@ -400,9 +403,94 @@ def _release(r: dict, facts: dict, watcher: str, limits: RuntimeLimits) -> str:
     return ""
 
 
+def _gate_resolutions(r: dict, facts: dict, watcher: str, now: int) -> str:
+    """Require exact current real-AL-writer attributed gate resolution lineage.
+
+    Each row carries the complete approve receipt and its hash. The AL writer
+    must build rows only from its recorded approve journal/audit result after
+    applying that gate; the guard rejects missing, malformed, stale, unresolved
+    or replayed rows and checks every current target/policy binding here.
+    """
+    rows = facts["gateResolutions"]
+    if type(rows) is not list or len(rows) > 64:
+        return "unsupported-disposition"
+    seen_requests: set[str] = set()
+    seen_audits: set[str] = set()
+    seen_digests: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    for row in rows:
+        if not _fields(row, _GATE_RESOLUTION_KEYS):
+            return "missing-evidence"
+        gate, principal, receipt = row["gate"], row["principal"], row["receipt"]
+        if (type(gate) is not str or gate not in _GATES
+                or type(principal) is not str or principal != watcher
+                or not _principal(principal, "worker")
+                or type(receipt) is not dict or set(receipt) != set(_APPROVAL_RECEIPT_KEYS)
+                or not _request({k: v for k, v in receipt.items()
+                                 if k not in ("status", "reason", "auditId", "executed")})
+                or receipt["action"] != "approve" or receipt["gate"] != gate
+                or any(receipt[k] != r[k] for k in _APPROVAL_COMMON)
+                or receipt["status"] != "would_allow" or receipt["reason"] != "eligible"
+                or receipt["executed"] is not False or not _hex(receipt["auditId"])
+                or not _hex(receipt["evidenceDigest"])
+                or row["receiptDigest"] != _hash(_wire(receipt))
+                or row["appliedBy"] != "al-attributed-resolution-writer"
+                or row["attribution"] != "automated-standin"):
+            return "unsupported-disposition"
+        if (not _positive(row["observedAt"]) or not _positive(row["expiresAt"])
+                or not now - 60 <= row["observedAt"] <= now < row["expiresAt"]):
+            return "stale-evidence"
+        pair = (gate, receipt["itemId"])
+        if (receipt["requestId"] in seen_requests or receipt["auditId"] in seen_audits
+                or row["receiptDigest"] in seen_digests or pair in seen_pairs):
+            return "already-considered"
+        seen_requests.add(receipt["requestId"])
+        seen_audits.add(receipt["auditId"])
+        seen_digests.add(row["receiptDigest"])
+        seen_pairs.add(pair)
+    return ""
+
+
+def _lineage_recorded(r: dict, facts: dict, watcher: str, audit: list[str],
+                      journal: dict[str, tuple[str, str]]) -> str:
+    """Independently require rows to match this guard's recorded approve audit/journal."""
+    events: dict[str, dict] = {}
+    for line in audit:
+        try:
+            event = json.loads(line)
+            events[_hash(line)] = event
+        except (ValueError, TypeError):
+            return "unsupported-disposition"
+    for row in facts["gateResolutions"]:
+        receipt = row["receipt"]
+        event = events.get(receipt["auditId"])
+        if (not event or event.get("operation") != "request"
+                or event.get("actor") != watcher or event.get("attribution") != "automated-standin"
+                or event.get("reason") != "eligible"
+                or event.get("scope") != {k: r[k] for k in ("dashboard", "layer", "workflow")}):
+            return "unsupported-disposition"
+        details = event.get("details")
+        if (type(details) is not dict or details.get("status") != "would_allow"
+                or not _positive(details.get("observedAt"))
+                or details["observedAt"] > row["observedAt"]):
+            return "unsupported-disposition"
+        request = details.get("request")
+        if (not _request(request) or request.get("action") != "approve"
+                or request.get("gate") != row["gate"]
+                or _wire(request) != _wire({k: v for k, v in receipt.items()
+                                            if k not in ("status", "reason", "auditId", "executed")})
+                or _wire(dict(request, status="would_allow", reason="eligible",
+                              auditId=receipt["auditId"], executed=False)) != _wire(receipt)):
+            return "unsupported-disposition"
+        entry = journal.get(request["requestId"])
+        if (not entry or entry[0] != _hash(_wire(request)) or entry[1] != _wire(receipt)):
+            return "unsupported-disposition"
+    return ""
+
 def _evidence(r: dict, facts: Any, now: int, repo: str, branch: str, watcher: str,
               limits: RuntimeLimits) -> str:
-    if not _fields(facts, _FACTS):
+    facts_fields = _FACTS + (" gateResolutions" if r["action"] == "merge" else "")
+    if not _fields(facts, facts_fields):
         return "missing-evidence"
     if r["evidenceDigest"] != _hash(_wire(facts)):
         return "evidence-drift"
@@ -440,6 +528,10 @@ def _evidence(r: dict, facts: Any, now: int, repo: str, branch: str, watcher: st
     if (facts["requiredChecks"] != list(limits.checks)
             or not _green(facts["requiredChecks"], facts["checks"], r)):
         return "checks-not-current"
+    if r["action"] == "merge":
+        lineage = _gate_resolutions(r, facts, watcher, now)
+        if lineage:
+            return lineage
     if r["action"] in ("publish-pr", "merge"):
         return _release(r, facts, watcher, limits)
     if r["action"] == "approve":
@@ -787,6 +879,8 @@ class DryRunGuard:
                 self._last_now = now
                 try:
                     reason = _evidence(r, snapshot, now, self._repo, self._branch, principal, self._limits)
+                    if not reason and r["action"] == "merge":
+                        reason = _lineage_recorded(r, snapshot, principal, self._audit, self._journal)
                     if not reason:
                         reason = self._admission_check(r, snapshot)
                     if not reason and r["action"] == "merge":

@@ -48,7 +48,7 @@ class RestartSafety(unittest.TestCase):
         original = h.send(r, f, c)
         self.assertEqual(original["status"], "would_allow")
         self.assertEqual(original["auditId"],
-                         "72df32c0035f174920c7baa681f9940492a1d44a578306ae45c1894190c64121")
+                         "61a115971decf01415d86eb73fcfba83462d0c26b9875f43420ba106a7090a9b")
         log = self.audit()
         for _ in range(3):
             self.restart()

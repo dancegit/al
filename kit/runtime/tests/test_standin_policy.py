@@ -50,6 +50,8 @@ def make(action="decide", gate="ask-human"):
                      head=target["head"], tree=target["tree"], base=target["base"],
                      attemptId=target["attemptId"], digest="5"*64)],
                  release=None)
+    if action == "merge":
+        facts["gateResolutions"] = []
     if action in ("publish-pr", "merge", "approve"):
         facts["release"] = dict(
             repoOptIn=True, atomicHeadBase=True, authorIndependent=True,
@@ -227,10 +229,10 @@ class AutomaticPolicy(unittest.TestCase):
 
     def test_exact_pi_fixture_and_denials(self):
         expected = [
-            ("eligible", "72df32c0035f174920c7baa681f9940492a1d44a578306ae45c1894190c64121"),
-            ("ci-not-current", "883ff675006aa875b7bca6abbf2e3b33fe1ce7e4bf27217dbef742148109836e"),
-            ("invalid-merge-readback", "9c27b46723edc5194d357af444be6d3f2076c61a4c72e5bf2fe1cc6b30b07fa5"),
-            ("unsafe-or-revoked", "1354c860d7fd6218483d611d5a7a4fb7debf5d73f2029a586aa6416a7d795ead"),
+            ("eligible", "61a115971decf01415d86eb73fcfba83462d0c26b9875f43420ba106a7090a9b"),
+            ("ci-not-current", "67fcd29d0c2b1cfdab4b5a8f68bcce695419ebd82f637fba2e059785d9dcaa34"),
+            ("invalid-merge-readback", "350ef29160d64f727e5079a732118d4e468c5688bc0e553027834209508b181a"),
+            ("unsafe-or-revoked", "46c5d9f6fef24c6f9a479dae07770ad39996112c105d52860ddfc22430c51944"),
         ]
         for n, (reason, audit) in enumerate(expected, 1):
             h = Host().start().admit()
@@ -507,6 +509,91 @@ class AutomaticPolicy(unittest.TestCase):
                 r, f, c = h.packet(action)
                 mutate(f["release"])
                 self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c))
+
+    def test_merge_requires_explicit_current_al_applied_gate_resolution_lineage(self):
+        def row(r, gate="ask-human", receipt=None, **edits):
+            if receipt is None:
+                keys = ("dashboard layer workflow runId revision itemId attemptId base head tree policyRevision").split()
+                receipt = {k: r[k] for k in keys}
+                receipt.update(action="approve", gate=gate, requestId="approve-request-1",
+                               evidenceDigest="f"*64, status="would_allow", reason="eligible",
+                               auditId="a"*64, executed=False)
+            value = dict(gate=gate, principal=WORKER, receipt=receipt,
+                         receiptDigest=sha(receipt), observedAt=NOW, expiresAt=NOW+20,
+                         appliedBy="al-attributed-resolution-writer",
+                         attribution="automated-standin")
+            value.update(edits)
+            return value
+        def prepare(gates=("ask-human",)):
+            h = Host().start().admit()
+            rows = {}
+            for gate in gates:
+                ar, af, ac = h.packet("approve", gate)
+                ar["requestId"] = "approve-" + gate + "-01"
+                receipt = h.send(ar, af, ac)
+                self.assertEqual(receipt["status"], "would_allow", receipt)
+                rows[gate] = row(dict(ar), gate, receipt=receipt)
+            r, f, c = h.packet("merge")
+            return h, r, f, c, rows
+        for gate in ("ask-human", "publication"):
+            h, r, f, c, rows = prepare((gate,))
+            f["gateResolutions"] = [rows[gate]]
+            self.assertEqual(h.send(dict(r, evidenceDigest=sha(f)), f, c)["status"], "would_allow")
+        h, r, f, c, rows = prepare(("ask-human", "publication"))
+        f["gateResolutions"] = [rows["ask-human"], rows["publication"]]
+        self.assertEqual(h.send(dict(r, evidenceDigest=sha(f)), f, c)["status"], "would_allow")
+        # A self-consistent synthetic receipt absent from this guard's audit/journal denies.
+        h, r, f, c, rows = prepare(("ask-human",))
+        fake = row(r, "ask-human")
+        f["gateResolutions"] = [fake]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "unsupported-disposition")
+        h, r, f, c, rows = prepare(("ask-human",))
+        missing = dict(f)
+        missing.pop("gateResolutions")
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(missing)), missing, c), "missing-evidence")
+        def changed(rec, **kw):
+            x = dict(rec); x.update(kw); return x
+        def with_hash(g, receipt):
+            return dict(g, receipt=receipt, receiptDigest=sha(receipt))
+        def variants(g, r):
+            rec = g["receipt"]
+            ch = lambda **kw: changed(rec, **kw)
+            second_gate = with_hash(dict(g, gate="publication"),
+                                    changed(rec, gate="publication"))
+            return [
+                None, {}, "none",
+                [dict(g, gate="protected")], [dict(g, gate="unknown")],
+                [dict(g, principal=OPERATOR)], [dict(g, principal="worker:other")],
+                [with_hash(g, ch(requestId="bad id"))],
+                [dict(g, receiptDigest="short")], [dict(g, receiptDigest="d"*64)],
+                [dict(g, observedAt=NOW-61)], [dict(g, expiresAt=NOW)],
+                [dict(g, appliedBy="dry-guard")], [dict(g, attribution="person")],
+                [with_hash(g, ch(auditId="0"*64))],
+                [with_hash(g, ch(status="blocked"))],
+                [with_hash(g, ch(reason="stale-policy"))],
+                [with_hash(g, ch(executed=True))],
+                [with_hash(g, ch(head="d"*40))],
+                [with_hash(g, ch(base="d"*40))],
+                [with_hash(g, ch(tree="d"*40))],
+                [with_hash(g, ch(attemptId="other"))],
+                [with_hash(g, ch(runId="deadbeef"))],
+                [with_hash(g, ch(revision=r["revision"]+1))],
+                [with_hash(g, ch(policyRevision=2))],
+                [with_hash(g, ch(itemId="other-item"))],
+                [with_hash(g, ch(action="merge"))],
+                [with_hash(g, ch(gate="publication"))],
+                [g, g],
+                [g, with_hash(dict(g, gate="publication"), changed(rec, gate="publication",
+                                                                    requestId="approve-request-2"))],
+                [g, with_hash(second_gate, changed(rec, gate="publication", auditId="c"*64))],
+            ]
+        for bad in variants(rows["ask-human"], r):
+            h, r, f, c, rows = prepare(("ask-human",))
+            f["gateResolutions"] = bad
+            self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c))
+        h, r, f, c, rows = prepare(("ask-human",))
+        f["gateResolutions"] = [dict(rows["ask-human"], who=OPERATOR)]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "missing-evidence")
 
     def test_publication_approval_requires_valid_release_prerequisites(self):
         for edits in (dict(minimumReviewers=0), dict(minimumReviewers=-1), dict(requiredCI=())):
