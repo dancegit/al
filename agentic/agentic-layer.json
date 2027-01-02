@@ -945,7 +945,7 @@
         "pathMap": [],
         "recordCoverage": "none",
         "reuse": true,
-        "run": "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)",
+        "run": "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q --ignore=tests/test_python_proof_provider.py)",
         "select": [
           "changed-tests",
           "imports"
@@ -998,7 +998,7 @@
         "pathMap": [],
         "recordCoverage": "none",
         "reuse": true,
-        "run": "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q tests/test_python_proof_provider.py",
+        "run": "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q -rA tests/test_python_proof_provider.py",
         "select": [
           "changed-tests",
           "imports"
@@ -1316,7 +1316,8 @@
         "Tests must not need the network and must not call a real LLM: agent steps in tests use the mock agent or --dry-run.",
         "Tests work in pytest's temporary directory and leave no branch, worktree or container behind; nothing is written into the repository checkout.",
         "No personal paths in committed files: no home directory, user name or machine-specific absolute path.",
-        "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data."
+        "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data.",
+        "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."
       ],
       "mayCommit": false,
       "modelSet": "base",
@@ -1339,7 +1340,8 @@
         "The regression test goes in the test directory of the area fixed (tests/tools, kit/runtime/tests, kit/dashboard/tests, racket/al/tests) and must fail before the fix.",
         "docs/AL-DSL.llms.txt and schemas/agentic-layer-v1.schema.json are generated from racket/al/private/vocab.rkt: never edit them by hand; a fix that needs the vocabulary or compiler changed is stated for a human instead of made.",
         "Tests must not need the network unless marked `network`, and must not call a real LLM.",
-        "No personal paths and no private repository, employer or customer names in committed files."
+        "No personal paths and no private repository, employer or customer names in committed files.",
+        "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."
       ],
       "mayCommit": false,
       "modelSet": "base",
@@ -1365,7 +1367,8 @@
         "The vocabulary (racket/al/private/vocab.rkt) is the single source of the schema and the language reference; both are regenerated, never hand-edited, and a vocabulary change is handed to a human.",
         "kit/runtime and kit/dashboard use the Python standard library only; a script that needs a third-party package declares it in its inline `# /// script` header.",
         "A test that needs podman, nix or a browser carries that marker and skips when the tool is missing; it never downloads one.",
-        "No personal paths and no private repository, employer or customer names in committed files."
+        "No personal paths and no private repository, employer or customer names in committed files.",
+        "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."
       ],
       "mayCommit": false,
       "modelSet": "heavy",
@@ -1609,6 +1612,7 @@
         "ca-certificates",
         "libatomic1",
         "racket",
+        "ripgrep",
         "chromium",
         "fonts-liberation",
         "fonts-dejavu-core",

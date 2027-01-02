@@ -89,7 +89,7 @@ IMPORTANT: execute every step in order, top to bottom.
 Execute every command from the worktree root; all must exit 0.
 
 - `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt` — The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error
-- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
+- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q --ignore=tests/test_python_proof_provider.py)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
 - `env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4` — The al command itself works: eject, in-repo layers, al improve, dashboard generation
 - `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
 <the one command or check that shows this specific issue is gone>
@@ -109,7 +109,7 @@ The layer's own instructions for this command (`#:focus` in `agentic.rkt`), if a
 Do not run these now. They are the commands the patch plan embeds.
 
 - `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt` — The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error
-- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
+- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q --ignore=tests/test_python_proof_provider.py)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
 - `env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4` — The al command itself works: eject, in-repo layers, al improve, dashboard generation
 - `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
 

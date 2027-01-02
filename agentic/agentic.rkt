@@ -14,7 +14,7 @@
     (cmd test-compiler "PLTCOLLECTS=\"$PWD/racket:\" raco test racket/al/tests/compiler-test.rkt"
          #:description "The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error"
          #:covers ("racket" "schemas" "docs/AL-DSL.llms.txt" "kit/runtime/tests/full.layer.json") #:always #f)
-    (cmd test-runtime "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)"
+    (cmd test-runtime "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q --ignore=tests/test_python_proof_provider.py)"
          #:description "The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container"
          #:covers ("kit/runtime" "racket" "schemas") #:always #f)
     ;; The sandbox's escape, isolation and nested-engine suites need a real podman, which the run
@@ -25,7 +25,7 @@
          #:timeout 3600
          #:description "The sandbox's escape, isolation and nested-engine tests against this machine's real rootless podman"
          #:covers ("kit/runtime" "racket" "schemas") #:always #f)
-    (cmd test-python-proof-provider "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q tests/test_python_proof_provider.py"
+    (cmd test-python-proof-provider "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q -rA tests/test_python_proof_provider.py"
          #:description "Broker-side Python proof provider unit tests plus pinned real Blood v0.0.30 and bwrap isolation tests on the host engine"
          #:timeout 1800
          #:covers ("kit/runtime" "racket" "schemas") #:always #f
@@ -128,7 +128,7 @@
   ;; The sandbox of the zero-touch workflow: the agent and every check run inside this container, which
   ;; sees only the run's worktree. It carries what this repository's suites need: Racket, uv and git.
   (environment podman #:id sandbox #:base-image "docker.io/library/python:3.12-slim"
-               #:packages ("git" "curl" "ca-certificates" "libatomic1" "racket" "chromium" "fonts-liberation" "fonts-dejavu-core" "ffmpeg" "espeak-ng" "libsndfile1")
+               #:packages ("git" "curl" "ca-certificates" "libatomic1" "racket" "ripgrep" "chromium" "fonts-liberation" "fonts-dejavu-core" "ffmpeg" "espeak-ng" "libsndfile1")
                ;; claude (and the switch's grok and pi) come from the kit: the pinned, sha256-checked agent CLIs
                ;; of tools/al CLI_PINS, so no #:setup line installs them here
                #:setup ("pip install --no-cache-dir uv"
@@ -209,13 +209,15 @@
                     "Tests must not need the network and must not call a real LLM: agent steps in tests use the mock agent or --dry-run."
                     "Tests work in pytest's temporary directory and leave no branch, worktree or container behind; nothing is written into the repository checkout."
                     "No personal paths in committed files: no home directory, user name or machine-specific absolute path."
-                    "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data."))
+                    "Never mention a private repository, a real employer or a real customer; examples use public repositories or synthetic data."
+                    "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."))
   (command plan-bug #:template plan-bug #:model-set base #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard test-integration)
            #:focus ("The regression test goes in the test directory of the area fixed (tests/tools, kit/runtime/tests, kit/dashboard/tests, racket/al/tests) and must fail before the fix."
                     "docs/AL-DSL.llms.txt and schemas/agentic-layer-v1.schema.json are generated from racket/al/private/vocab.rkt: never edit them by hand; a fix that needs the vocabulary or compiler changed is stated for a human instead of made."
                     "Tests must not need the network unless marked `network`, and must not call a real LLM."
-                    "No personal paths and no private repository, employer or customer names in committed files."))
+                    "No personal paths and no private repository, employer or customer names in committed files."
+                    "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."))
   (command plan-feature #:template plan-feature #:model-set heavy #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard test-integration)
            #:focus ("A feature is user-visible as tools/al output, a generated file or a dashboard screen; the plan names which, and the test that shows it."
@@ -223,7 +225,8 @@
                     "The vocabulary (racket/al/private/vocab.rkt) is the single source of the schema and the language reference; both are regenerated, never hand-edited, and a vocabulary change is handed to a human."
                     "kit/runtime and kit/dashboard use the Python standard library only; a script that needs a third-party package declares it in its inline `# /// script` header."
                     "A test that needs podman, nix or a browser carries that marker and skips when the tool is missing; it never downloads one."
-                    "No personal paths and no private repository, employer or customer names in committed files."))
+                    "No personal paths and no private repository, employer or customer names in committed files."
+                    "Kit/runtime/tests/test_python_proof_provider.py is proven only by the declared check `test-python-proof-provider`, never by `test-runtime`; in Proven by write a check name alone in its backtick or the declared command verbatim, never a check name followed by test paths, node ids or flags in the same backtick, and put each test id in its own backtick."))
   (command plan-patch #:template plan-patch #:model-set base #:output path
            #:validation (test-compiler test-runtime test-tools test-dashboard))
   (command resolve-test #:template resolve-test #:model-set base

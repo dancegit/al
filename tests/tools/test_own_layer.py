@@ -107,6 +107,32 @@ def test_own_layer_requires_the_podman_suites_on_the_host() -> None:
     assert "test-podman" in zero_touch["requireChecks"]
 
 
+def test_own_layer_proves_python_proof_provider_tests_only_in_the_host_check() -> None:
+    """`test-python-proof-provider` is the only declared check for its test file: `test-runtime`
+    excludes it, the provider check runs on the host engine with the proof-tools interpreter and
+    logs each test (`-rA`), and the zero-touch gate requires it and forbids its skip."""
+    ir = json.loads(al("compile", LAYER).stdout)
+    commands = {c["name"]: c for c in ir["codebase"]["commands"]}
+    provider = commands["test-python-proof-provider"]
+    assert provider["hostTool"] == "proof-tools"
+    assert "AL_PROOF_REAL_TOOLS=1" in provider["run"]
+    assert " -rA " in provider["run"] and "tests/test_python_proof_provider.py" in provider["run"]
+    assert "--ignore=tests/test_python_proof_provider.py" in commands["test-runtime"]["run"]
+    zte = next(a for a in ir["adws"] if a["name"] == "zte")
+    check = next(s for s in zte["steps"] if s["kind"] == "check" and s.get("cmd") == "test-python-proof-provider")
+    environment = next(e for e in ir["environments"] if e["id"] == check["in"])
+    assert environment["kind"] == "nix-devshell"
+    assert check["forbidSkipReason"] == "proof tools are not configured"
+    zero_touch = next(r for r in ir["reviews"] if r["id"] == "zero-touch")
+    assert "test-python-proof-provider" in zero_touch["requireChecks"]
+
+
+def test_own_dashboard_sandbox_image_installs_ripgrep() -> None:
+    """The zte sandbox image carries `rg` for the agents' searches."""
+    containerfile = (LAYER / "env" / "Containerfile").read_text()
+    assert "ripgrep" in containerfile
+
+
 def test_own_layer_runs_the_dashboard_suite_on_parallel_workers() -> None:
     """Both dashboard checks of al's own layer run the suite on six workers, whole files per worker
     (a file's browser and module fixtures stay on one worker). The proof command keeps its
