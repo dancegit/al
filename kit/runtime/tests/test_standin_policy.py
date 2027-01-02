@@ -217,8 +217,8 @@ class AutomaticPolicy(unittest.TestCase):
 
     def test_approve_pi_fixture_receipts(self):
         expected = [
-            ("ask-human", "b5265c3dba505cdf304c3be4b596e5e43e335b0ac7d16fc58355fb7498240a23"),
-            ("publication", "ac389232451b86d356b4fbc05663eb7530e4708db14cf6c6b2415b4db05ad159"),
+            ("ask-human", "f2e42e0741cce2b9006e24130c6999fd659d9e87194d82bcfd861b903f38d91a"),
+            ("publication", "30e583ff2012dfb85a6734aafff026c1ab7e029db445c96fa82f2a6fbe96c52c"),
         ]
         for n, (gate, audit) in enumerate(expected, 5):
             h = Host().start().admit()
@@ -229,10 +229,10 @@ class AutomaticPolicy(unittest.TestCase):
 
     def test_exact_pi_fixture_and_denials(self):
         expected = [
-            ("eligible", "61a115971decf01415d86eb73fcfba83462d0c26b9875f43420ba106a7090a9b"),
-            ("ci-not-current", "67fcd29d0c2b1cfdab4b5a8f68bcce695419ebd82f637fba2e059785d9dcaa34"),
-            ("invalid-merge-readback", "350ef29160d64f727e5079a732118d4e468c5688bc0e553027834209508b181a"),
-            ("unsafe-or-revoked", "46c5d9f6fef24c6f9a479dae07770ad39996112c105d52860ddfc22430c51944"),
+            ("eligible", "8faa4a38c95f0acb7a2fca44eab0ee7d2c911ec72325b005309f7c51a137fa71"),
+            ("ci-not-current", "5b80628df8f19504a368069616fd0651702370598a79da8e4044825fa55888ee"),
+            ("invalid-merge-readback", "7c3974bd92be47d546f34c1306c6dd5a32532cdfbf7c66ff3daedc5e195f6eb5"),
+            ("unsafe-or-revoked", "650a1286e74cb065ce95c59f3f348f097c150853204a9be388c95423c50a2284"),
         ]
         for n, (reason, audit) in enumerate(expected, 1):
             h = Host().start().admit()
@@ -591,6 +591,37 @@ class AutomaticPolicy(unittest.TestCase):
             h, r, f, c, rows = prepare(("ask-human",))
             f["gateResolutions"] = bad
             self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c))
+        for which in ((), ("ask-human",), ("publication",)):
+            h, r, f, c, rows = prepare(("ask-human", "publication"))
+            f["gateResolutions"] = [rows[g] for g in which]
+            self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "missing-evidence")
+        h, r, f, c, rows = prepare(("ask-human",))
+        f["gateResolutions"] = [dict(rows["ask-human"], expiresAt=NOW+21)]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "stale-evidence")
+        h, r, f, c, rows = prepare(("ask-human",))
+        f["gateResolutions"] = [dict(rows["ask-human"], observedAt=NOW-1)]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "stale-evidence")
+        for mutated in (dict(rows["ask-human"], observedAt=True),
+                        dict(rows["ask-human"], expiresAt=float(NOW+20))):
+            h, r, f, c, rows = prepare(("ask-human",))
+            f["gateResolutions"] = [mutated]
+            self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c))
+        h, r, f, c, rows = prepare(("ask-human",))
+        for field, val in (("revision", True), ("policyRevision", 2.0)):
+            bad = with_hash(rows["ask-human"], changed(rows["ask-human"]["receipt"], **{field: val}))
+            f["gateResolutions"] = [bad]
+            self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c))
+        # Conflicting reuse of the approval requestId poisons that lineage.
+        h = Host().start().admit()
+        ar, af, ac = h.packet("approve", "ask-human")
+        ar["requestId"] = "approve-conflict-01"
+        rec = h.send(ar, af, ac)
+        self.assertEqual(rec["status"], "would_allow")
+        conflict = dict(ar, evidenceDigest="1"*64)
+        self.assert_blocked(h.send(conflict, af, ac), "request-conflict")
+        r, f, c = h.packet("merge")
+        f["gateResolutions"] = [row(dict(ar), "ask-human", receipt=rec)]
+        self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "request-conflict")
         h, r, f, c, rows = prepare(("ask-human",))
         f["gateResolutions"] = [dict(rows["ask-human"], who=OPERATOR)]
         self.assert_blocked(h.send(dict(r, evidenceDigest=sha(f)), f, c), "missing-evidence")

@@ -864,7 +864,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "f8204175824bf9920caad01d805cdfd1ab9876d6ee37d4ff73f9dce730d5da98",
       "status": "would_allow",
       "reason": "eligible",
-      "auditId": "61a115971decf01415d86eb73fcfba83462d0c26b9875f43420ba106a7090a9b",
+      "auditId": "8faa4a38c95f0acb7a2fca44eab0ee7d2c911ec72325b005309f7c51a137fa71",
       "executed": false
     },
     {
@@ -885,7 +885,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "416125ec70efa619fefa24a545953b065b976fa7cba6fc6e409ed00565d5fa5b",
       "status": "blocked",
       "reason": "ci-not-current",
-      "auditId": "67fcd29d0c2b1cfdab4b5a8f68bcce695419ebd82f637fba2e059785d9dcaa34",
+      "auditId": "5b80628df8f19504a368069616fd0651702370598a79da8e4044825fa55888ee",
       "executed": false
     },
     {
@@ -906,7 +906,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "f8204175824bf9920caad01d805cdfd1ab9876d6ee37d4ff73f9dce730d5da98",
       "status": "blocked",
       "reason": "invalid-merge-readback",
-      "auditId": "350ef29160d64f727e5079a732118d4e468c5688bc0e553027834209508b181a",
+      "auditId": "7c3974bd92be47d546f34c1306c6dd5a32532cdfbf7c66ff3daedc5e195f6eb5",
       "executed": false
     },
     {
@@ -927,7 +927,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "3dac32605f70a848b5a8a311cfff1fb2dd389db378920e47edff9dfe88cf15aa",
       "status": "blocked",
       "reason": "unsafe-or-revoked",
-      "auditId": "46c5d9f6fef24c6f9a479dae07770ad39996112c105d52860ddfc22430c51944",
+      "auditId": "650a1286e74cb065ce95c59f3f348f097c150853204a9be388c95423c50a2284",
       "executed": false
     },
     {
@@ -948,7 +948,7 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "c1ba4e04a8fadf278549f4871d211f8c5c95bdfd167966ac5a9f05efb8bc4037",
       "status": "would_allow",
       "reason": "eligible",
-      "auditId": "b5265c3dba505cdf304c3be4b596e5e43e335b0ac7d16fc58355fb7498240a23",
+      "auditId": "f2e42e0741cce2b9006e24130c6999fd659d9e87194d82bcfd861b903f38d91a",
       "executed": false
     },
     {
@@ -969,14 +969,14 @@ test("575/680: automatic zte v3 cross-port receipts for merge and attributed gat
       "evidenceDigest": "22625c62a6d5f41495dded7228c4d94303a2f89b8b6bed8a4cc556d3117ee89a",
       "status": "would_allow",
       "reason": "eligible",
-      "auditId": "ac389232451b86d356b4fbc05663eb7530e4708db14cf6c6b2415b4db05ad159",
+      "auditId": "30e583ff2012dfb85a6734aafff026c1ab7e029db445c96fa82f2a6fbe96c52c",
       "executed": false
     }
   ]
 }`;
 	assert.equal(
 		createHash("sha256").update(raw).digest("hex"),
-		"d45956c369fb08dc1fbeab0aa568b1a696d5343a4cba038ae894f41b5009e633",
+		"cad87b18c285721aa60ae61d2ce78a8b06ab0803e662f882751551f93fd1deef",
 	);
 	const { policy, receipts } = JSON.parse(raw);
 	assert.deepEqual(

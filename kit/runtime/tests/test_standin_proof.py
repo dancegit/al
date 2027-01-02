@@ -1,4 +1,4 @@
-"""Synthetic tests for strict broker proof receipt verification; no real proof."""
+"""Synthetic tests for strict Blood broker receipt verification; no real proof."""
 import copy
 import json
 import unittest
@@ -8,208 +8,294 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from adw_modules import standin_proof as proof
 
-BLOOD_NAMES = [
-    "backtesting.bluebelt_range_guard.guard conditions and errors",
-    "backtesting.bluebelt_range_guard.guard kernel profile",
-    "backtesting.bluebelt_range_guard.guard mirrored episodes",
-    "backtesting.bluebelt_range_guard.guard continuity and missing bars",
-    "backtesting.bluebelt_range_guard.guard payload and evaluation",
-    "backtesting.bluebelt_range_guard.guard prefix invariance",
-]
+VERSION = "0.0.30"
+BINARY = "40aa10632fa7fbcbbbd40fef9c830db6f9e4e7b67546ec5d76a7f82db5a077d4"
 
 
-def request(kind="blood-test", artifacts=None):
-    env = {"BLOOD_NO_VERDICT_CACHE": "1", "PATH": "/approved/bin"} if kind == "blood-test" else {
-        "PYTHONDONTWRITEBYTECODE": "1", "PATH": "/approved/bin"
-    }
+def request():
     return {
         "schema": proof.REQUEST_SCHEMA,
-        "kind": kind,
-        "run_id": "run-proof-01",
+        "runId": "run-proof-01",
         "attempt": 1,
-        "base": "a" * 40,
-        "head": "b" * 40,
+        "head": "a" * 40,
         "tree": "c" * 40,
-        "command_definition_digest": "d" * 64,
-        "argv": ["blood", "test"] if kind == "blood-test" else ["python3", "-m", "pytest", "-q", "-pno:cacheprovider", "-n", "2"],
-        "env": env,
-        "required_results": BLOOD_NAMES[:2] if kind == "blood-test" else ["test_read_boundary", "test_scheduler_parity"],
-        "artifacts": artifacts if artifacts is not None else [],
-        "authority_scope": "al-proof",
-        "ordinal": 7,
+        "scopeDigest": "d" * 64,
+        "declaredCommand": "blood-test",
+        "requiredTests": ["pkg.mod.test alpha", "pkg.mod.test beta"],
     }
 
 
-def payload(req):
-    names = req["required_results"]
-    results = [dict(name=n, path="tests/synthetic.py", cases=3 if req["kind"] == "blood-test" else 1,
-                    ran=3 if req["kind"] == "blood-test" else 1, picked=3 if req["kind"] == "blood-test" else 1,
-                    executed=3 if req["kind"] == "blood-test" else 1, passed=3 if req["kind"] == "blood-test" else 1,
-                    cached=0, failed=0, skipped=0, refused=0, omitted=0) for n in names]
-    arts = [dict(name=a["name"], sha256=a["sha256"], bytes=12) for a in req["artifacts"]]
+def payload(req, raw_stdout=b'{"ok":true}\n', raw_stderr=b""):
+    command = {
+        "declared": "blood-test",
+        "runner": "blood",
+        "executable": "/opt/al-shadow/bin/blood-0.0.30",
+        "args": ["--json", "test", "--offline"],
+        "cwd": "/var/lib/al-shadow/proof-work/tree/blood",
+        "packageSubdir": "blood",
+        "env": {"BLOOD_NO_VERDICT_CACHE": "1", "BLOOD_OFFLINE": "1",
+                "BLOOD_PKG_CACHE": "preprovisioned-private-copy"},
+        "bloodVersion": VERSION,
+        "timeoutSeconds": 120,
+    }
+    cases = [{"id": name, "status": "passed"} for name in req["requiredTests"]]
+    results = [{"id": name, "status": "passed", "path": "src/main.blood", "cases": 2,
+                "ran": 2, "stop": "Complete", "engine": "native", "seed": None,
+                "cached": False, "refused": False} for name in req["requiredTests"]]
     return {
         "schema": proof.RECEIPT_SCHEMA,
-        "kind": req["kind"],
-        "run_id": req["run_id"],
-        "attempt": req["attempt"],
-        "base": req["base"],
-        "head": req["head"],
-        "tree": req["tree"],
         "origin": "broker",
-        "ordinal": req["ordinal"],
-        "authority_scope": req["authority_scope"],
-        "command_definition_digest": req["command_definition_digest"],
-        "argv": req["argv"],
-        "env": req["env"],
-        "required_results": req["required_results"],
+        "verified": True,
+        "broker": {"id": "al-proof", "provider": "blood-proof-provider/1"},
+        "runId": req["runId"],
+        "attempt": req["attempt"],
+        "ordinal": 3,
+        "requestDigest": proof.request_digest(req),
+        "scopeDigest": req["scopeDigest"],
+        "definitionDigest": proof._sha(proof.canonical_bytes(command)),
+        "declaredCommand": "blood-test",
+        "command": command,
+        "toolchain": {"version": VERSION, "binaryPath": command["executable"],
+                      "binaryBytes": 50794528, "binarySha256": BINARY,
+                      "binarySha256After": BINARY, "archiveSha256": "6" * 64},
+        "repository": {"worktree": "/var/lib/al-shadow/proof-work/tree", "packageSubdir": "blood",
+                       "headBefore": req["head"], "treeBefore": req["tree"],
+                       "headAfter": req["head"], "treeAfter": req["tree"],
+                       "statusBefore": "", "statusAfter": "", "unchanged": True},
+        "invocation": {"argv": [command["executable"], "--db", "/tmp/al-proof/db", "--json",
+                                "test", "--offline"],
+                       "cwd": command["cwd"],
+                       "environment": {"BLOOD_NO_VERDICT_CACHE": "1", "BLOOD_OFFLINE": "1",
+                                       "BLOOD_PKG_CACHE": "/tmp/al-proof/pkgcache",
+                                       "TMPDIR": "/tmp/al-proof", "HOME": "/nonexistent",
+                                       "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8",
+                                       "PATH": "/usr/bin:/bin"},
+                       "startedAt": "2027-01-02T09:32:58Z",
+                       "endedAt": "2027-01-02T09:32:59Z", "durationMs": 420,
+                       "exit": 0, "pid": 1234, "processGroup": 1234},
+        "rawExit": 0,
+        "raw": {"stdoutPath": "/var/lib/al-shadow/proof-work/raw.json",
+                "stdoutBytes": len(raw_stdout), "stdoutSha256": proof._sha(raw_stdout),
+                "stderrPath": "/var/lib/al-shadow/proof-work/stderr.txt",
+                "stderrBytes": len(raw_stderr), "stderrSha256": proof._sha(raw_stderr)},
+        "requiredTests": req["requiredTests"],
+        "cases": cases,
         "results": results,
-        "artifacts": arts,
-        "started_at": 1700000000,
-        "ended_at": 1700000010,
-        "verified_executor": "al-broker-proof",
-        "blood_version": "0.0.30" if req["kind"] == "blood-test" else "",
-        "blood_binary_digest": "e" * 64 if req["kind"] == "blood-test" else "",
-        "raw_output_digest": "f" * 64,
-        "raw_output_bytes": 1234,
-        "raw_exit": 0,
-        "drain_verified": True,
-        "zero_mutation": True,
+        "counts": {"picked": 2, "executed": 2, "passed": 2, "cached": 0, "failed": 0,
+                   "skipped": 0, "refused": 0, "omitted": 0, "listed": 0, "choices": 2},
+        "validation": {key: True for key in proof._VALIDATION_TRUE},
+        "terminal": {"runner": "blood-" + VERSION, "exit": 0, "complete": True, "cases": cases},
+        "drain": {"method": "process-group", "timedOut": False, "survivorsFound": False,
+                  "termSent": False, "killSent": False, "groupGone": True},
     }
 
 
-def seal(body, key):
-    message = proof.canonical(body).encode()
-    signature = key.sign(message).hex()
-    return proof.canonical({"payload": body, "signature": signature}).encode()
+def seal(body, key, *, newline=True):
+    payload_bytes = proof.canonical_bytes(body)
+    spki = key.public_key().public_bytes(serialization.Encoding.DER,
+                                         serialization.PublicFormat.SubjectPublicKeyInfo)
+    import hashlib
+    receipt = dict(body)
+    receipt["signature"] = {
+        "alg": "ed25519", "keyId": "sha256:" + hashlib.sha256(spki).hexdigest(),
+        "payloadSha256": proof._sha(payload_bytes),
+        "value": key.sign(payload_bytes).hex(),
+    }
+    return proof.canonical_bytes(receipt) + (b"\n" if newline else b"")
 
 
-class ProofReceiptTests(unittest.TestCase):
+class BloodReceiptTests(unittest.TestCase):
     def setUp(self):
         self.key = Ed25519PrivateKey.generate()
-        self.pub = self.key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        self.pub = self.key.public_key().public_bytes(serialization.Encoding.Raw,
+                                                      serialization.PublicFormat.Raw)
 
-    def send(self, req=None, body=None, key=None):
+    def verify(self, req=None, body=None, key=None, pub=None, **kw):
         req = req or request()
-        return proof.verify_receipt(req, seal(body or payload(req), key or self.key), self.pub)
+        raw = seal(body if body is not None else payload(req), key or self.key)
+        kw.setdefault("expected_blood_version", VERSION)
+        kw.setdefault("expected_blood_binary_sha256", BINARY)
+        return proof.verify_blood_receipt(req, raw, pub or self.pub, **kw), raw
 
-    def test_valid_blood_receipt_verifies_and_record_binds_bytes(self):
+    def test_valid_blood_receipt_maps_terminal_record(self):
+        req = request()
+        raw = seal(payload(req), self.key, newline=False)
+        got = proof.verify_blood_receipt(req, raw, self.pub, expected_blood_version=VERSION,
+                                         expected_blood_binary_sha256=BINARY)
+        self.assertEqual(got["terminal"]["runner"], "blood-0.0.30")
+        self.assertEqual(got["counts"]["passed"], 2)
+        rec = proof.check_record(req, raw, self.pub, expected_blood_version=VERSION,
+                                 expected_blood_binary_sha256=BINARY)
+        self.assertEqual(rec["schema"], proof.CHECK_RECORD_SCHEMA)
+        self.assertEqual(rec["terminal"], got["terminal"])
+        self.assertEqual(rec["cases"], got["cases"])
+        self.assertEqual(rec["receiptSha256"], proof._sha(raw))
+
+    def test_accepts_raw_and_der_and_pem_pinned_keys(self):
         req = request()
         raw = seal(payload(req), self.key)
-        got = proof.verify_receipt(req, raw, self.pub)
-        self.assertEqual(got["run_id"], req["run_id"])
-        self.assertEqual(got["results"][0]["passed"], 3)
-        record = proof.check_record(req, raw, self.pub)
-        self.assertEqual(record["schema"], proof.CHECK_RECORD_SCHEMA)
-        self.assertEqual(record["receipt_sha256"], proof._sha256(raw))
-        self.assertEqual(record["raw_exit"], 0)
+        pub = self.key.public_key()
+        der = pub.public_bytes(serialization.Encoding.DER,
+                               serialization.PublicFormat.SubjectPublicKeyInfo)
+        pem = pub.public_bytes(serialization.Encoding.PEM,
+                               serialization.PublicFormat.SubjectPublicKeyInfo)
+        for key in (self.pub, der, pem):
+            proof.verify_blood_receipt(req, raw, key, expected_blood_version=VERSION,
+                                       expected_blood_binary_sha256=BINARY)
+        self.assertEqual(proof.public_key_id(self.pub), proof.public_key_id(pem))
 
-    def test_valid_pytest_receipt_with_report_artifacts(self):
-        arts = [{"name": "finder-brief.json", "sha256": "1" * 64},
-                {"name": "finder-brief.txt", "sha256": "2" * 64}]
-        req = request("pytest", arts)
-        got = self.send(req)
-        self.assertEqual([a["name"] for a in got["artifacts"]], ["finder-brief.json", "finder-brief.txt"])
-
-    def test_request_and_key_binding_fail_closed(self):
+    def test_signature_tamper_wrong_key_and_noncanonical_deny(self):
         req = request()
         body = payload(req)
         raw = seal(body, self.key)
         other = Ed25519PrivateKey.generate()
-        other_pub = other.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        other_pub = other.public_key().public_bytes(serialization.Encoding.Raw,
+                                                    serialization.PublicFormat.Raw)
         with self.assertRaises(proof.ProofRejected):
-            proof.verify_receipt(req, raw, other_pub)
-        with self.assertRaises(proof.ProofRejected):
-            proof.verify_receipt(req, raw, b"short")
-        for k, v in (("run_id", "run-proof-02"), ("attempt", 2), ("base", "d" * 40),
-                     ("head", "d" * 40), ("tree", "d" * 40), ("ordinal", 8),
-                     ("argv", ["blood", "test", "-k", "x"]), ("env", {"PATH": "/approved/bin"}),
-                     ("required_results", BLOOD_NAMES[:1]),
-                     ("command_definition_digest", "9" * 64), ("authority_scope", "other")):
-            changed = copy.deepcopy(req)
-            changed[k] = v
+            self.verify(req, body, pub=other_pub)
+        for bad in (raw + b" ", raw.replace(b'"rawExit":0', b'"rawExit":1'),
+                    raw[:-2] + b" \n", b"{"):
+            with self.assertRaises(proof.ProofRejected):
+                proof.verify_blood_receipt(req, bad, self.pub, expected_blood_version=VERSION,
+                                           expected_blood_binary_sha256=BINARY)
+        tampered = copy.deepcopy(body)
+        tampered["rawExit"] = 0
+        # Re-sealing a tampered field proves the trusted bindings themselves reject.
+        for field, value in (("origin", "agent"), ("verified", False), ("rawExit", 1),
+                             ("declaredCommand", "other"), ("schema", "wrong")):
+            x = copy.deepcopy(body); x[field] = value
+            with self.assertRaises(proof.ProofRejected):
+                self.verify(req, x)
+
+    def test_request_binding_exact_and_exact_int_types(self):
+        req = request()
+        for k, v in (("runId", "run-proof-02"), ("attempt", 2), ("head", "b" * 40),
+                     ("tree", "e" * 40), ("scopeDigest", "e" * 64),
+                     ("requiredTests", ["pkg.mod.test alpha"])):
+            changed = copy.deepcopy(req); changed[k] = v
             with self.assertRaises(proof.ProofRejected, msg=k):
-                proof.verify_receipt(changed, raw, self.pub)
-
-    def test_blood_requires_cache_bypass_and_exact_identity(self):
-        req = request()
-        bad = copy.deepcopy(req)
-        bad["env"].pop("BLOOD_NO_VERDICT_CACHE")
+                proof.verify_blood_receipt(changed, seal(payload(req), self.key), self.pub,
+                                           expected_blood_version=VERSION,
+                                           expected_blood_binary_sha256=BINARY)
+        body = payload(req); body["requestDigest"] = "0" * 64
         with self.assertRaises(proof.ProofRejected):
-            proof.verify_receipt(bad, seal(payload(req), self.key), self.pub)
-        body = payload(req)
-        body["blood_binary_digest"] = ""
-        with self.assertRaises(proof.ProofRejected):
-            self.send(req, body)
-        body = payload(req)
-        body["blood_version"] = ""
-        with self.assertRaises(proof.ProofRejected):
-            self.send(req, body)
-
-    def test_results_require_exact_complete_defaults_no_cache_or_failures(self):
-        req = request()
-        mutations = [
-            lambda r: r.pop("name"), lambda r: r.update(cached=1), lambda r: r.update(failed=1),
-            lambda r: r.update(skipped=1), lambda r: r.update(refused=1), lambda r: r.update(omitted=1),
-            lambda r: r.update(cases=0, ran=0, picked=0, executed=0, passed=0),
-            lambda r: r.update(cases=4), lambda r: r.update(ran=2), lambda r: r.update(picked=2),
-            lambda r: r.update(executed=2), lambda r: r.update(passed=2),
-            lambda r: r.update(name="renamed"), lambda r: r.update(path=""),
-            lambda r: r.update(extra=True),
-        ]
-        for mutate in mutations:
-            body = payload(req)
-            mutate(body["results"][0])
+            self.verify(req, body)
+        for bad_req in (dict(req, attempt=True), dict(req, attempt=1.0),
+                        dict(req, extra=1), {k: v for k, v in req.items() if k != "tree"}):
             with self.assertRaises(proof.ProofRejected):
-                self.send(req, body)
-        for bad_results in (payload(req)["results"] * 2, [payload(req)["results"][0]]):
-            body = payload(req)
-            body["results"] = bad_results
-            with self.assertRaises(proof.ProofRejected):
-                self.send(req, body)
-
-    def test_raw_exit_drain_mutation_time_and_origin_deny(self):
-        req = request()
-        for field, value in (("raw_exit", 1), ("raw_exit", False), ("drain_verified", False),
-                             ("zero_mutation", False), ("origin", "agent"), ("verified_executor", ""),
-                             ("ended_at", 1699999999), ("raw_output_digest", "bad"),
-                             ("raw_output_bytes", 0), ("schema", "wrong")):
-            body = payload(req)
-            body[field] = value
+                proof.verify_blood_receipt(bad_req, seal(payload(req), self.key), self.pub,
+                                           expected_blood_version=VERSION,
+                                           expected_blood_binary_sha256=BINARY)
+        for field, value in (("attempt", True), ("attempt", 1.0), ("ordinal", True),
+                             ("ordinal", 3.0), ("rawExit", False)):
+            body = payload(req); body[field] = value
             with self.assertRaises(proof.ProofRejected, msg=field):
-                self.send(req, body)
+                self.verify(req, body)
 
-    def test_artifacts_must_exact_match_request_and_digest(self):
-        arts = [{"name": "finder-brief.json", "sha256": "1" * 64},
-                {"name": "finder-brief.txt", "sha256": "2" * 64}]
-        req = request("pytest", arts)
-        for changes in (lambda x: x.pop(), lambda x: x[0].update(sha256="3" * 64),
-                        lambda x: x[0].update(bytes=0), lambda x: x.reverse(),
-                        lambda x: x.append(dict(name="extra", sha256="4" * 64, bytes=1))):
-            body = payload(req)
-            changes(body["artifacts"])
-            with self.assertRaises(proof.ProofRejected):
-                self.send(req, body)
-
-    def test_envelope_canonical_signature_and_duplicate_keys_deny(self):
+    def test_toolchain_command_and_repository_bindings(self):
         req = request()
-        body = payload(req)
-        raw = seal(body, self.key)
-        for bad in (raw + b"\n", b'{"payload":' + proof.canonical(body).encode() + b',"payload":{},"signature":"' + b"0" * 128 + b'"}',
-                    b"[]", b"{", raw.replace(b'"signature":"', b'"signature":"0'),
-                    proof.canonical({"payload": body, "signature": "0" * 128}).encode()):
+        def reject(edit):
+            body = payload(req); edit(body)
             with self.assertRaises(proof.ProofRejected):
-                proof.verify_receipt(req, bad, self.pub)
+                self.verify(req, body)
+        reject(lambda b: b["toolchain"].update(version="0.0.31"))
+        reject(lambda b: b["toolchain"].update(binarySha256="1" * 64))
+        reject(lambda b: b["toolchain"].update(binarySha256After="1" * 64))
+        reject(lambda b: b["toolchain"].update(binaryPath="/tmp/blood"))
+        reject(lambda b: b["toolchain"].update(archiveSha256="bad"))
+        reject(lambda b: b["command"]["env"].pop("BLOOD_NO_VERDICT_CACHE"))
+        reject(lambda b: b["command"]["env"].update(BLOOD_NO_VERDICT_CACHE="0"))
+        reject(lambda b: b["command"].update(args=["--json", "test"]))
+        reject(lambda b: b["command"].update(timeoutSeconds=True))
+        reject(lambda b: b["command"].update(declared="pytest"))
+        reject(lambda b: b.update(definitionDigest="0" * 64))
+        reject(lambda b: b["repository"].update(statusBefore=" M file"))
+        reject(lambda b: b["repository"].update(treeAfter="d" * 40))
+        reject(lambda b: b["repository"].update(headBefore="d" * 40))
+        reject(lambda b: b["repository"].update(unchanged=False))
+        reject(lambda b: b["repository"].update(packageSubdir="../blood"))
+        reject(lambda b: b["invocation"].update(argv=["/opt/al-shadow/bin/blood-0.0.30",
+                                                       "--json", "test", "--offline"]))
+        reject(lambda b: b["invocation"].update(processGroup=4321))
+        reject(lambda b: b["invocation"].update(exit=1))
+        reject(lambda b: b["invocation"]["environment"].update(BLOOD_NO_VERDICT_CACHE="0"))
+        reject(lambda b: b["invocation"].update(startedAt=""))
+        reject(lambda b: b["raw"].update(stdoutBytes=0))
+        reject(lambda b: b["raw"].update(stdoutSha256="short"))
 
-    def test_pytest_rejects_blood_fields_and_empty_required(self):
-        req = request("pytest")
-        body = payload(req)
-        body["blood_version"] = "0.0.30"
+    def test_terminal_results_require_exact_selection_and_all_executed(self):
+        req = request()
+        def reject(edit):
+            body = payload(req); edit(body)
+            with self.assertRaises(proof.ProofRejected):
+                self.verify(req, body)
+        # Extra or missing selected tests are not admissible.
+        reject(lambda b: b["cases"].append({"id": "pkg.mod.test extra", "status": "passed"}))
+        reject(lambda b: b["cases"].pop())
+        reject(lambda b: b["cases"][0].update(status="failed"))
+        reject(lambda b: b["cases"][1].update(id=b["cases"][0]["id"]))
+        # Partial execution inside a selected test is denied.
+        reject(lambda b: b["results"][0].update(cases=3, ran=1))
+        reject(lambda b: b["results"][0].update(cases=3, ran=3, status="failed"))
+        reject(lambda b: b["results"][0].update(stop="Incomplete"))
+        reject(lambda b: b["results"][0].update(cached=True))
+        reject(lambda b: b["results"][0].update(refused=True))
+        reject(lambda b: b["results"][0].update(seed=True))
+        reject(lambda b: b["counts"].update(picked=1, executed=1, passed=1))
+        reject(lambda b: b["counts"].update(picked=3, executed=3, passed=3))
+        reject(lambda b: b["counts"].update(cached=1))
+        reject(lambda b: b["counts"].update(failed=1))
+        reject(lambda b: b["counts"].update(skipped=1))
+        reject(lambda b: b["counts"].update(refused=1))
+        reject(lambda b: b["counts"].update(omitted=1))
+        reject(lambda b: b["counts"].update(picked=True))
+        reject(lambda b: b["counts"].update(picked=2.0))
+        reject(lambda b: b["terminal"].update(exit=1))
+        reject(lambda b: b["terminal"].update(complete=False))
+        reject(lambda b: b["terminal"].update(runner="blood-0.0.31"))
+        reject(lambda b: b["terminal"].update(cases=[]))
+
+    def test_validation_drain_and_raw_file_hashes(self):
+        req = request()
+        raw_stdout = b'{"ok":true}\n'
+        raw_stderr = b""
+        def reject(edit):
+            body = payload(req, raw_stdout, raw_stderr); edit(body)
+            with self.assertRaises(proof.ProofRejected):
+                self.verify(req, body)
+        reject(lambda b: b["validation"].update(ok=False))
+        reject(lambda b: b["validation"].pop("noSurvivors"))
+        reject(lambda b: b["validation"].update(extra=True))
+        reject(lambda b: b["drain"].update(groupGone=False))
+        reject(lambda b: b["drain"].update(timedOut=True))
+        reject(lambda b: b["drain"].update(survivorsFound=True))
+        reject(lambda b: b["drain"].update(method="none"))
+        reject(lambda b: b["rawExit"] == 0 and b.update(rawExit=1))
+        reject(lambda b: b["origin"] == "broker" and b.update(origin="agent"))
+        reject(lambda b: b["broker"].update(provider="other"))
+        reject(lambda b: b["broker"].update(id=""))
         with self.assertRaises(proof.ProofRejected):
-            self.send(req, body)
-        bad = copy.deepcopy(req)
-        bad["required_results"] = []
+            self.verify(req, payload(req), raw_stdout=b"different")
         with self.assertRaises(proof.ProofRejected):
-            proof.validate_request(bad)
+            self.verify(req, payload(req), raw_stderr=b"x")
+        self.verify(req, payload(req), raw_stdout=raw_stdout, raw_stderr=raw_stderr)
+        with self.assertRaises(proof.ProofRejected):
+            proof.verify_blood_receipt(req, seal(payload(req), self.key), self.pub,
+                                       expected_blood_version=VERSION,
+                                       expected_blood_binary_sha256="0" * 64)
+
+    def test_duplicate_keys_and_bad_pins_reject(self):
+        req = request()
+        raw = seal(payload(req), self.key)
+        dup = raw.replace(b'"origin":"broker"', b'"origin":"broker","origin":"broker"')
+        with self.assertRaises(proof.ProofRejected):
+            proof.verify_blood_receipt(req, dup, self.pub, expected_blood_version=VERSION,
+                                       expected_blood_binary_sha256=BINARY)
+        for version, binary in (("", BINARY), (VERSION, "bad"), (VERSION, "0" * 64)):
+            with self.assertRaises(proof.ProofRejected):
+                proof.verify_blood_receipt(req, raw, self.pub,
+                                           expected_blood_version=version,
+                                           expected_blood_binary_sha256=binary)
 
 
 if __name__ == "__main__":

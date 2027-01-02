@@ -452,27 +452,58 @@ def _gate_resolutions(r: dict, facts: dict, watcher: str, now: int) -> str:
 
 
 def _lineage_recorded(r: dict, facts: dict, watcher: str, audit: list[str],
-                      journal: dict[str, tuple[str, str]]) -> str:
-    """Independently require rows to match this guard's recorded approve audit/journal."""
+                      journal: dict[str, tuple[str, str]], conflicted: set[str]) -> str:
+    """Independently require exact applicable approve rows from recorded audit/journal.
+
+    Applicable approvals are all recorded would_allow approve events matching
+    this exact merge target (including policy revision). Rows must equal that
+    complete set: empty is allowed only when no applicable approval exists;
+    partial, omitted, extra, stale-refreshed or conflicted approvals reject.
+    """
     events: dict[str, dict] = {}
+    applicable: dict[str, tuple[str, dict]] = {}
     for line in audit:
         try:
             event = json.loads(line)
-            events[_hash(line)] = event
+            event_hash = _hash(line)
         except (ValueError, TypeError):
             return "unsupported-disposition"
+        events[event_hash] = event
+        details = event.get("details")
+        if (event.get("operation") != "request" or event.get("actor") != watcher
+                or event.get("attribution") != "automated-standin"
+                or event.get("reason") != "eligible"
+                or event.get("scope") != {k: r[k] for k in ("dashboard", "layer", "workflow")}
+                or type(details) is not dict or details.get("status") != "would_allow"):
+            continue
+        request = details.get("request")
+        if (not _request(request) or request.get("action") != "approve"
+                or request.get("gate") not in _GATES):
+            continue
+        if any(request[k] != r[k] for k in _APPROVAL_COMMON):
+            continue
+        expiry = details.get("expiresAt")
+        if not _positive(expiry) or not _positive(details.get("observedAt")):
+            return "unsupported-disposition"
+        gate = request["gate"]
+        if gate in applicable:
+            return "unsupported-disposition"
+        expected = dict(request, status="would_allow", reason="eligible",
+                        auditId=event_hash, executed=False)
+        applicable[gate] = (event_hash, expected)
+
+    seen_gates: set[str] = set()
     for row in facts["gateResolutions"]:
         receipt = row["receipt"]
-        event = events.get(receipt["auditId"])
+        event_hash = receipt["auditId"]
+        event = events.get(event_hash)
         if (not event or event.get("operation") != "request"
                 or event.get("actor") != watcher or event.get("attribution") != "automated-standin"
                 or event.get("reason") != "eligible"
                 or event.get("scope") != {k: r[k] for k in ("dashboard", "layer", "workflow")}):
             return "unsupported-disposition"
         details = event.get("details")
-        if (type(details) is not dict or details.get("status") != "would_allow"
-                or not _positive(details.get("observedAt"))
-                or details["observedAt"] > row["observedAt"]):
+        if type(details) is not dict or details.get("status") != "would_allow":
             return "unsupported-disposition"
         request = details.get("request")
         if (not _request(request) or request.get("action") != "approve"
@@ -482,9 +513,24 @@ def _lineage_recorded(r: dict, facts: dict, watcher: str, audit: list[str],
                 or _wire(dict(request, status="would_allow", reason="eligible",
                               auditId=receipt["auditId"], executed=False)) != _wire(receipt)):
             return "unsupported-disposition"
+        if request["requestId"] in conflicted:
+            return "request-conflict"
         entry = journal.get(request["requestId"])
         if (not entry or entry[0] != _hash(_wire(request)) or entry[1] != _wire(receipt)):
             return "unsupported-disposition"
+        approval_expiry = details.get("expiresAt")
+        approval_observed = details.get("observedAt")
+        if (not _positive(approval_expiry) or not _positive(approval_observed)
+                or approval_observed > row["observedAt"]
+                or row["expiresAt"] > approval_expiry):
+            return "stale-evidence"
+        if row["gate"] in seen_gates:
+            return "already-considered"
+        seen_gates.add(row["gate"])
+        if row["gate"] not in applicable:
+            return "unsupported-disposition"
+    if seen_gates != set(applicable):
+        return "missing-evidence"
     return ""
 
 def _evidence(r: dict, facts: Any, now: int, repo: str, branch: str, watcher: str,
@@ -880,7 +926,8 @@ class DryRunGuard:
                 try:
                     reason = _evidence(r, snapshot, now, self._repo, self._branch, principal, self._limits)
                     if not reason and r["action"] == "merge":
-                        reason = _lineage_recorded(r, snapshot, principal, self._audit, self._journal)
+                        reason = _lineage_recorded(r, snapshot, principal, self._audit,
+                                                   self._journal, self._conflicted)
                     if not reason:
                         reason = self._admission_check(r, snapshot)
                     if not reason and r["action"] == "merge":
@@ -899,8 +946,10 @@ class DryRunGuard:
                 reason = "already-considered"
             status = "blocked" if reason else "would_allow"
             reason = reason or "eligible"
-            audit_id = self._record(principal, "request", reason, request=r, status=status,
-                                    observedAt=now if _positive(now) else None)
+            audit_id = self._record(
+                principal, "request", reason, request=r, status=status,
+                observedAt=now if _positive(now) else None,
+                expiresAt=snapshot.get("expiresAt") if type(snapshot) is dict else None)
             receipt = dict(r, status=status, reason=reason, auditId=audit_id, executed=False)
             # Replace a positive slot with a terminal denial on drift. A different
             # body cannot overwrite the original binding or resurrect its result.
