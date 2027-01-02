@@ -3,7 +3,7 @@
 | Tier | Where | Run | Needs |
 |---|---|---|---|
 | Compiler | `racket/al/tests` | `raco test racket/al/tests` | racket |
-| Runtime units | `kit/runtime/tests` | `(cd kit/runtime && uv run --with pytest pytest -q)` | uv |
+| Runtime units | `kit/runtime/tests` | `(cd kit/runtime && uv run --with pytest --with cryptography==41.0.7 pytest -q)` | uv |
 | Integration | `tests/integration` | see below | racket, uv, git; podman / nix / network per marker |
 | Public readiness | `tests/tools/test_publish_ready.py` | `uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_publish_ready.py -q` | uv, git: the licence, the CI workflow, no tracked video and the media manifest, the tree size, the wording of `docs/DESIGN.md`, the flask sentence against its saved log, the README's box and Numbers section, the quick-start script, fake credentials and the allow-list, the spelling PITER |
 | `al kpis` | `tests/tools/test_al_kpis.py` | `uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_al_kpis.py -q` | racket, uv, git: the numbers of `al kpis` on fixture run records, and that `docs/KPIS.md` is the marked sample or real numbers |

@@ -14,7 +14,7 @@
     (cmd test-compiler "PLTCOLLECTS=\"$PWD/racket:\" raco test racket/al/tests/compiler-test.rkt"
          #:description "The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error"
          #:covers ("racket" "schemas" "docs/AL-DSL.llms.txt" "kit/runtime/tests/full.layer.json") #:always #f)
-    (cmd test-runtime "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest pytest -q)"
+    (cmd test-runtime "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)"
          #:description "The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container"
          #:covers ("kit/runtime" "racket" "schemas") #:always #f)
     ;; The sandbox's escape, isolation and nested-engine suites need a real podman, which the run

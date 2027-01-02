@@ -355,7 +355,7 @@ More clips:
 ```bash
 export PLTCOLLECTS="$PWD/racket:"
 raco test racket/al/tests                                    # the language rules
-(cd kit/runtime && uv run --with pytest pytest -q)           # the runtime, including attempts to escape the container
+(cd kit/runtime && uv run --with pytest --with cryptography==41.0.7 pytest -q)           # the runtime, including attempts to escape the container
 uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q   # full runs on the five repositories
 uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools -q         # the al command itself: eject, in-repo layers, al improve
 (cd kit/dashboard && uv run --with pytest --with playwright pytest -q tests)       # the dashboard, including real-browser tests
@@ -375,7 +375,7 @@ The fast suites (what CI runs; no container engine, no browser, no agent), exact
 
 ```bash
 PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests
-(cd kit/runtime && uv run --with pytest pytest -q)
+(cd kit/runtime && uv run --with pytest --with cryptography==41.0.7 pytest -q)
 (cd kit/dashboard && uv run --with pytest pytest -q tests)
 uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4 -m "not podman and not browser and not slow"
 uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py tests/tools/test_generated_references.py tests/tools/test_publish_ready.py -q

@@ -41,7 +41,7 @@ Languages: python, racket, javascript, shell. Entry document: `README.md`. Defau
 - End How it is proven with the Proof plan table, one row per checkable result. Proven by names one of the layer's declared checks below in backticks, by its name or by its command verbatim, optionally narrowed to test ids (pytest paths or node ids under its own test directory, `-k EXPR`, `-q`/`-x`/`-v`/`-rA`, `-n N`; for raco, test files of the same collection), then the test ids it runs, each in backticks; it never names another command. When a row names test ids, narrow the command to them and add `-rA` (pytest) so its log has a line per test; the declared command alone logs only counts. Writes lists the files it writes as globs relative to the worktree with `(count)`; files for this run only go under `${proof_dir}/` and are listed as `proof:GLOB` (relative to `${proof_dir}/`), and every one of them reaches the reviewers; `-` when it writes none. A glob holds only path characters and glob syntax (letters, digits, `_ . - / * ? [ ]`) and the optional numeric `(count)`: no spaces and no other words in parentheses; a cell with anything else is malformed and the plan comes back to you. A full-suite row is proven by its check log and writes `-`; every other row names the exact files it writes. Needs lists the tokens, or `none`: `tool:NAME`, `engine:podman|docker`, `network`, `model:NAME`, `secret:NAME`, `host:ID`, `approval:KIND[:ARG]`. A browser screenshot row declares `tool:chromium` (or `tool:chrome`, `tool:google-chrome`); a library the test imports, such as Playwright or pytest, is not a `tool:` need. A decision only a person may take is `approval:edit:PATH`, `approval:dependency:NAME` or a layer word such as `approval:vocabulary`. Pre-approved for this run: ${approvals}.
 - Declared checks (name, then the command verbatim):
 - `test-compiler` — `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt`
-- `test-runtime` — `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest pytest -q)`
+- `test-runtime` — `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)`
 - `test-tools` — `env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4`
 - `test-dashboard` — `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)`
 - `test-integration` — `env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q`
@@ -132,7 +132,7 @@ IMPORTANT: execute every step in order, top to bottom.
 Execute every command from the worktree root; all must exit 0.
 
 - `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt` — The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error
-- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
+- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
 - `env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4` — The al command itself works: eject, in-repo layers, al improve, dashboard generation
 - `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
 - `env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q` — The default tier of full runs on the five pinned example repositories passes with the mock agent, and generated prompts equal the golden snapshots
@@ -167,7 +167,7 @@ The layer's own instructions for this command (`#:focus` in `agentic.rkt`), if a
 Do not run these to validate anything now (running one to reproduce the bug is fine). They are the commands the plan embeds.
 
 - `PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests/compiler-test.rkt` — The language rules: the compiler accepts the examples and rejects each invalid definition with the documented error
-- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
+- `(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)` — The runtime unit tests pass, including the shipping gate, the sandbox and attempts to escape the container
 - `env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4` — The al command itself works: eject, in-repo layers, al improve, dashboard generation
 - `(cd kit/dashboard && uv run --with pytest --with pytest-xdist pytest -q tests -n 6 --dist loadfile)` — The dashboard's model and HTTP server work: unit and HTTP tests, no browser
 - `env -u AL_APP_ROOT uv run --with pytest --with pyyaml --with jsonschema pytest tests/integration -q` — The default tier of full runs on the five pinned example repositories passes with the mock agent, and generated prompts equal the golden snapshots

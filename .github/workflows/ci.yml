@@ -52,7 +52,7 @@ jobs:
           version: "0.13.8"
           enable-cache: true
           ignore-nothing-to-cache: true
-      - run: (cd kit/runtime && uv run --with pytest pytest -q)
+      - run: (cd kit/runtime && uv run --with pytest --with cryptography==41.0.7 pytest -q)
 
   dashboard:
     runs-on: ubuntu-24.04

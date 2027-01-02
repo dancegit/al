@@ -688,10 +688,7 @@ describe("the dashboard kind on the server", () => {
 				/Agent stand-in review is disabled/,
 			);
 			await assert.rejects(
-				ref.restart!(
-					{ layer: "flask", run: "b1b2c3d4", request_key: ["again", "b1b2c3d4"].join("-") },
-					ctx,
-				),
+				ref.restart!({ layer: "flask", run: "b1b2c3d4", request_key: ["again", "b1b2c3d4"].join("-") }, ctx),
 				/Agent stand-in review is disabled/,
 			);
 			assert.equal(fake.last("/api/approve-resume", "POST")?.body?.who, "agent stand-in");

@@ -63,6 +63,7 @@ it("exposes reads, workflow start and operator-gated human stand-in tools to age
 			"assign_bulk_start",
 			"assign_preview",
 			"assign_start",
+			"check_delegation",
 			"evidence",
 			"integrate_approve",
 			"integrate_preview",

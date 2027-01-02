@@ -929,7 +929,7 @@
         "pathMap": [],
         "recordCoverage": "none",
         "reuse": true,
-        "run": "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest pytest -q)",
+        "run": "(cd kit/runtime && env -u AL_APP_ROOT uv run --with pytest --with cryptography==41.0.7 pytest -q)",
         "select": [
           "changed-tests",
           "imports"

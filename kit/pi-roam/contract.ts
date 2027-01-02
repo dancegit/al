@@ -1,5 +1,6 @@
 // Connection settings live on the server. No secret or destination in make input, state or tool arguments.
 import {
+	admin,
 	arr,
 	bool,
 	editor,
@@ -512,12 +513,73 @@ export const IntegrateStartOut = obj({
 export const QueueOut = obj({ enabled: bool(), runs: arr(obj({ run: RunSummary, revision: str() })) });
 export const RequestKey = str({ pattern: "^[A-Za-z0-9_-]{8,64}$" });
 
+// Scoped delegation is separate from the people Review and legacy agentReview flags.
+export const DelegatedVerb = oneOf("decide", "resume", "publish-pr", "merge", "approve");
+const PolicyVersion = int({ min: 0, max: Number.MAX_SAFE_INTEGER });
+const PositiveInt = int({ min: 1, max: Number.MAX_SAFE_INTEGER });
+const PolicyFields = {
+	principal: str(),
+	mode: oneOf("automatic", "custom", "manual", "off"),
+	enabled: bool(),
+	actions: arr(DelegatedVerb),
+	policyRevision: PolicyVersion,
+};
+const Inactive = opt(oneOf("off", "manual", "not-selected", "unenrolled", "unavailable"));
+export const PolicyChange = obj(PolicyFields);
+const Selector = { layer: LayerKey, workflow: WorkflowName };
+export const PolicyOut = obj({
+	dashboard: str(),
+	...Selector,
+	...PolicyFields,
+	effectiveActions: arr(DelegatedVerb),
+	mergeAvailable: bool(),
+	enrolled: bool(),
+	inactiveReasons: obj({
+		decide: Inactive,
+		resume: Inactive,
+		"publish-pr": Inactive,
+		merge: Inactive,
+		approve: Inactive,
+	}),
+	lastOutcome: union([
+		obj({
+			action: DelegatedVerb,
+			policyRevision: PolicyVersion,
+			status: oneOf("would_allow", "blocked"),
+			auditId: str(),
+		}),
+		nul(),
+	]),
+});
+const CommitId = str({ pattern: "^[0-9a-f]{40}$" });
+export const DelegatedFields = {
+	...Selector,
+	runId: RunId,
+	revision: PositiveInt,
+	policyRevision: PositiveInt,
+	action: DelegatedVerb,
+	itemId: str({ min: 1, max: 128 }),
+	attemptId: str({ min: 1, max: 128 }),
+	requestId: str({ min: 1, max: 128 }),
+	base: CommitId,
+	head: CommitId,
+	tree: CommitId,
+	evidenceDigest: str({ pattern: "^[0-9a-f]{64}$" }),
+	pr: opt(PositiveInt),
+	gate: opt(oneOf("ask-human", "publication")),
+};
+export const DryCheckOut = obj({ status: oneOf("blocked", "would_allow"), auditId: str(), executed: bool() });
+
 /** A dashboard: its configuration, its read calls and the writes on the dashboard it reaches. */
 export const DashboardKind = layersPlugin.thing("dashboard", {
 	version: 1,
 	make: { atLeast: editor, for: "people" },
 	state: {},
 	methods: {
+		delegationScopes: method(obj({}), obj({ scopes: arr(obj(Selector)) })),
+		readDelegation: method(obj({ ...Selector, probeMerge: opt(bool()) }), PolicyOut),
+		setDelegation: method(obj({ ...Selector, change: PolicyChange }), PolicyOut),
+		checkDelegation: method(obj(DelegatedFields), DryCheckOut),
 		/** Every layer the dashboard watches, with its workflows and counts (`GET /api/snapshot`). */
 		layers: method(obj({}), LayersOut),
 		/** The runs in the snapshot, newest first; `layer`, `bucket` and `limit` narrow the list. */
@@ -638,6 +700,12 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 		integrateApprove: method(obj({ layer: LayerKey, run: RunId, revision: str(), who: Who }), IntegrateStartOut),
 	},
 	ticks: {
+		policy: {
+			label: messages.message("tickPolicy"),
+			for: "people",
+			gives: ["delegationScopes", "readDelegation", "setDelegation"],
+			atLeast: admin,
+		},
 		read: {
 			label: messages.message("tickRead"),
 			gives: ["layers", "runs", "run"],
@@ -647,6 +715,13 @@ export const DashboardKind = layersPlugin.thing("dashboard", {
 			label: messages.message("tickAct"),
 			gives: ["read", "start", "restart"],
 			atLeast: editor,
+		},
+		// Reachability only: no legacy write methods, no viewer or role is a delegate.
+		evaluate: {
+			label: messages.message("tickEvaluate"),
+			for: "agents",
+			gives: ["checkDelegation"],
+			atLeast: viewer,
 		},
 		standin: {
 			label: messages.message("tickStandin"),

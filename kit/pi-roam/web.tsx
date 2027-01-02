@@ -6,7 +6,13 @@ import { Button, Card, Heading, InlineCode, Input, Stack, Text, TextArea } from 
 import { type Context, defineFacet, type Static, Translations } from "@earendil-works/pi-roam/v1";
 import { BuildIcon, ErrorLine, type ThingViewProps, thingPage, useAction, useMe } from "@earendil-works/pi-roam/v1/web";
 import { useEffect, useId, useRef, useState } from "react";
-import type { AssignBulkPreviewOut, AssignPreviewOut, IntegratePreviewOut, SettleEvidenceOut } from "./contract.ts";
+import type {
+	AssignBulkPreviewOut,
+	AssignPreviewOut,
+	IntegratePreviewOut,
+	PolicyOut,
+	SettleEvidenceOut,
+} from "./contract.ts";
 import {
 	DashboardKind,
 	DashboardView,
@@ -705,6 +711,15 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 					defaultWho={myName}
 				/>
 			)}
+			{held.can.policy && me?.kind === "person" && (
+				<DelegationPanel
+					key={JSON.stringify([thing, me.person])}
+					held={held}
+					thing={thing}
+					person={me.person}
+					active={tab === "layers"}
+				/>
+			)}
 			{tab === "layers" && (
 				<LayersPanel
 					layers={layers}
@@ -759,6 +774,339 @@ function Inbox({ held, thing }: ThingViewProps<typeof DashboardKind>) {
 				/>
 			)}
 		</section>
+	);
+}
+
+// This is not the native AL auto-mode switch. Admin tick alone does not grant operator
+// rights: the server checks the signed-in person and host-pinned binding on every call.
+type DelegatedPolicy = Static<typeof PolicyOut>;
+type DelegationProps = Pick<ThingViewProps<typeof DashboardKind>, "held" | "thing">;
+type DelegationScope = { layer: string; workflow: string };
+const scopeKey = (s: DelegationScope) => JSON.stringify([s.layer, s.workflow]);
+// Same JS realm only, not a durable receipt. Never cache policy rows, credentials,
+// errors or caller handles here. Only a higher scoped revision can retire a CAS
+// fence. Mounted views keep their own floor even after a detached write settles.
+const outstanding = new Map<string, number>();
+const observers = new Map<string, Set<(minimum: number) => void>>();
+function fenceWrite(key: string, base: number) {
+	const minimum = Math.max(outstanding.get(key) ?? 0, base + 1);
+	outstanding.set(key, minimum);
+	for (const observe of observers.get(key) ?? []) observe(minimum);
+}
+
+function DelegationPanel({
+	held,
+	thing,
+	person,
+	active = true,
+}: DelegationProps & { person: string; active?: boolean }) {
+	const api = held.can.policy;
+	const action = useAction(held);
+	// Never infer authorized workflows from the run list or launch catalog.
+	const [scopes, setScopes] = useState<DelegationScope[]>([]);
+	const started = useRef(false);
+	function discover() {
+		if (!active || !api || action.pending) return;
+		started.current = true;
+		void action.run(async (ctx) => {
+			try {
+				setScopes((await api.delegationScopes({}, ctx)).scopes);
+			} catch {
+				// Empty, denied and unreachable look identical. No error or scope oracle.
+				setScopes([]);
+			}
+		});
+	}
+	// biome-ignore lint/correctness/useExhaustiveDependencies: retry uses the current render; automatic discovery runs once
+	useEffect(() => {
+		if (!started.current) discover();
+	}, [active, api, action]);
+	const [selected, select] = useState("");
+	if (!api) return null;
+	if (!scopes.length) {
+		if (!active) return null;
+		return (
+			<Card className={styles.card}>
+				{action.pending || !started.current ? (
+					<Text>Checking policy availability…</Text>
+				) : (
+					<Stack>
+						<Text>Policy discovery unavailable.</Text>
+						<Button onClick={discover}>Retry discovery</Button>
+					</Stack>
+				)}
+			</Card>
+		);
+	}
+	// Keep independent action lanes and unresolved CAS fences mounted when switching
+	// workflows or tabs. Inactive controls render nothing and never initiate calls.
+	return (
+		<div hidden={!active}>
+			<Card className={styles.card}>
+				<Heading level={3} size={5}>
+					Scoped stand-in policy · dry run only
+				</Heading>
+				<Text>
+					New trusted enrollments default to Automatic. Strictly person-only work, protections and holds still
+					apply.
+				</Text>
+				<Text>
+					Automatic requests all five actions. approve resolves only explicit human-reserved ask-human or
+					publication gates as an attributed stand-in decision, never as a person; proof, checks, reviews, CI,
+					scope and protections are never waived.
+				</Text>
+				<select aria-label="Delegation scope" value={selected} onChange={(e) => select(e.target.value)}>
+					<option value="">Choose layer and workflow</option>
+					{scopes.map((s) => (
+						<option key={scopeKey(s)} value={scopeKey(s)}>
+							{s.layer} / {s.workflow}
+						</option>
+					))}
+				</select>
+				{scopes.map((scope) => (
+					<ScopeControls
+						key={scopeKey(scope)}
+						held={held}
+						thing={thing}
+						scope={scope}
+						fenceKey={JSON.stringify([thing, person, scope.layer, scope.workflow])}
+						active={active && scopeKey(scope) === selected}
+					/>
+				))}
+			</Card>
+		</div>
+	);
+}
+
+function ScopeControls({
+	held,
+	thing,
+	scope,
+	fenceKey,
+	active,
+}: DelegationProps & {
+	scope: DelegationScope;
+	fenceKey: string;
+	active: boolean;
+}) {
+	const api = held.can.policy;
+	const action = useAction(held);
+	const probe = useAction(held);
+	const writes = useAction(held);
+	const revoke = useAction(held);
+	const generation = useRef(0);
+	const latestWrite = useRef(0);
+	const minimumRevision = useRef(outstanding.get(fenceKey) ?? 0);
+	const lastObserved = useRef(-1);
+	const [seen, show] = useState<DelegatedPolicy>();
+	const [draft, setDraft] = useState<DelegatedPolicy["actions"]>([]);
+	const [mode, setMode] = useState<DelegatedPolicy["mode"]>("off");
+	const [confirm, setConfirm] = useState(false);
+	const [uncertain, setUncertain] = useState(minimumRevision.current > 0);
+	useEffect(() => {
+		function observe(minimum: number) {
+			minimumRevision.current = Math.max(minimumRevision.current, minimum);
+			setConfirm(false);
+			setUncertain(true);
+		}
+		const listeners = observers.get(fenceKey) ?? new Set<typeof observe>();
+		listeners.add(observe);
+		observers.set(fenceKey, listeners);
+		const pending = outstanding.get(fenceKey);
+		if (pending !== undefined) observe(pending);
+		return () => {
+			listeners.delete(observe);
+			if (!listeners.size) observers.delete(fenceKey);
+		};
+	}, [fenceKey]);
+	useEffect(() => {
+		if (!active) setConfirm(false);
+	}, [active]);
+	if (!active || !api) return null;
+	const verbs = ["decide", "resume", "publish-pr", "merge", "approve"] as const;
+	const refresh = (operation: "read" | "merge" | "save" | "off") => {
+		const off = operation === "off";
+		const save = operation === "save";
+		const runner = off ? revoke : save ? writes : operation === "merge" ? probe : action;
+		if (runner.pending || revoke.pending || (save && (!seen || uncertain))) return;
+		const ticket = ++generation.current;
+		setConfirm(false);
+		if (save || off) {
+			latestWrite.current = ticket;
+			setUncertain(true);
+		}
+		function verify(row: DelegatedPolicy) {
+			if (
+				row.dashboard !== thing ||
+				row.layer !== scope.layer ||
+				row.workflow !== scope.workflow ||
+				(row.enrolled && row.policyRevision === 0)
+			)
+				throw new Error("Unconfirmed policy scope; read policy again.");
+		}
+		// Off has its own lane, takes a fresh revision and does exactly one CAS.
+		// Never wait for a merge capability probe or use the draft to revoke.
+		void runner.run(async (ctx) => {
+			let result =
+				save && seen ? seen : await api.readDelegation({ ...scope, probeMerge: operation === "merge" }, ctx);
+			verify(result);
+			if (off || save) {
+				const selectedMode = off ? "off" : mode;
+				const actions =
+					selectedMode === "automatic"
+						? [...verbs]
+						: selectedMode === "custom"
+							? verbs.filter((v) => draft.includes(v))
+							: [];
+				// A read at the CAS base cannot prove this write is finished, even after
+				// a lost response. Only a higher revision rules out a future commit.
+				if (off && result.policyRevision >= lastObserved.current) {
+					lastObserved.current = result.policyRevision;
+					show(result);
+				}
+				fenceWrite(fenceKey, result.policyRevision);
+				result = await api.setDelegation(
+					{
+						...scope,
+						change: {
+							principal: result.principal,
+							mode: selectedMode,
+							enabled: actions.length > 0,
+							actions,
+							policyRevision: result.policyRevision,
+						},
+					},
+					ctx,
+				);
+				verify(result);
+			}
+			// A newer read may supersede a save only once it crosses that fence.
+			// Off supersedes the save immediately, including while its own read waits.
+			if (ticket !== (save || off ? latestWrite.current : generation.current)) return;
+			if (result.policyRevision < lastObserved.current) return;
+			lastObserved.current = result.policyRevision;
+			// Display even an unchanged observation after a lost response. It neither
+			// confirms the write nor suppresses its still-possible completion.
+			const pending = outstanding.get(fenceKey) ?? 0;
+			minimumRevision.current = Math.max(minimumRevision.current, pending);
+			if (result.policyRevision >= pending) outstanding.delete(fenceKey);
+			const unresolved = result.policyRevision < minimumRevision.current;
+			if (!unresolved) latestWrite.current = 0;
+			setUncertain(unresolved);
+			setConfirm(false);
+			show(result);
+			setMode(result.mode);
+			setDraft([...result.actions]);
+		});
+	};
+	return (
+		<>
+			<Button disabled={action.pending || revoke.pending} onClick={() => refresh("read")}>
+				Read policy
+			</Button>
+			<Button disabled={revoke.pending} onClick={() => refresh("off")}>
+				Turn off now
+			</Button>
+			{uncertain && (
+				<Text>Write unconfirmed. Outcome unresolved. Read again for a newer revision or turn off now.</Text>
+			)}
+			<ErrorLine text={action.error} />
+			{uncertain && <ErrorLine text={revoke.error} />}
+			{uncertain && <ErrorLine text={writes.error} />}
+			<ErrorLine text={probe.error} />
+			{seen && (
+				<Stack>
+					{uncertain ? (
+						<Text>
+							Observation only · unresolved · mode {seen.mode} · {seen.principal} · revision{" "}
+							{seen.policyRevision} · {seen.enrolled ? "enrolled" : "not enrolled"}
+						</Text>
+					) : (
+						<Text>
+							Last read · {seen.principal} · revision {seen.policyRevision} · {seen.mode} ·{" "}
+							{seen.enrolled ? "enrolled" : "not enrolled"}. Observation only, not a write receipt.
+						</Text>
+					)}
+					<Text>
+						Requested: {seen.actions.join(", ") || "none"}. Effective AL ceiling:{" "}
+						{seen.effectiveActions.join(", ") || "none"}
+					</Text>
+					{verbs.map(
+						(verb) =>
+							seen.inactiveReasons[verb] && (
+								<Text key={verb}>
+									{verb}: {seen.inactiveReasons[verb]}
+								</Text>
+							),
+					)}
+					{!seen.mergeAvailable && (
+						<Text>
+							Merge unavailable or unchecked: requires signed standing permission, reviewed layer exception,
+							isolated watcher and remote atomic head + base.
+						</Text>
+					)}
+					<Button disabled={probe.pending || revoke.pending || writes.pending} onClick={() => refresh("merge")}>
+						Reload and check merge readiness
+					</Button>
+					<Text>
+						Last verified dry outcome here:{" "}
+						{seen.lastOutcome
+							? seen.lastOutcome.action +
+								" · " +
+								seen.lastOutcome.status +
+								" · audit " +
+								seen.lastOutcome.auditId
+							: "none for this revision"}
+					</Text>
+					<select
+						aria-label="Requested mode"
+						value={mode}
+						disabled={writes.pending || revoke.pending || uncertain}
+						onChange={(e) => {
+							setConfirm(false);
+							setMode(e.target.value as DelegatedPolicy["mode"]);
+						}}
+					>
+						<option value="automatic">Automatic · request all five within host limits</option>
+						<option value="custom">Custom · choose actions</option>
+						<option value="manual">Manual · human decisions only</option>
+						<option value="off">Off · revoke delegation</option>
+					</select>
+					{mode === "custom" && (
+						<>
+							{verbs.map((verb) => (
+								<label key={verb}>
+									<input
+										type="checkbox"
+										checked={draft.includes(verb)}
+										disabled={writes.pending || revoke.pending || uncertain}
+										onChange={(e) => {
+											setConfirm(false);
+											setDraft(e.target.checked ? [...draft, verb] : draft.filter((a) => a !== verb));
+										}}
+									/>
+									{verb}
+								</label>
+							))}
+						</>
+					)}
+					<Button
+						disabled={
+							writes.pending ||
+							revoke.pending ||
+							uncertain ||
+							(mode === "custom" && !draft.length) ||
+							(!seen.enrolled && (mode === "custom" || mode === "automatic"))
+						}
+						onClick={() => (confirm ? refresh(mode === "off" ? "off" : "save") : setConfirm(true))}
+					>
+						{confirm
+							? "Confirm: " + mode + (mode === "custom" ? " · " + draft.join(", ") : "")
+							: "Review requested policy"}
+					</Button>
+				</Stack>
+			)}
+		</>
 	);
 }
 

@@ -13,9 +13,11 @@ import {
 	str,
 } from "@earendil-works/pi-roam/v1";
 import { thingServer } from "@earendil-works/pi-roam/v1/server";
+import { type BrokerHost, signedAuthority } from "./broker.ts";
 import { DashboardClient, DashboardError } from "./client.ts";
 import { type Settings, settings } from "./config.ts";
 import { DashboardKind } from "./contract.ts";
+import { delegation } from "./delegation.ts";
 import { layersPlugin } from "./plugin.ts";
 import {
 	projectAnswer,
@@ -214,18 +216,38 @@ function reviewRow(row: Raw, url: string) {
 	return { run, revision };
 }
 
-export function dashboardFacet(load: (id: string) => Promise<Settings>) {
+// Only an independently authenticated, dedicated host may supply this authority.
+export function dashboardFacet(load: (id: string) => Promise<Settings>, broker?: BrokerHost<Ctx<PiRoamPrincipal>>) {
 	return defineFacet((host) => {
+		const binding = broker && signedAuthority(broker);
+		const scopedGuard = binding && delegation(binding.dashboard, binding);
 		serveSessions(host);
 		thingServer(host, DashboardKind, {
 			policy: { restrict: {} },
 			implement: ({ thing, self }) => {
 				const sessions = self.get(DashboardSessions, {});
+				const dedicated = binding?.dashboard === thing;
+				const guard = dedicated && scopedGuard ? scopedGuard : delegation<Ctx<PiRoamPrincipal>>(thing);
+				async function scoped<T>(fn: () => Promise<T>): Promise<T> {
+					try {
+						return await fn();
+					} catch {
+						// No configuration, upstream error, identity or audit oracle on denial.
+						throw invalid(
+							"args",
+							"Delegation unavailable or changed. Write outcome unknown; read and review policy before any new change.",
+						);
+					}
+				}
 				async function call<T>(
 					ctx: Ctx<PiRoamPrincipal>,
 					fn: (client: DashboardClient, config: Settings) => Promise<T>,
 				): Promise<T> {
 					try {
+						// Dedicated workers never get the ambient dashboard client, not even
+						// if legacy agentReview, Review or Launch were accidentally granted.
+						if (dedicated && ctx.principal?.kind !== "person")
+							throw invalid("args", "Use the dedicated evaluation method only");
 						const cfg = await load(thing);
 						const dashboard = JSON.stringify([thing, cfg.url, cfg.passwordFile]);
 						const client = new DashboardClient(cfg, {
@@ -286,6 +308,12 @@ export function dashboardFacet(load: (id: string) => Promise<Settings>) {
 					return { snapshot, row };
 				}
 				return {
+					delegationScopes: (_, ctx) => scoped(async () => ({ scopes: await guard.scopes(ctx) })),
+					readDelegation: ({ layer, workflow, probeMerge }, ctx) =>
+						scoped(() => guard.read(ctx, layer, workflow, probeMerge)),
+					setDelegation: ({ layer, workflow, change }, ctx) =>
+						scoped(() => guard.update(ctx, layer, workflow, change)),
+					checkDelegation: (args, ctx) => scoped(() => guard.evaluate(ctx, args)),
 					layers: (_, ctx) => call(ctx, async (client, cfg) => layersView(await client.snapshot(), cfg)),
 					runs: (args, ctx) => call(ctx, async (client, cfg) => runsView(await client.snapshot(), args, cfg)),
 					run: (args, ctx) =>

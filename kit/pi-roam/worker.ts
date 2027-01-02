@@ -29,6 +29,8 @@ import {
 	DashboardId,
 	DashboardKind,
 	DecisionAnswer,
+	DelegatedFields,
+	DryCheckOut,
 	IntegratePreviewOut,
 	IntegrateStartOut,
 	LayerKey,
@@ -51,6 +53,24 @@ import {
 	WorkflowClass,
 	WorkflowName,
 } from "./contract.ts";
+
+function checkDelegationTool() {
+	return defineTool({
+		name: "check-delegation",
+		description:
+			"Dry run only for this dashboard's scoped delegation. Requires the host-pinned isolated watcher, a fresh policy and an exact attempt. " +
+			"No action, approval or permission results from this check. Never resubmit via a generic tool.",
+		parameters: obj({ dashboard: DashboardId, ...DelegatedFields }),
+		structuredOutputSchema: DryCheckOut,
+		execute: async ({ dashboard, ...args }, _api, context) =>
+			answered(
+				await chord(async (ctx) => {
+					const ref = await getThingWith(DashboardKind, dashboard, "evaluate", ctx);
+					return await ref.checkDelegation(args, ctx);
+				}, context),
+			),
+	});
+}
 
 /** Where a dashboard's id comes from, as the tools' descriptions say it. */
 const DASHBOARD_FROM =
@@ -82,6 +102,7 @@ export default defineFacet((_host, self) => {
 			runTool(),
 			startTool(),
 			queueTool(),
+			checkDelegationTool(),
 			approveTool(),
 			answerTool(),
 			approveStopTool(),

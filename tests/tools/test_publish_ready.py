@@ -95,7 +95,7 @@ def _example_test_lines() -> set[str]:
 
 FAST_COMMANDS = (
     'PLTCOLLECTS="$PWD/racket:" raco test racket/al/tests',
-    "(cd kit/runtime && uv run --with pytest pytest -q)",
+    "(cd kit/runtime && uv run --with pytest --with cryptography==41.0.7 pytest -q)",
     "(cd kit/dashboard && uv run --with pytest pytest -q tests)",
     'uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4 -m "not podman and not browser and not slow"',
     "uv run --with pytest --with pyyaml --with jsonschema pytest tests/tools/test_readme.py "
