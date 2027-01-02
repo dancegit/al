@@ -25,6 +25,11 @@
          #:timeout 3600
          #:description "The sandbox's escape, isolation and nested-engine tests against this machine's real rootless podman"
          #:covers ("kit/runtime" "racket" "schemas") #:always #f)
+    (cmd test-python-proof-provider "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q tests/test_python_proof_provider.py"
+         #:description "Broker-side Python proof provider unit tests plus pinned real Blood v0.0.30 and bwrap isolation tests on the host engine"
+         #:timeout 1800
+         #:covers ("kit/runtime" "racket" "schemas") #:always #f
+         #:interpreter (host-tool proof-tools))
     (cmd test-tools "env -u AL_APP_ROOT uv run --with pytest --with pytest-xdist --with pyyaml --with jsonschema pytest tests/tools -q -n 4"
          #:description "The al command itself works: eject, in-repo layers, al improve, dashboard generation"
          #:timeout 3600
@@ -163,7 +168,7 @@
   ;; A change under a protected path, or a very large one, still goes to a person.
   ;; screenshots (12 images) is collected by zte's dashboard check; the review takes every shot as a file (dashboard-shots).
   (review auto #:id zero-touch #:artefacts (log dashboard-shots run-shots assign-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:reviewers 2 #:max-retries 2 #:ship merge
-          #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration) #:require affected
+          #:require-checks (test-docs test-compiler test-runtime test-podman test-tools test-dashboard-proof test-integration test-python-proof-provider) #:require affected
           #:allowed-classes (chore bug feature) #:max-diff-lines 10000)
   (dashboard local #:port 8770)   ; 8765 is often taken by other tools
   ;; Every run lands on integration; main changes only by a promotion a person approves.
@@ -291,6 +296,8 @@
       (check test-runtime #:cmd test-runtime #:resolve resolve-test #:collect (log) #:when-affected #t)
       (check test-podman #:cmd test-podman #:in host-engine #:resolve resolve-test #:collect (log) #:when-affected #t
              #:forbid-skip-reason "podman is not installed")
+      (check test-python-proof-provider #:cmd test-python-proof-provider #:in host-engine #:resolve resolve-test #:collect (log) #:when-affected #t
+             #:forbid-skip-reason "proof tools are not configured")
       (check test-tools #:cmd test-tools #:resolve resolve-test #:collect (log) #:when-affected #t)
       (check test-dashboard #:cmd test-dashboard-proof #:resolve resolve-test #:collect (log screenshots dashboard-shots dashboard-voice-clips showcase-stills showcase-clips voice-shots voice-clips voice-audio voice-report voice-logs) #:when-affected #t)
       (check test-integration #:cmd test-integration #:resolve resolve-test #:collect (log) #:when-affected #t)

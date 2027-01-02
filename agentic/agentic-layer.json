@@ -664,6 +664,22 @@
         {
           "bashDefaultTimeoutMin": null,
           "bashTimeoutMin": null,
+          "cmd": "test-python-proof-provider",
+          "collect": [
+            "log"
+          ],
+          "forbidSkipReason": "proof tools are not configured",
+          "in": "host-engine",
+          "kind": "check",
+          "maxSkipped": -1,
+          "name": "test-python-proof-provider",
+          "resolve": "resolve-test",
+          "retries": 3,
+          "whenAffected": true
+        },
+        {
+          "bashDefaultTimeoutMin": null,
+          "bashTimeoutMin": null,
           "cmd": "test-tools",
           "collect": [
             "log"
@@ -965,6 +981,33 @@
         "targeted": "",
         "testRoot": "",
         "timeout": 3600
+      },
+      {
+        "always": false,
+        "coverageFile": "",
+        "coverageRun": "",
+        "covers": [
+          "kit/runtime",
+          "racket",
+          "schemas"
+        ],
+        "description": "Broker-side Python proof provider unit tests plus pinned real Blood v0.0.30 and bwrap isolation tests on the host engine",
+        "hostTool": "proof-tools",
+        "maxTargeted": 200,
+        "name": "test-python-proof-provider",
+        "pathMap": [],
+        "recordCoverage": "none",
+        "reuse": true,
+        "run": "if [ ! -f kit/runtime/tests/test_python_proof_provider.py ]; then echo 'python proof provider tests not yet present: bootstrap check skipped'; exit 0; fi; cd kit/runtime && env -u AL_APP_ROOT AL_PROOF_REAL_TOOLS=1 uv run --with pytest --with cryptography==41.0.7 pytest -q tests/test_python_proof_provider.py",
+        "select": [
+          "changed-tests",
+          "imports"
+        ],
+        "selectCmd": "",
+        "smoke": "",
+        "targeted": "",
+        "testRoot": "",
+        "timeout": 1800
       },
       {
         "always": false,
@@ -1813,7 +1856,8 @@
         "test-podman",
         "test-tools",
         "test-dashboard-proof",
-        "test-integration"
+        "test-integration",
+        "test-python-proof-provider"
       ],
       "reviewers": 2,
       "ship": "merge",
