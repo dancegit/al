@@ -212,8 +212,16 @@ class BloodReceiptTests(unittest.TestCase):
         reject(lambda b: b["repository"].update(statusBefore=" M file"))
         reject(lambda b: b["repository"].update(worktree="/var/lib/al-shadow/other"))
         reject(lambda b: b["repository"].update(packageSubdir="other"))
-        reject(lambda b: b["command"].update(cwd="/var/lib/al-shadow/proof-work/other/blood"))
         reject(lambda b: b["repository"].update(treeAfter="d" * 40))
+        # Signed traversal attempt updating command+invocation cwd and definitionDigest.
+        for bad_cwd in ("/var/lib/al-shadow/proof-work/tree/link/../blood",
+                        "/var/lib/al-shadow/proof-work/other/blood"):
+            body = payload(req)
+            body["command"]["cwd"] = bad_cwd
+            body["invocation"]["cwd"] = bad_cwd
+            body["definitionDigest"] = proof._sha(proof.canonical_bytes(body["command"]))
+            with self.assertRaises(proof.ProofRejected):
+                self.verify(req, body)
         reject(lambda b: b["repository"].update(headBefore="d" * 40))
         reject(lambda b: b["repository"].update(unchanged=False))
         reject(lambda b: b["repository"].update(packageSubdir="../blood"))

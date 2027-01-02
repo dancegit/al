@@ -224,8 +224,7 @@ def _validate_repository(receipt: dict[str, Any], request: dict[str, Any]) -> No
             or os.path.normpath(subdir) != subdir or subdir in ("", ".")
             or ".." in subdir.split("/")
             or subdir != receipt["command"]["packageSubdir"]
-            or os.path.normpath(os.path.join(repo["worktree"], subdir))
-               != os.path.normpath(receipt["command"]["cwd"])):
+            or receipt["command"]["cwd"] != os.path.join(repo["worktree"], subdir)):
         _reject("repository-binding")
     if (repo["headBefore"] != request["head"] or repo["headAfter"] != request["head"]
             or repo["treeBefore"] != request["tree"] or repo["treeAfter"] != request["tree"]
